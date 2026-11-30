@@ -1,5 +1,6 @@
 import { getAdminPrisma, withTenant } from "@conversia/database";
 import { brandOf } from "@conversia/config";
+import { COMPRA_MESES_DE_VIGENCIA, horizonteDeVencimiento, vencimientoDelCupoDelPlan } from "@conversia/agents";
 import { resolvePeriodStart } from "./conversation-quota";
 
 /**
@@ -13,13 +14,22 @@ import { resolvePeriodStart } from "./conversation-quota";
  */
 
 export const GRACE_LIMIT = 20; // conversaciones (créditos) en negativo antes de cortar el débito
-const PLAN_ROLLOVER_MONTHS = 2; // los créditos del plan ruedan 2 meses
-const PURCHASE_EXPIRY_MONTHS = 12; // los comprados, 12 meses
+
+/**
+ * La vigencia de cada crédito vive en `@conversia/agents` (`creditos-vigencia.ts`), NO aquí:
+ * la API calcula la misma ventana para el medidor y dos copias se desincronizan en la primera
+ * edición. Ahí está escrita la regla y por qué.
+ */
+const PURCHASE_EXPIRY_MONTHS = COMPRA_MESES_DE_VIGENCIA;
 
 function addMonths(d: Date, n: number): Date {
   const x = new Date(d);
   x.setUTCMonth(x.getUTCMonth() + n);
   return x;
+}
+
+export function addDays(d: Date, n: number): Date {
+  return new Date(d.getTime() + n * 86_400_000);
 }
 
 /** Features del plan vigente (suscripción ACTIVE/TRIALING más reciente; free si no hay). */
@@ -181,7 +191,7 @@ export async function ensurePeriodAccrued(
       // le quita nada de lo que ya tenía, tampoco se le suma.
       const yaRecibido = await creditosDelPlanEnElPeriodo(tx, organizationId, periodStart, includedKey);
       const aAcreditar = Math.max(0, included - yaRecibido);
-      await creditLotInTx(tx, organizationId, { source: "plan", amount: aAcreditar, expiresAt: addMonths(periodStart, PLAN_ROLLOVER_MONTHS), refType: "subscription", refId, now });
+      await creditLotInTx(tx, organizationId, { source: "plan", amount: aAcreditar, expiresAt: vencimientoDelCupoDelPlan(periodStart), refType: "subscription", refId, now });
       await tx.conversationWallet.update({ where: { organizationId }, data: { periodStart, lastNotifiedPct: 0 } });
       return;
     }
@@ -411,7 +421,8 @@ export async function getConversationWalletSummary(organizationId: string): Prom
   remaining: number;
   graceUsed: number;
   graceLimit: number;
-  expiringThisMonth: number;
+  /** Créditos que vencen en los próximos `DIAS_PARA_VENCER_PRONTO` días (ver @conversia/agents). */
+  expiringSoon: number;
 }> {
   const now = new Date();
   return withTenant(organizationId, async (tx) => {
@@ -422,10 +433,14 @@ export async function getConversationWalletSummary(organizationId: string): Prom
     await lockOrg(tx, organizationId);
     await ensurePeriodAccrued(tx, organizationId, now);
     const bal = await balanceInTx(tx, organizationId, now);
-    const endOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+    // VENCE PRONTO = dentro de 7 días, no «lo que queda del mes del calendario».
+    // El cupo del plan vence 30 días después de acreditarse, y el período empieza el día que
+    // el cliente contrató: si contrató un día 20, su saldo vence el 19 del mes siguiente y la
+    // ventana vieja —hasta el día 1— informaba CERO con todo el saldo a punto de caducar.
+    const horizonte = horizonteDeVencimiento(now);
     const expiring = await tx.conversationCreditLot.aggregate({
       _sum: { remaining: true },
-      where: { organizationId, remaining: { gt: 0 }, expiresAt: { gt: now, lt: endOfMonth } },
+      where: { organizationId, remaining: { gt: 0 }, expiresAt: { gt: now, lt: horizonte } },
     });
     return {
       unit: "conversation" as const,
@@ -434,7 +449,7 @@ export async function getConversationWalletSummary(organizationId: string): Prom
       remaining: bal.net,
       graceUsed: bal.grace,
       graceLimit: GRACE_LIMIT,
-      expiringThisMonth: expiring._sum.remaining ?? 0,
+      expiringSoon: expiring._sum.remaining ?? 0,
     };
   });
 }

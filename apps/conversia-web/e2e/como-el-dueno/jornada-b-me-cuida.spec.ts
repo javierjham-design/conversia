@@ -107,7 +107,7 @@ test.describe("Jornada B — me equivoco y el sistema me cuida", () => {
       remaining: 1240,
       graceUsed: 0,
       graceLimit: 100,
-      expiringThisMonth: 0,
+      expiringSoon: 0,
       byCategory: {},
       projected: 12,
       pctUsed: 0,

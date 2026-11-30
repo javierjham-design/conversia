@@ -256,6 +256,29 @@ export const NOTIF_EVENTS: NotifEventDef[] = [
     link: "/facturacion",
   },
   {
+    /**
+     * EL CUPO DEL PLAN VENCE A LOS 30 DÍAS (decisión del dueño, 30-nov-2026): lo que no se usa
+     * NO se acumula para el mes siguiente. Antes rodaba dos meses.
+     *
+     * Este aviso existe porque la regla, sin él, es una resta invisible: el cliente ve su saldo
+     * caer sin haber consumido nada y escribe «me desaparecieron los créditos». Avisar antes
+     * convierte una sorpresa en una decisión — usarlos, o no recargar todavía.
+     *
+     * No es `critical` a propósito: no está pasando nada malo, es información a tiempo. Un
+     * aviso de urgencia alta cada mes enseña a ignorar los avisos de urgencia alta.
+     */
+    key: "credits.expiring",
+    title: "Tus créditos del plan vencen pronto",
+    // Sin `{queHacer}`: ese hueco lo rellena el camino del cobro con el estado de la tarjeta, y
+    // este aviso no lo mira. Un placeholder sin valor sale LITERAL en la pantalla del cliente.
+    body: "Te quedan {credits} créditos del plan y vencen en {dias} día(s), el {fecha}. Lo que no uses no se acumula para el mes siguiente.",
+    audience: ["owner", "tenant_admins"],
+    urgency: "info",
+    channels: ["in_app", "web_push", "email", "whatsapp"],
+    defaultChannels: ["in_app"],
+    link: "/facturacion",
+  },
+  {
     // CRE 2 (§6) — se cobró la recarga automática. El cliente tiene que enterarse de CADA
     // cobro a su tarjeta: es plata suya saliendo sin que él apriete nada.
     key: "credits.auto_recharge",

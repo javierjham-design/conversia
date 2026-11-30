@@ -3,7 +3,7 @@ import type { Request } from "express";
 import { z } from "zod";
 import { getEnv, brandOf, billingReturnUrls } from "@conversia/config";
 import { leerMuestraConsumoCreditos, leerPromedioDelRubro, messageWalletQuota, raiseException, refillMessageWallet } from "@conversia/database";
-import { AUTO_RECARGA_DEFAULTS, CLP_PER_USD_REF, CREDITOS_POR_CONVERSACION_POR_DEFECTO, MAX_RECARGAS_MES, PREFIJO_ORDEN_RECARGA, bonoDePacks, estimarAlcance, explicarBase, frasePorSaldo } from "@conversia/agents";
+import { AUTO_RECARGA_DEFAULTS, CLP_PER_USD_REF, CREDITOS_POR_CONVERSACION_POR_DEFECTO, MAX_RECARGAS_MES, PREFIJO_ORDEN_RECARGA, bonoDePacks, estimarAlcance, explicarBase, frasePorSaldo, horizonteDeVencimiento } from "@conversia/agents";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
 import { informarHitoCapiApi } from "../common/funnel-capi";
@@ -192,12 +192,16 @@ export class BillingController {
   private async conversationWalletSummary(organizationId: string, included: number, opts: { unit?: "conversation" | "credit"; graceLimit?: number } = {}) {
     const admin = this.prisma.admin;
     const now = new Date();
-    const endOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+    // VENCE PRONTO = dentro de 7 días, no «lo que queda del mes del calendario».
+    // El cupo del plan vence 30 días después de acreditarse, y el período empieza el día que
+    // el cliente contrató: si contrató un día 20, su saldo vence el 19 del mes siguiente y la
+    // ventana vieja —hasta el día 1— informaba CERO con todo el saldo a punto de caducar.
+    const horizonte = horizonteDeVencimiento(now);
     const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     const [lotsAgg, wallet, expAgg, debits, sub] = await Promise.all([
       admin.conversationCreditLot.aggregate({ _sum: { remaining: true }, where: { organizationId, remaining: { gt: 0 }, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] } }),
       admin.conversationWallet.findUnique({ where: { organizationId }, select: { graceUsed: true, periodStart: true } }),
-      admin.conversationCreditLot.aggregate({ _sum: { remaining: true }, where: { organizationId, remaining: { gt: 0 }, expiresAt: { gt: now, lt: endOfMonth } } }),
+      admin.conversationCreditLot.aggregate({ _sum: { remaining: true }, where: { organizationId, remaining: { gt: 0 }, expiresAt: { gt: now, lt: horizonte } } }),
       admin.conversationCreditLedger.count({ where: { organizationId, reason: "conversation_debit", createdAt: { gte: since } } }),
       admin.subscription.findFirst({ where: { organizationId, status: { in: ["ACTIVE", "TRIALING"] } }, orderBy: { createdAt: "desc" }, select: { periodStart: true, planId: true } }),
     ]);
@@ -228,7 +232,7 @@ export class BillingController {
       remaining: lots - grace,
       graceUsed: grace,
       graceLimit: opts.graceLimit ?? 20,
-      expiringThisMonth: expAgg._sum.remaining ?? 0,
+      expiringSoon: expAgg._sum.remaining ?? 0,
       byCategory: {},
       projected,
       pctUsed,
