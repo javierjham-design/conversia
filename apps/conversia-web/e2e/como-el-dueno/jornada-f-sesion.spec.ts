@@ -42,7 +42,15 @@ test.describe("Jornada F — sesión vencida y cerrar sesión", () => {
 
     // Entra directo a una pantalla privada → la API responde 401 → debe acabar en /login?expirada.
     await page.goto("/clientes", { waitUntil: "domcontentloaded" });
-    await page.waitForURL(/\/login\?expirada=1/, { timeout: 15_000 });
+    // `toHaveURL` y no `waitForURL`: esta prueba fallaba TODOS LOS DÍAS en la ronda
+    // programada (27, 29 y 30 de noviembre de 2026) con `net::ERR_ABORTED; maybe frame was
+    // detached?`, y seguía roja en el reintento. `waitForURL` se engancha al EVENTO de
+    // navegación, así que si el panel hace su propio redirect mientras la espera está
+    // puesta, la navegación se aborta y la espera revienta aunque el destino sea el
+    // correcto. `toHaveURL` SONDEA la URL, o sea afirma el estado final, que es lo único
+    // que esta prueba quiere decir. Un suite que parpadea es un suite en el que nadie
+    // confía, y así es como un fallo de verdad se cuela por «ah, es el flaky de siempre».
+    await expect(page).toHaveURL(/\/login\?expirada=1/, { timeout: 15_000 });
     expect(decodeURIComponent(page.url())).toContain("volver=/clientes");
     await expect(page.getByText(/Tu sesión expiró por seguridad/i)).toBeVisible();
 
@@ -50,8 +58,8 @@ test.describe("Jornada F — sesión vencida y cerrar sesión", () => {
     await page.getByLabel("Correo").fill(cuenta.email);
     await page.getByLabel("Contraseña").fill(cuenta.password);
     await page.getByRole("button", { name: /^Entrar$/ }).click();
-    await page.waitForURL(/\/clientes/, { timeout: 20_000 });
-    await expect(page).toHaveURL(/\/clientes/);
+    // Mismo motivo que arriba: el login navega y el panel puede reemplazar la ruta encima.
+    await expect(page).toHaveURL(/\/clientes/, { timeout: 20_000 });
   });
 
   test('cerrar sesión desde el panel ("Cerrar sesión") borra la sesión y lleva a /login', async ({ page, request }) => {
@@ -153,7 +161,8 @@ test.describe("Jornada F — sesión vencida y cerrar sesión", () => {
 
     // 2) Y entrar a mano a una pantalla privada termina en el login con el aviso.
     await page.goto("/inicio", { waitUntil: "domcontentloaded" });
-    await page.waitForURL(/\/login\?expirada=1/, { timeout: 15_000 });
+    // Mismo patrón que reventaba arriba, sobre la MISMA URL: se afirma el estado final.
+    await expect(page).toHaveURL(/\/login\?expirada=1/, { timeout: 15_000 });
     await expect(page.getByText(/Tu sesión expiró por seguridad/i)).toBeVisible();
   });
 });

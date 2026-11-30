@@ -54,15 +54,30 @@ jobs:
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
+      # SIN LOS SECRETS, ESTE JOB FALLA A PROPÓSITO (30-nov-2026). Antes emitía un `::notice::`,
+      # ponía `ready=false` y TODOS los pasos siguientes se omitían — dump, subida y verificación
+      # de restore incluidos— dejando el job en VERDE. O sea: dos tics verdes al día diciendo
+      # "backup ok" sobre una base de la que nunca se guardó una sola copia fuera de Railway.
+      # Comprobado el 30-nov-2026: de los 9 pasos del job, 6 llevaban meses en `skipped` y el
+      # único secret configurado en el repo era RAILWAY_TOKEN.
+      #
+      # Es la misma lección que ya está escrita en deploy-conversia-web.yml: un rojo molesta,
+      # creer que hay respaldo cuando no hay cuesta el negocio. Un backup que no existe no se
+      # descubre el día que se configura, se descubre el día que hace falta.
       - name: Preflight — secrets configurados
         id: pre
         run: |
-          if [ -z "${{ secrets.DATABASE_PUBLIC_URL }}" ] || [ -z "$ENDPOINT" ] || [ -z "$BUCKET" ] || [ -z "$AWS_ACCESS_KEY_ID" ]; then
-            echo "::notice::Secrets de backup no configurados todavía; se omite. Ver .github/workflows/db-backup.yml."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+          faltan=""
+          [ -z "${{ secrets.DATABASE_PUBLIC_URL }}" ] && faltan="$faltan DATABASE_PUBLIC_URL"
+          [ -z "$ENDPOINT" ] && faltan="$faltan BACKUP_S3_ENDPOINT"
+          [ -z "$BUCKET" ] && faltan="$faltan BACKUP_S3_BUCKET"
+          [ -z "$AWS_ACCESS_KEY_ID" ] && faltan="$faltan BACKUP_S3_ACCESS_KEY_ID"
+          [ -z "$AWS_SECRET_ACCESS_KEY" ] && faltan="$faltan BACKUP_S3_SECRET_ACCESS_KEY"
+          if [ -n "$faltan" ]; then
+            echo "::error title=NO HAY BACKUP de la base::Faltan estos secrets del repo:$faltan — así que NO se está guardando ninguna copia fuera de Railway. Settings → Secrets and variables → Actions. Detalle y formato en la cabecera de .github/workflows/db-backup.yml."
+            exit 1
           fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Instalar cliente PostgreSQL 18
         if: steps.pre.outputs.ready == 'true'

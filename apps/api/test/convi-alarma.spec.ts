@@ -96,12 +96,21 @@ describe("el cableado al endpoint de salud", () => {
   it("el chequeo de Convi se agrega ANTES del agregado, para que tumbe el `ok`", () => {
     // Si se añadiera después, saldría en el detalle y NO pondría `ok:false`: una alarma que
     // se publica y no suena. Es exactamente el error que tuvo este mismo cambio al escribirlo.
+    //
+    // 30-nov-2026: el agregado ya no se calcula aquí sino en `cuerpoDeEstado` (health-estado.ts),
+    // porque el detalle de este endpoint dejó de ser público. La garantía es la MISMA y se
+    // comprueba igual: `checks.convi` tiene que estar puesto ANTES de construir el cuerpo.
+    // Este guardián cazó el refactor, que es exactamente para lo que está.
     const src = readFileSync(join(__dirname, "..", "src", "health.controller.ts"), "utf8");
     const asignacion = src.indexOf("checks.convi =");
-    const agregado = src.indexOf("const ok = Object.values(checks)");
+    const agregado = src.indexOf("cuerpoDeEstado(checks");
     expect(asignacion, "no se encontró el chequeo de Convi").toBeGreaterThan(-1);
-    expect(agregado, "no se encontró el agregado").toBeGreaterThan(-1);
+    expect(agregado, "no se encontró la construcción del cuerpo").toBeGreaterThan(-1);
     expect(asignacion, "checks.convi quedó DESPUÉS del agregado: no tumbaría el ok").toBeLessThan(agregado);
+    // Y el agregado mira TODOS los chequeos, no una lista escrita a mano: si mañana se suma
+    // un área, tumba el `ok` sin que nadie tenga que acordarse de apuntarla.
+    const estado = readFileSync(join(__dirname, "..", "src", "health-estado.ts"), "utf8");
+    expect(estado, "el agregado dejó de mirar todos los chequeos").toContain("Object.values(checks).every((c) => c.ok)");
   });
 
   it("el copiloto marca la caída donde el endpoint la lee", () => {

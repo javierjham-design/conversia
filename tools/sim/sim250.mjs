@@ -117,6 +117,25 @@ for (let i = 226; i <= 250; i++) mk(i, "carga", { convs: 10 });
 // ============ W1: REGISTRO + SMOKE + FIXUPS ============
 async function w1() {
   console.log("\n== W1 REGISTRO (250 orgs, 14 rubros) ==");
+  // Las dos marcas tienen que vivir en DOMINIOS BASE DISTINTOS o el stack no puede
+  // distinguirlas: `brandFromOrigin` compara el dominio base del Origin contra
+  // WEB_URL_CONVERSIA, y `.env.sim` trae las dos en `localhost:3002` para que el e2e
+  // funcione en local. Con eso TODO nace "conversia" y las olas de frontera de marca (W6)
+  // emiten una docena de CRÍTICOS que no existen —parecen agujeros de seguridad y son
+  // configuración—. Pasó el 30-nov-2026 y costó dos corridas enteras averiguarlo, así que
+  // ahora se dice antes de empezar y con el comando para arreglarlo.
+  const dominioBase = (u) => {
+    try { return new URL(u).hostname.replace(/^(app|www)\./, ""); } catch { return null; }
+  };
+  if (dominioBase(ORIGIN_CV) && dominioBase(ORIGIN_CV) === dominioBase(ORIGIN_TB)) {
+    F(
+      "CRITICO",
+      "smoke-gate-marcas",
+      `SIM_ORIGIN_CV (${ORIGIN_CV}) y SIM_ORIGIN_TB (${ORIGIN_TB}) comparten el dominio base "${dominioBase(ORIGIN_CV)}": el stack NO puede distinguir las marcas y W6 daría críticos falsos. Levanta el stack con WEB_URL_CONVERSIA=https://app.conversia.cl (distinto de WEB_URL) y deja SIM_ORIGIN_CV por omisión — ABORTO`,
+    );
+    throw new Error("smoke gate marcas");
+  }
+  OK("smoke gate marcas (dominios base distintos)", `${dominioBase(ORIGIN_CV)} ≠ ${dominioBase(ORIGIN_TB)}`);
   redis("DEL", "rl:register:127.0.0.1");
   const probe = await http("POST", "/auth/register", { body: { email: "probe250@sim.conversia.test", password: "Probe-123456!", name: "Probe", organizationName: "Probe Gate 250", vertical: "gimnasio", country: "CL" } });
   const pOrg = probe.data?.organizationId;

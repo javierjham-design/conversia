@@ -35,6 +35,31 @@ DOWN=v bash tools/sim/up.sh        # borra el volumen (BD fresca)
 ## Cargas
 
 - **Paridad (M6.2)**: `node tools/sim/sim250.mjs w1` … `w7` contra este stack valida los mismos invariantes de `docs/CARGA_MASIVA_RESULTADOS.md` (dinero, dedupe, sin pérdidas).
+
+> ⚠ **El stack tiene DOS modos y la carga necesita el segundo.** `.env.sim` trae
+> `WEB_URL` y `WEB_URL_CONVERSIA` con el **mismo** valor (`http://localhost:3002`) para que
+> el e2e de Playwright funcione en local. Pero la marca se resuelve comparando el `Origin`
+> contra `WEB_URL_CONVERSIA` (`brandFromOrigin`), así que con un solo dominio **todo nace
+> "conversia"** y las olas de frontera de marca (W6) emiten una docena de `CRÍTICO` que no
+> existen: parecen agujeros de seguridad y son configuración. Para la regresión de marca,
+> levanta el stack con `WEB_URL_CONVERSIA=https://app.conversia.cl` (no hace falta que
+> resuelva: solo se compara como cabecera) y deja `SIM_ORIGIN_CV` por omisión. `sim250`
+> aborta solo si detecta los dos orígenes en el mismo dominio base, y te dice esto mismo.
+>
+> El script necesita `psql` y `redis-cli` en el PATH. Si la máquina no los tiene (Windows,
+> por ejemplo), va dentro de un contenedor en la red del stack:
+>
+> ```bash
+> docker run --rm --network conversia-sim_default -v "$PWD/tools/sim:/app/tools/sim" -w /app \
+>   -e SIM_API=http://api:4000 -e SIM_PG_HOST=postgres -e SIM_PG_PORT=5432 \
+>   node:22-alpine sh -c 'apk add --no-cache postgresql-client redis >/dev/null &&
+>     mv /usr/bin/redis-cli /usr/bin/redis-cli.real &&
+>     printf "#!/bin/sh\nexec /usr/bin/redis-cli.real -h redis \"\$@\"\n" > /usr/bin/redis-cli &&
+>     chmod +x /usr/bin/redis-cli && node tools/sim/sim250.mjs all'
+> ```
+>
+> Y con base LIMPIA (`DOWN=v bash tools/sim/up.sh`): el usuario sonda del smoke-gate ya
+> existe si hubo una corrida previa, y entonces la sonda vuelve vacía y aborta.
 - Humo de prod (otro script, read-only contra producción): `node tools/sim/smoke-prod.mjs`.
 
 ## Carga de PUSH (M6.3)

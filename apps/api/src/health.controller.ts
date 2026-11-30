@@ -5,6 +5,7 @@ import { AI_DEGRADED_PROVIDERS, aiDegradedRedisKey } from "@conversia/types";
 import { detalleConviCaido, leerConviCaido } from "./assistant/convi-salud";
 import { QueueService } from "./queues";
 import { PrismaService } from "./prisma.service";
+import { cuerpoDeEstado, detalleAutorizado, type ChequeosDeEstado } from "./health-estado";
 
 /** Backlog que consideramos "cola atascada" (dispara alerta). */
 const QUEUE_BACKLOG_ALERT = 500;
@@ -80,8 +81,9 @@ export class HealthController {
    * Health PROFUNDO para el monitor externo (BetterStack/UptimeRobot): comprueba
    * DB, Redis, latido del worker y backlog de colas. Devuelve **503** si algo
    * crítico falla → el monitor lo detecta como caída y avisa al teléfono.
-   * Protegido por `MONITOR_TOKEN` (header `x-monitor-token`) si está configurado,
-   * para no exponer métricas internas públicamente.
+   * El AGREGADO (`ok` + los booleanos por área) es público: es lo que miran el monitor
+   * externo y el humo diario, y no cuenta nada de dentro. El DETALLE (`checks`) solo para
+   * quien se identifica con `MONITOR_TOKEN` en `x-monitor-token`.
    */
   @Get("status")
   @Header("cache-control", "no-store")
@@ -90,8 +92,17 @@ export class HealthController {
     if (monitorToken && token !== monitorToken) {
       throw new UnauthorizedException("Token de monitoreo inválido");
     }
+    // La protección era CONDICIONAL ("si hay token configurado"), y en producción
+    // `MONITOR_TOKEN` no está puesto —tiene `""` por defecto—, así que este endpoint le
+    // publicaba a cualquiera el estado de la base y de Redis, la antigüedad del latido del
+    // worker, cuántos trabajos van fallidos, cuántos canales de WhatsApp hay conectados y,
+    // cuando algo se cae, el MENSAJE DE ERROR del motor. Comprobado el 30-nov-2026 contra
+    // producción: respondía 200 con todo el detalle y sin credencial alguna.
+    // Una defensa que no hace nada mientras nadie la configure no es una defensa. Ahora
+    // falla CERRADA: sin token configurado, nadie ve el detalle.
+    const conDetalle = detalleAutorizado(monitorToken, token);
 
-    const checks: Record<string, { ok: boolean; detail?: string | number }> = {};
+    const checks: ChequeosDeEstado = {};
 
     // 1. Base de datos.
     try {
@@ -218,16 +229,10 @@ export class HealthController {
     const conviCaido = await leerConviCaido();
     checks.convi = conviCaido ? { ok: false, detail: detalleConviCaido(conviCaido) } : { ok: true };
 
-    const ok = Object.values(checks).every((c) => c.ok);
-
-    // `whatsappTokenOk`, `dbRoleOk` y `aiOk` explícitos para el humo (smoke-prod) además del agregado.
-    const whatsappTokenOk = checks.whatsappToken?.ok ?? true;
-    const dbRoleOk = checks.dbRole?.ok ?? true;
-    const aiOk = checks.ai?.ok ?? true;
-    // `conviOk` explícito, como `aiOk`: el humo diario (smoke-prod) lo mira por su nombre, así
-    // que una caída del copiloto se ve aunque nadie esté leyendo el agregado.
-    const conviOk = checks.convi?.ok ?? true;
-    if (!ok) throw new ServiceUnavailableException({ ok, whatsappTokenOk, dbRoleOk, aiOk, conviOk, checks });
-    return { ok, whatsappTokenOk, dbRoleOk, aiOk, conviOk, checks };
+    const cuerpo = cuerpoDeEstado(checks, conDetalle);
+    // El 503 lleva el MISMO cuerpo redactado: el camino de error es justo donde más se
+    // filtraba (ahí viajan los mensajes de excepción de la base y de Redis).
+    if (!cuerpo.ok) throw new ServiceUnavailableException(cuerpo);
+    return cuerpo;
   }
 }
