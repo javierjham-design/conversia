@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from "@nestjs/common";
 import { loadVerticalData } from "@conversia/database";
 import { PrismaService } from "../prisma.service";
+import { businessHoursTrasInstalar } from "./horario-paquete";
 
 /** Origen de la instalación → gobierna qué rubros se permiten (catálogo CONVERSIA_RUBROS.md). */
 export type InstallSource = "registration" | "tenant" | "platform";
@@ -98,7 +99,12 @@ export class VerticalService {
         general: { ...(settings.general ?? {}), industry: definition.industry ?? key, variant: tpl.variant },
         vertical: { key: tpl.key, version: tpl.version, variant: tpl.variant, installedAt: new Date().toISOString() },
       };
-      if (definition.businessHours) nextSettings.businessHours = definition.businessHours;
+      // El horario del paquete viene PLANO (`{mon:["10:00-20:00"]}`) y todo el producto lee
+      // `businessHours.hours` con tramos `[{from,to}]`: copiarlo tal cual lo dejaba invisible
+      // —el panel mostraba el horario en blanco y el checklist pedía para siempre un paso que
+      // la plantilla creía dado—. Se traduce, y NO se pisa el horario que el dueño ya tenga.
+      const bhTrasInstalar = businessHoursTrasInstalar(settings.businessHours, definition.businessHours);
+      if (bhTrasInstalar) nextSettings.businessHours = bhTrasInstalar;
       if (definition.vocabulary) nextSettings.vocabulary = { ...(settings.vocabulary ?? {}), ...definition.vocabulary };
       if (definition.modules) nextSettings.modules = { ...(settings.modules ?? {}), ...definition.modules };
       await tx.organization.update({ where: { id: organizationId }, data: { settings: nextSettings as object } });

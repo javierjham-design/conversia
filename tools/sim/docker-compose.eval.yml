@@ -3,23 +3,40 @@
 # El stack normal (.env.sim) corre con AI_PROVIDER=mock a propósito: es gratis, determinista y
 # no depende de la red. Pero la calidad de las respuestas del asistente no se puede evaluar
 # contra un mock —es el único punto de `docs/PROMPT_VALIDACION_FINAL.md` que quedó sin medir—,
-# así que este override agrega un segundo env_file con el proveedor y la clave reales.
+# así que este override le pone al api el proveedor y la clave reales.
 #
-#   1) Escribir tools/sim/.env.sim.local (IGNORADO por git, nunca se commitea):
-#        AI_PROVIDER=anthropic
-#        ANTHROPIC_API_KEY=sk-ant-…
-#      La clave se saca de producción sin imprimirla:
-#        railway run -s api -- node -e "require('fs').writeFileSync('tools/sim/.env.sim.local','AI_PROVIDER=anthropic\nANTHROPIC_API_KEY='+process.env.ANTHROPIC_API_KEY+'\n')"
+# LA CLAVE NO TOCA EL DISCO (cambiado el 30-nov-2026). Antes esto decía de volcar
+# `ANTHROPIC_API_KEY` de producción a `tools/sim/.env.sim.local`. Un secreto de producción en un
+# archivo del árbol de trabajo sobrevive a la prueba, se olvida y queda ahí; además el archivo
+# puede existir con la clave vencida y nadie se entera. Ahora la clave viaja por el ENTORNO del
+# comando, inyectada por `railway run`, y el contenedor la recibe sin que exista en ningún
+# archivo. Si no está, `${OPENAI_API_KEY:?...}` hace fallar el `up` en el acto: nunca se corre
+# una evaluación "con IA real" que en realidad fue contra el mock.
 #
-#   2) Recrear solo el api con la clave puesta:
-#        docker compose -f tools/sim/docker-compose.sim.yml -f tools/sim/docker-compose.eval.yml up -d --force-recreate api
+#   PROVEEDOR: el que corre en producción, que NO es el de la variable de entorno. En prod,
+#   `platform_settings.assistant` manda y PISA a `AI_PROVIDER` (ver assistant-config.ts). Al
+#   30-nov-2026 prod dice {"provider":"openai","model":"gpt-4o-mini","fallbackModel":"gpt-4o"}.
+#   Evaluar con otro proveedor mide un modelo que no atiende a nadie.
 #
-#   3) Correr la evaluación y BORRAR el archivo de la clave al terminar.
+#   WEB_URL_CONVERSIA: en `.env.sim` las DOS marcas comparten `http://localhost:3002`, y
+#   `brandFromOrigin` compara dominios base, así que el chequeo cross-brand del eval (un dueño
+#   de TuBot no puede usar el asistente) daría un falso resultado. Aquí se separan.
 #
-# La clave vive SOLO en .env.sim.local. Este archivo no contiene secretos y por eso sí se
-# commitea: lo que se versiona es el procedimiento, no la credencial.
+# Cómo se corre (la clave la inyecta railway, no se escribe ni se imprime):
+#
+#   railway run -s api -- docker compose -f tools/sim/docker-compose.sim.yml \
+#     -f tools/sim/docker-compose.eval.yml up -d --force-recreate api
+#   SIM_ORIGIN_CV=https://app.conversia.cl SIM_ORIGIN_TB=http://localhost:3002 \
+#     node tools/sim/assistant-eval.mjs
+#
+# Al terminar, devolver el api al mock para no gastar sin querer:
+#   docker compose -f tools/sim/docker-compose.sim.yml up -d --force-recreate api
+#
+# Este archivo no contiene secretos y por eso sí se commitea: lo que se versiona es el
+# procedimiento, no la credencial.
 services:
   api:
-    env_file:
-      - .env.sim
-      - .env.sim.local
+    environment:
+      AI_PROVIDER: openai
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?falta OPENAI_API_KEY en el entorno — corré el comando con `railway run -s api --` delante para que la inyecte sin escribirla en ningún archivo}
+      WEB_URL_CONVERSIA: https://app.conversia.cl

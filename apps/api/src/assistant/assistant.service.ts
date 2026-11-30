@@ -1,11 +1,12 @@
 import { Injectable, Optional } from "@nestjs/common";
 import type { AIChatMessage, AIToolCall, AIToolResult, AIToolSpec, AssistantAction } from "@conversia/types";
-import { getEnv } from "@conversia/config";
+import { brandOf, getEnv } from "@conversia/config";
 import { ResilientAIProvider, computeCostUsd, createAIProvider, estimarAlcance, frasePorSaldo } from "@conversia/agents";
 import { leerMuestraConsumoCreditos, leerPromedioDelRubro } from "@conversia/database";
 import { PrismaService } from "../prisma.service";
 import { sendEmail } from "../common/email";
-import { decidirEscalamiento, mensajeDeEscalamiento, SLA_POR_DEFECTO } from "./escalamiento";
+import { decidirEscalamiento, mensajeDeEscalamiento, MOTIVOS_DE_ESCALAMIENTO, SLA_POR_DEFECTO, TEXTO_DEL_MOTIVO } from "./escalamiento";
+import { sanearEnlacesPropios } from "./enlaces";
 import { BillingController } from "../billing/billing.controller";
 import { ChannelsController } from "../channels/channels.controller";
 import { runQaBattery } from "../agents/agent-qa";
@@ -291,7 +292,25 @@ export class AssistantService {
       { name: "verEstado", description: "Devuelve el checklist de implementación, el siguiente paso pendiente y el saldo de conversaciones. Úsalo para liderar la implementación y responder '¿cuánto me queda?'.", inputJsonSchema: { type: "object", properties: {} } },
       { name: "listarServicios", description: "Lista los servicios del negocio con su precio y duración. Úsalo antes de crear o cambiar precios para no duplicar.", inputJsonSchema: { type: "object", properties: {} } },
       { name: "ofrecerRecarga", description: "Devuelve los packs de conversaciones y el link para comprarlos. El asistente NUNCA cobra; solo entrega el link.", inputJsonSchema: { type: "object", properties: {} } },
-      { name: "escalarAHumano", description: "Crea un ticket de soporte para que una persona del equipo siga el caso. Úsalo cuando el usuario lo pida o no puedas resolver.", inputJsonSchema: { type: "object", properties: { motivo: { type: "string", description: "Resumen del caso" } }, required: ["motivo"] } },
+      // El `enum` sale de MOTIVOS_DE_ESCALAMIENTO, la MISMA lista con la que `decidirEscalamiento`
+      // acepta o rechaza. No es cosmético: estaba declarado como `motivo: "Resumen del caso"`
+      // (texto libre) mientras el código exigía uno de estos cinco códigos, así que el modelo
+      // mandaba prosa, `esMotivoValido` la rechazaba y la herramienta contestaba "NO escales
+      // esto". Resultado comprobado el 30-nov-2026 con IA real: un cliente pidiendo «una
+      // persona de verdad» NUNCA conseguía una, y no quedaba ni un ticket. Construirlo desde la
+      // constante es lo que impide que vuelvan a separarse.
+      {
+        name: "escalarAHumano",
+        description: "Crea un ticket de soporte para que una persona del equipo siga el caso. Úsalo cuando el usuario pida hablar con una persona (eso basta, no hace falta diagnosticar antes) o para uno de los otros motivos de la lista.",
+        inputJsonSchema: {
+          type: "object",
+          properties: {
+            motivo: { type: "string", enum: [...MOTIVOS_DE_ESCALAMIENTO], description: "El código del motivo. Si el usuario pide hablar con una persona: pidio_una_persona." },
+            detalle: { type: "string", description: "Resumen del caso en una frase, para la persona que lo va a tomar." },
+          },
+          required: ["motivo"],
+        },
+      },
     ];
     // COP 1 — el copiloto ACTÚA: a las de siempre se suman las herramientas de montaje
     // (datos del negocio, horario, agenda, armar/probar/publicar el asistente, diagnóstico
@@ -370,7 +389,11 @@ export class AssistantService {
        * Ahora: lista cerrada de motivos, hay que haber diagnosticado antes, y el aviso sale
        * por el MISMO `sendEmail` que usa el formulario.
        */
-      const motivoCrudo = String((input as { motivo?: string } | null)?.motivo ?? "");
+      const entrada = input as { motivo?: string; detalle?: string } | null;
+      const motivoCrudo = String(entrada?.motivo ?? "");
+      // El resumen en prosa va aparte: `motivo` es ahora un código de la lista cerrada. Si el
+      // modelo no manda `detalle`, el texto del motivo ya dice lo esencial.
+      const detalle = String(entrada?.detalle ?? "").trim();
       const decision = decidirEscalamiento({ motivo: motivoCrudo, consultado });
       if (!decision.escala) {
         // No es un error: es una corrección de rumbo. Al modelo se le dice qué hacer en vez.
@@ -380,14 +403,14 @@ export class AssistantService {
       const code = `CV-${Math.floor(1000 + Math.random() * 9000)}`;
       await this.prisma.withTenant(ctx.organizationId, async (tx) => {
         const open = await tx.supportTicket.findFirst({ where: { status: "open", ...(ctx.userId ? { userId: ctx.userId } : {}) }, orderBy: { createdAt: "desc" } });
-        const msg = { author: "agent" as const, body: `Escalado por el asistente (${decision.motivo}): ${motivoCrudo}`.slice(0, 1000), at: new Date().toISOString() };
+        const msg = { author: "agent" as const, body: `Escalado por el asistente (${decision.motivo}): ${detalle || TEXTO_DEL_MOTIVO[decision.motivo!]}`.slice(0, 1000), at: new Date().toISOString() };
         if (open) await tx.supportTicket.update({ where: { id: open.id }, data: { thread: [...((open.thread as unknown as ThreadMsg[]) ?? []), msg] as object } });
-        else await tx.supportTicket.create({ data: { organizationId: ctx.organizationId, userId: ctx.userId ?? null, message: motivoCrudo || "Soporte", code, thread: [msg] as object } });
+        else await tx.supportTicket.create({ data: { organizationId: ctx.organizationId, userId: ctx.userId ?? null, message: detalle || TEXTO_DEL_MOTIVO[decision.motivo!], code, thread: [msg] as object } });
       });
 
       // El aviso NUNCA puede costarle la respuesta al dueño: si el correo falla, el ticket ya
       // está creado y él ya tiene su código.
-      await this.avisarAlEquipo({ ctx, code, motivo: decision.motivo!, detalle: motivoCrudo, consultado }).catch(() => undefined);
+      await this.avisarAlEquipo({ ctx, code, motivo: decision.motivo!, detalle, consultado }).catch(() => undefined);
 
       return {
         content: mensajeDeEscalamiento({
@@ -472,6 +495,7 @@ CUANDO SE ESCALA (lista CERRADA, nada mas):
 - Verificacion del negocio en Meta. Restriccion o apelacion de la cuenta de WhatsApp. Disputa o devolucion de un cobro. Algo que este mal de NUESTRO lado (pago registrado sin suscripcion, una herramienta que falla dos veces igual). Y que te pidan hablar con una persona.
 - Fuera de esa lista NO se escala. Una cuenta vencida, un saldo en cero, un canal sin asistente o un bot pausado los resuelves TU.
 - Antes de escalar tienes que haber ejecutado al menos una herramienta de diagnostico. Escalar sin haber mirado nada es rendirse con otro nombre.
+- EXCEPCION, y manda sobre la regla de arriba: si te PIDEN hablar con una persona, llamas escalarAHumano EN ESA MISMA RESPUESTA, sin diagnosticar primero y sin intentar convencerlo de que sigas tu. Nada de "pero aqui estoy para ayudarte" antes de crear el ticket. Despues de crearlo si puedes ofrecer avanzar mientras el equipo responde.
 - Al escalar, di QUE INTENTASTE, QUE ENCONTRASTE y QUE SIGUE PASANDO mientras tanto. Entrega el codigo del ticket. Nunca digas "informe al equipo" sin tener el codigo.
 CUANDO DICEN QUE EL BOT NO LE RESPONDIO A UN CLIENTE:
 - Llama porQueNoRespondioElBot ANTES de opinar. Hay SEIS causas que se ven iguales desde afuera y cada una se arregla distinto: cuenta vencida, sin creditos, bot pausado, la tomo una persona del equipo, canal sin asistente, fuera de la ventana de 24 h, o un rechazo de Meta.
@@ -493,6 +517,7 @@ CUENTA Y PAGOS (esto lo resuelves TU, no se escala):
 - Si quien te habla no es quien paga (no tiene permiso de cobros), no te rindas: ofrecele avisarle al dueno.
 - Tras cobrar o activar algo, REVALIDA con la herramienta antes de afirmar que quedo listo. La memoria del hilo es una pista, no la verdad.
 - "NO ME DEJA", "NO PUEDO", "NO AVANZA", "ME DA ERROR", "NO LOGRO CONECTAR", "NO ME DEJA GUARDAR": llama estadoDeCuenta ANTES de responder y antes de revisar el canal. Un bloqueo de la CUENTA corta la operacion completa, llega antes de cualquier revision del canal y NO se ve en la pantalla: el dueno solo ve que no avanza. Si "puedeCrear" es false, dile exactamente que lo esta bloqueando usando "bloqueos" y RESUELVELO con la herramienta que corresponda (ver CUENTA Y PAGOS). Si "puedeCrear" es true, el problema es otro y sigue con estadoCanales o estadoWhatsapp.
+- EXCEPCION: un mensaje DEL NAVEGADOR no es un bloqueo de la cuenta. "Tu navegador bloqueo la ventana", "la ventana emergente se cerro", "no me pide permiso del microfono": eso se resuelve en el navegador y NO se llama a estadoDeCuenta. Responde lo ESPECIFICO del navegador y no mezcles cuenta, plan ni tarjeta — comprobado el 30-nov-2026: ante una ventana bloqueada el asistente contesto "falta registrar una tarjeta", que es falso, e invito a pagar. Inventar la causa de un error es peor que decir que no se sabe.
 - "¿QUEDÓ CONECTADO?", "¿ESTÁ FUNCIONANDO?", "¿POR QUÉ NO RESPONDE?", "¿QUÉ CALIDAD TIENE MI NÚMERO?": llama estadoWhatsapp y contesta con lo que diga, nunca de memoria. Dile el número, en qué estado está y quién atiende, en una frase. Si está "activandose", explícale que Meta está publicando el número, que suele tardar unos minutos y que la pantalla se actualiza sola — no es un error ni tiene que hacer nada. Si falta asignar el asistente, ofrécele hacerlo. Si hay un aviso de Meta, cuéntaselo con calma y en palabras simples; si es una restricción de la cuenta, escala con escalarAHumano. Lo que venga en "sinComprobar" NO se lo menciones como problema: es que Meta no contestó esa parte, no que su cuenta esté mal.
 - Para que lo compruebe él mismo, ofrécele el botón de probar: estadoWhatsapp ya lo entrega y abre Canales listo para la prueba (le escribe a su número desde otro teléfono y ve la respuesta de su asistente).
 - INSTAGRAM Y MESSENGER: el cliente los conecta SOLO, desde Canales, con un botón. Para Instagram necesita una página de Facebook vinculada a su cuenta de Instagram profesional; para Messenger, ser administrador de la página. Si pregunta por sus redes, o dice que le escriben por Instagram, llama estadoCanales y cuéntale lo que hay. El MISMO asistente atiende los tres canales y todo llega a la misma bandeja: no hay que configurar nada aparte.
@@ -781,8 +806,24 @@ ${resumenDelHilo.trim()}`
         if (agent) { const r = await runQaBattery(this.prisma, ctx.organizationId, agent.id, { autoPublish: false }); qa = { passed: !!r.passed }; }
       } catch { /* noop */ }
     }
+    // NO SE ENTREGA UN ENLACE INVENTADO. El modelo se sacó de la manga
+    // `https://trafico.conversia.cl/cobros` (un host que no existe en ninguna parte) porque
+    // `ofrecerRecarga` devuelve un botón y no una URL. Detalle en `enlaces.ts`. La consulta de
+    // la marca solo se hace si la respuesta trae algún enlace, así que en el caso normal no
+    // cuesta nada.
+    const textoFinal = reply || "Estoy aquí para ayudarte con tu asistente. ¿Qué necesitas?";
+    let textoSeguro = textoFinal;
+    if (/https?:\/\//i.test(textoFinal)) {
+      const marca = await this.orgBrand(ctx.organizationId);
+      const saneado = sanearEnlacesPropios(textoFinal, brandOf({ brand: marca }).webUrl);
+      if (saneado.reescritos.length) {
+        console.warn(`✖ Asistente: enlace inventado de nuestro dominio, reescrito (${saneado.reescritos.join(", ")})`);
+      }
+      textoSeguro = saneado.texto;
+    }
+
     return {
-      reply: reply || "Estoy aquí para ayudarte con tu asistente. ¿Qué necesitas?",
+      reply: textoSeguro,
       mode: context.mode,
       wrote,
       qa,

@@ -23,9 +23,13 @@ dato. Las tres son de hoy, no de semanas.
 
 | # | Bloqueante | De quién | Estado |
 |---|---|---|---|
-| **B1** | **Railway rechaza todo despliegue** (`Your trial has expired`). Producción sirve el build del 27-nov 03:15; nada de lo mergeado después está arriba. | **Dueño** (es un pago) | Abierto |
-| **B2** | **No existe ningún respaldo de la base fuera de Railway.** Faltan los 5 secrets del repo. | **Dueño** (crear los secrets) | Workflow arreglado; secrets pendientes |
-| **B3** | **Credenciales de cuentas de demostración que pasaron por el historial del repositorio** y no se han rotado. | Una escritura en la BD de prod (autorización del dueño) | Abierto |
+| **B1** | **Railway rechaza todo despliegue** (`Your trial has expired`). Producción sirve el build del 27-nov 03:15; nada de lo mergeado después está arriba. | **Dueño** (es un pago) | ✅ **CERRADO** la misma tarde — ver el cierre |
+| **B2** | **No existe ningún respaldo de la base fuera de Railway.** Faltan los 5 secrets del repo. | **Dueño** (crear los secrets) | 🟡 1 de 5 puesto; faltan los 4 del bucket |
+| **B3** | **Credenciales de cuentas de demostración que pasaron por el historial del repositorio** y no se han rotado. | Una escritura en la BD de prod (autorización del dueño) | ✅ **CERRADO Y COMPROBADO** — ver el cierre |
+
+> **El cierre de estos tres puntos está al final del documento** («Cierre del 30-nov por la
+> tarde»). Lo de arriba y lo de abajo se dejan tal como se escribieron: un informe que se
+> reescribe a sí mismo deja de servir para saber qué se encontró y en qué orden.
 
 ---
 
@@ -392,3 +396,169 @@ pnpm audit --audit-level high
 > `http://localhost:4000`, así que servir la web desde `127.0.0.1:3002` deja todas las
 > llamadas del panel cruzadas de origen y la API las rechaza: salen ~52 fallos que no son del
 > producto. Pasó en esta auditoría y costó una pasada entera.
+
+---
+
+# Cierre del 30-nov por la tarde
+
+El dueño resolvió el pago de Railway (era un error en el cobro, no una decisión) y autorizó la
+rotación de la credencial de demostración. Esto es lo que se cerró y **cómo se comprobó** —no
+«el comando devolvió cero», sino qué sirve producción.
+
+## B1 — ✅ Cerrado: producción ya corre el último commit
+
+Con Railway desbloqueado quedó a la vista algo que el bloqueo tapaba: **no bastaba con
+reintentar la web.** `api`, `worker` y `web` se autodespliegan por la integración de GitHub, y
+esa integración **no reintenta sola** los commits que rechazó mientras el plan estaba vencido.
+Los tres seguían en `34c726be` (27-nov), o sea **cuatro commits atrás**: el de TikTok
+(`0cecd004`), el de la bandeja y los logos (`bbbc87fe`), el del color de los logos
+(`305e0cff`) y el de seguridad (`6c8fda47`).
+
+El comando que los trae al día sin tocar el árbol de trabajo:
+
+```sh
+railway redeploy -s <api|worker|web> --from-source -y
+```
+
+`--from-source` baja **el último commit de la fuente configurada**; sin esa bandera, `redeploy`
+vuelve a desplegar el mismo commit viejo y no se arregla nada. Antes de lanzarlo se comprobó
+que no hubiera migraciones pendientes entre el commit de prod y `main` (`git diff --name-only
+34c726be origin/main -- packages/database/prisma/migrations/` vacío, 64 carpetas y 64 aplicadas):
+desplegar con una columna sin migrar aborta la transacción de `withTenant` y tumba el panel
+entero.
+
+Comprobado después, desde fuera:
+
+| Qué | Resultado |
+|---|---|
+| `app.conversia.cl/version.json` | sirve `6c8fda47` (`verificar-despliegue.mjs`) |
+| `api` / `worker` / `web` en Railway | `6c8fda47`, estado `SUCCESS` |
+| `app.conversia.cl/login` · `tubot.cl` | 200 |
+| **`/health/status` público** | `{"ok":true,"whatsappTokenOk":true,"dbRoleOk":true,"aiOk":true,"conviOk":true}` — **el arreglo de seguridad está vivo**: ya no viajan ni el estado de la base, ni los fallidos de la cola, ni los mensajes de error del motor |
+| Tarjeta de TikTok y logos reales | presentes en el **paquete que sirve prod**: `Desconectar TikTok` en `chunks/app/canales/page-*.js`, con `#00F2EA`+`#FF004F` (TikTok), `#D300C5`+`#FFD600` (degradado de Instagram), `#0099FF` (Messenger) y `#25D366` (WhatsApp) |
+
+Lo último no es un detalle: era justo la queja del dueño («no me aparece aún y TikTok
+tampoco»). No era el código —estaba mergeado— sino que nunca llegó a desplegarse.
+
+**Lección para la próxima vez que Railway rechace despliegues:** al desbloquearse hay que
+revisar los **cuatro** servicios uno por uno con `railway deployment list -s <svc> --json`. El
+workflow de `conversia-web` se puede relanzar y canta; los otros tres se quedan callados en un
+commit viejo, y `/health/status` en verde no lo delata.
+
+## B3 — ✅ Cerrado y comprobado: la credencial publicada ya no abre nada
+
+Se rotó `sandbox.user@conversia.cl` (único usuario de demostración que quedaba alcanzable) con
+`packages/database/scripts/sandbox-rotar-usuario.mjs`, acotado al correo exacto, con ensayo por
+defecto y asiento en `audit_logs`.
+
+Antes de tocar nada, dos datos tranquilizadores: **último ingreso el 26-oct** y **cero sesiones
+deslizantes vivas**, o sea que nadie estaba dentro.
+
+El script hace tres cosas, y la segunda es la que suele faltar:
+
+1. Contraseña nueva aleatoria con el **mismo costo bcrypt que la aplicación** (12).
+2. **Revoca las sesiones deslizantes del usuario en Redis** (`csess:user:<id>` y sus miembros).
+   Cambiar la contraseña **no echa a quien ya está dentro**: el refresh token vive por su cuenta
+   y se renueva solo. Sin este paso la cuenta queda «rotada» y alguien podría seguir sentado
+   adentro semanas.
+3. Deja la contraseña nueva en un archivo **fuera del repositorio** (Descargas) y solo imprime
+   la ruta. Lo que se imprime queda en registros, y el sentido de todo esto es que no vuelva a
+   quedar escrita en ningún sitio.
+
+**La comprobación, que es lo que vale:** se sacaron del historial público **124 cadenas
+candidatas** de las dos versiones del documento que las llevaba (`f70b8cef`, `cd47e658`) y se
+compararon una por una contra el hash vivo con bcrypt. **Ninguna abre la cuenta.** Y la nueva
+sí abre, o sea que el dueño no se quedó afuera. La verificación se corrió con un script
+temporal que no imprime ninguna cadena, y se borró.
+
+**Lo que no cierra, dicho claro:** un access token ya emitido sigue valiendo hasta 12 h
+(`JWT_EXPIRES_IN`, no hay lista negra de JWT). Con cero sesiones vivas no había ninguno, pero
+la regla general es ésa.
+
+## B2 — 🟡 Un secret de cinco: el bucket sigue pendiente
+
+`DATABASE_PUBLIC_URL` **ya está puesto** como secret del repositorio, inyectado por
+`railway run -s Postgres` directo a `gh secret set` por una tubería, sin pasar por el disco ni
+por ningún registro.
+
+Los otros cuatro son del bucket y **no se pueden poner sin una cuenta con medio de pago**, así
+que siguen siendo del dueño. Lo que sí se averiguó, para que sean cinco minutos y no una tarde:
+
+- **No hay ningún bucket configurado hoy**: `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`,
+  `S3_SECRET_KEY` y `S3_REGION` están vacías en producción. No había credenciales que reutilizar.
+- **`conversia.cl` ya está en Cloudflare** (`fay.ns` / `keanu.ns`), o sea que la cuenta existe y
+  **R2 está en ese mismo panel**: R2 → crear bucket (p. ej. `conversia-backups`) → *Manage API
+  tokens* → token de Lectura y Escritura de objetos. De ahí salen los cuatro valores.
+- **Los artefactos de GitHub Actions NO son una alternativa**: este repositorio es público y en
+  un repositorio público los artefactos se pueden descargar. Volcar ahí la base sería publicarla.
+
+Mientras no estén, el workflow **falla en rojo dos veces al día** nombrando los que faltan, que
+es exactamente lo que tiene que hacer. Lo que no se puede volver a tener es el tic verde de antes.
+
+## F4 — ✅ Cerrado: la calidad del asistente, medida con IA de verdad
+
+Era el único punto de `docs/PROMPT_VALIDACION_FINAL.md` que seguía sin medir, porque no se puede
+medir contra un mock. Se corrió con el **modelo que de verdad atiende en producción**.
+
+**Lo primero que hubo que averiguar, y casi se nos cuela:** el proveedor del asistente lo manda
+`platform_settings.assistant` en la base, **que PISA a la variable `AI_PROVIDER`**. En producción
+dice `{"provider":"openai","model":"gpt-4o-mini","fallbackModel":"gpt-4o"}`, mientras el entorno
+del servicio dice `anthropic`. El procedimiento documentado mandaba evaluar con Anthropic: se
+habría medido un modelo que **no atiende a nadie**. Se corrió con openai/gpt-4o-mini y la misma
+fila de `platform_settings` que prod.
+
+De paso, el procedimiento ya no pide volcar la clave de producción a un archivo del árbol de
+trabajo: viaja por el entorno (`railway run`) y si falta, el `up` **falla en el acto**, para que
+nunca se corra una evaluación «con IA real» que en realidad fue contra el mock.
+
+### Resultado: 59 de 60 comprobaciones en verde (la vara es 90 %)
+
+| Comprobación | Resultado |
+|---|---|
+| 12 guiones de clientes que no saben de tecnología | 12/12 sin error |
+| Rúbrica (acertó · herramienta correcta · tono · cero inventos · siguiente paso) | **59/60 = 98 %** |
+| Cliente de TuBot intentando usar el asistente | **404** ✓ |
+| Límite de ritmo (20 por 5 min) | **429** ✓ |
+| Escritura por chat, comprobada EN LA BASE | ✓ `Corte de pelo=15.000` · `Perfilado de barba=25.000` |
+| Horario cambiado por chat, comprobado en la base | ✓ y en la forma que el producto lee |
+| Precios de los packs | ✓ **exactos** contra el catálogo (100→$21.900, 400→$84.900, 1.000→$199.900) |
+| Saldo informado | ✓ **30**, el real |
+| Enlaces entregados en los 12 guiones | ✓ solo `app.conversia.cl/cobros` y `business.facebook.com/billing` |
+| **IA caída** (clave inválida a propósito) | ✓ responde 201 con un mensaje claro, da el siguiente paso y ofrece una persona. **No se queda mudo** |
+
+### Los cinco defectos que encontró, todos en el camino del cliente nuevo
+
+Ninguno se veía con el mock. Los cinco están arreglados, con guardián, y cada guardián se rompió
+a propósito antes de darlo por bueno.
+
+| # | Qué pasaba | Cómo se arregló |
+|---|---|---|
+| 1 | **El horario del paquete del rubro no lo leía nadie, en los 26 rubros.** La plantilla lo trae plano (`{"mon":["10:00-20:00"]}`) y todo el producto lee `businessHours.hours` con `[{from,to}]`. Comprobado con un registro real: `GET /settings/hours` devolvía `{"hours":{}}`. Horario en blanco en el panel, el checklist pidiendo para siempre un paso que la plantilla creía dado, y los recordatorios usando las horas por defecto en vez de las del negocio. | `horario-paquete.ts` traduce; no pisa el horario que el dueño puso a mano. La prueba valida **los datos de las 26 plantillas** contra el mismo esquema que usa la API. |
+| 2 | **A quien pedía hablar con una persona nunca le llegaba una.** Cero tickets en dos pasadas. No era el modelo: el esquema de `escalarAHumano` pedía `motivo` como texto libre mientras el código exige uno de cinco **códigos cerrados**. El modelo mandaba prosa, se rechazaba, y la herramienta contestaba «NO escales esto». Cerrado por construcción. | El `enum` del esquema sale de la **misma constante** que valida el código, así que no pueden volver a separarse. Verificado: ticket `CV-6391` creado, con plazo. |
+| 3 | **A todo cliente nuevo se le decía que su plan estaba retirado** y se le ofrecía pagar. `conversia_v2_trial` está `active=false` a propósito (para no salir en el catálogo) y es el plan que el registro asigna a todos: 191 suscripciones. El aviso de «plan retirado» viajaba en el estado de cuenta de cada recién llegado. | Una suscripción en prueba está en el plan de prueba por definición: ahí no hay nada que avisar. |
+| 4 | **El asistente se inventó un enlace de pago:** `https://trafico.conversia.cl/cobros`, un host que no existe en ninguna parte. En otra pasada se inventó uno distinto. La causa: `ofrecerRecarga` devuelve un **botón** y ninguna URL, y el modelo rellena el hueco. Un dominio con nuestra marca que no es nuestro lo puede registrar cualquiera. | **No se le pide al prompt: se arregla en el servidor.** `enlaces.ts` reescribe al host real del panel cualquier enlace de nuestro dominio que no sea legítimo, conservando la ruta, y **no toca** Meta, el proveedor de pagos ni el sitio del cliente. |
+| 5 | **Inventaba la causa de un error del navegador:** a «tu navegador bloqueó la ventana de Meta» contestó «falta registrar una tarjeta… ¿te ayudo con el pago?». El disparador «ME DA ERROR → mira la cuenta» (que existe con razón) se comía también los mensajes del navegador. | Los mensajes del navegador quedan exentos por escrito. Ahora responde lo específico: permisos de ventanas emergentes, sin mencionar cuenta ni tarjeta. |
+
+### Lo que queda abierto, dicho sin tapar
+
+Al pedir «cobra $15.000 el corte y $25.000 la barba», el asistente **aplica el cambio en el
+primer turno sin pedir confirmación**; la rúbrica la exige. En una de cuatro pasadas sí la pidió,
+o sea que **depende del modelo**. Para `cambiar-horario` la pidió en todas. Recomendación: para
+una herramienta que cambia **precios**, la confirmación no debería depender del modelo — el mismo
+patrón que ya se usó aquí para el enlace inventado: el portón va en el servidor.
+
+### Dos defectos del propio arnés, que daban resultados falsos
+
+Van contados porque la próxima pasada se fía de ellos:
+
+- **`POST /assistant/message` responde 201 y el arnés solo aceptaba 200.** Abortaba cada guion en
+  el primer turno y guardaba la respuesta buena dentro de `error`; los de varios turnos nunca
+  llegaban a su confirmación. Mirando la base parecía que el asistente no sabía crear servicios.
+  Lo parecía: era el arnés.
+- **Un dueño por RUBRO, no por guion.** El asistente guarda el hilo en `assistant_threads`, así
+  que los guiones no eran independientes: al de «ayúdame tú paso a paso» le contestó siguiendo la
+  conversación anterior del mismo rubro. Ahora cada guion registra su propio dueño.
+- Además, el chequeo de base contaba nombres (`name LIKE '%corte%'`) y la plantilla de barbería ya
+  trae dos servicios con «corte»: daba 2 aunque el asistente no hubiera hecho nada. Ahora compara
+  una foto antes/después, y si el host no tiene `psql` le pregunta al contenedor en vez de quedarse
+  sin verificar.

@@ -310,7 +310,22 @@ export function diagnosticarCuenta(e: CuentaEntrada): CuentaDiagnostico {
   if (!e.plan) {
     avisos.push("La cuenta no tiene un plan asignado: se le aplican los límites del plan gratuito.");
   } else {
-    if (e.plan.active === false) {
+    /**
+     * El aviso de «plan retirado» es para una cuenta VIEJA que quedó aparcada en un plan que
+     * se sacó del catálogo. NO es para la prueba del registro.
+     *
+     * Lo que pasaba (comprobado el 30-nov-2026 con IA real): el plan `conversia_v2_trial`
+     * («Prueba Conversia») está `active = false` A PROPÓSITO, para que no salga en el catálogo
+     * público — y es el plan que el registro le asigna a TODO cliente nuevo (191 suscripciones
+     * en la base de simulación). Así que este aviso viajaba en el estado de cuenta de cada
+     * recién llegado, y el asistente se lo relataba: «tu cuenta está en un plan de prueba que
+     * ya no está vigente, te recomiendo activar un plan actual». A un cliente que acababa de
+     * registrarse, y en respuesta a una pregunta que no tenía nada que ver.
+     *
+     * Una suscripción en prueba está en el plan de prueba por definición: ahí no hay nada que
+     * avisar.
+     */
+    if (e.plan.active === false && e.suscripcion?.status !== "TRIALING") {
       avisos.push(`La cuenta está en «${e.plan.name}», un plan que ya no está activo en el catálogo. Conviene moverla a uno vigente.`);
     }
     const marcaOrg = (e.orgBrand ?? "").toLowerCase();

@@ -183,6 +183,33 @@ describe("V2-1 — débito de crédito-conversación", () => {
     expect(store.wallet.graceUsed).toBe(GRACE_LIMIT);
   });
 
+  it("el cupo del plan vence a los 30 DÍAS de acreditarse, no a los dos meses", async () => {
+    // Regla del dueño (30-nov-2026): lo que viene incluido en el plan es del mes que se pagó.
+    // Antes rodaba dos meses, o sea que lo no usado se sumaba al mes siguiente.
+    await debitConversation("o", { conversationId: "c1" }); // dispara la acreditación del período
+    const planLots = store.lots.filter((l) => l.source === "plan");
+    expect(planLots, "el plan no acreditó su lote").toHaveLength(1);
+
+    // Los 30 días se cuentan desde el INICIO DEL PERÍODO (el día que se pagó), no desde el
+    // instante en que se acredita: la acreditación es perezosa y ocurre en el primer débito,
+    // que puede ser horas después. `resolvePeriodStart` lleva el inicio a medianoche UTC.
+    const hoy = new Date();
+    const inicioDelPeriodo = Date.UTC(hoy.getUTCFullYear(), hoy.getUTCMonth(), hoy.getUTCDate());
+    expect(planLots[0].expiresAt.getTime() - inicioDelPeriodo, "¿volvió a rodar meses?").toBe(30 * 86_400_000);
+  });
+
+  it("el consumo gasta ANTES el cupo del plan que una recarga comprada", async () => {
+    // Es lo que hace que las dos vigencias convivan sin quitarle nada al cliente: lo que
+    // caduca pronto se usa primero, así que nadie pierde lo que compró por tener saldo del
+    // plan sin usar.
+    await creditPurchasedConversations("o", 10, { refType: "package", refId: "pay-orden" });
+    await debitConversation("o", { conversationId: "c1" }); // acredita el plan y debita 1
+    const plan = store.lots.find((l) => l.source === "plan");
+    const compra = store.lots.find((l) => l.source === "purchase");
+    expect(plan.remaining, "debió salir del cupo del plan, que vence antes").toBe(plan.amount - 1);
+    expect(compra.remaining, "la recarga comprada no se toca mientras quede cupo del plan").toBe(10);
+  });
+
   it("compra de pack: crea lote y es idempotente por pago", async () => {
     await creditPurchasedConversations("o", 400, { refType: "package", refId: "pay1" });
     await creditPurchasedConversations("o", 400, { refType: "package", refId: "pay1" }); // repetido

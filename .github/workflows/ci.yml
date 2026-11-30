@@ -38,6 +38,13 @@ jobs:
       # sirviendo código viejo, que es exactamente el error del 28-oct.
       - name: El verificador de despliegue distingue un deploy real de uno fallido
         run: node tools/ops/verificar-despliegue.mjs --autoprueba
+      # Hermano del de arriba, para el otro agujero: ese mira SOLO conversia-web, y el
+      # 30-nov-2026 api/worker/web se quedaron cuatro commits atrás tres días sin que nada lo
+      # dijera. Esta autoprueba no necesita red ni Railway: vigila que la lógica siga
+      # considerando un problema un commit viejo, uno que no está en la rama, un despliegue
+      # fallido y uno sin commit.
+      - name: El verificador de servicios sigue cazando un servicio atrasado
+        run: node tools/ops/verificar-servicios.mjs --autoprueba
       - run: pnpm typecheck
       - run: pnpm test
 
