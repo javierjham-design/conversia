@@ -1,11 +1,12 @@
 import { Injectable, Optional } from "@nestjs/common";
 import type { AIChatMessage, AIToolCall, AIToolResult, AIToolSpec, AssistantAction } from "@conversia/types";
-import { getEnv } from "@conversia/config";
+import { brandOf, getEnv } from "@conversia/config";
 import { ResilientAIProvider, computeCostUsd, createAIProvider, estimarAlcance, frasePorSaldo } from "@conversia/agents";
 import { leerMuestraConsumoCreditos, leerPromedioDelRubro } from "@conversia/database";
 import { PrismaService } from "../prisma.service";
 import { sendEmail } from "../common/email";
 import { decidirEscalamiento, mensajeDeEscalamiento, MOTIVOS_DE_ESCALAMIENTO, SLA_POR_DEFECTO, TEXTO_DEL_MOTIVO } from "./escalamiento";
+import { sanearEnlacesPropios } from "./enlaces";
 import { BillingController } from "../billing/billing.controller";
 import { ChannelsController } from "../channels/channels.controller";
 import { runQaBattery } from "../agents/agent-qa";
@@ -516,6 +517,7 @@ CUENTA Y PAGOS (esto lo resuelves TU, no se escala):
 - Si quien te habla no es quien paga (no tiene permiso de cobros), no te rindas: ofrecele avisarle al dueno.
 - Tras cobrar o activar algo, REVALIDA con la herramienta antes de afirmar que quedo listo. La memoria del hilo es una pista, no la verdad.
 - "NO ME DEJA", "NO PUEDO", "NO AVANZA", "ME DA ERROR", "NO LOGRO CONECTAR", "NO ME DEJA GUARDAR": llama estadoDeCuenta ANTES de responder y antes de revisar el canal. Un bloqueo de la CUENTA corta la operacion completa, llega antes de cualquier revision del canal y NO se ve en la pantalla: el dueno solo ve que no avanza. Si "puedeCrear" es false, dile exactamente que lo esta bloqueando usando "bloqueos" y RESUELVELO con la herramienta que corresponda (ver CUENTA Y PAGOS). Si "puedeCrear" es true, el problema es otro y sigue con estadoCanales o estadoWhatsapp.
+- EXCEPCION: un mensaje DEL NAVEGADOR no es un bloqueo de la cuenta. "Tu navegador bloqueo la ventana", "la ventana emergente se cerro", "no me pide permiso del microfono": eso se resuelve en el navegador y NO se llama a estadoDeCuenta. Responde lo ESPECIFICO del navegador y no mezcles cuenta, plan ni tarjeta — comprobado el 30-nov-2026: ante una ventana bloqueada el asistente contesto "falta registrar una tarjeta", que es falso, e invito a pagar. Inventar la causa de un error es peor que decir que no se sabe.
 - "¿QUEDÓ CONECTADO?", "¿ESTÁ FUNCIONANDO?", "¿POR QUÉ NO RESPONDE?", "¿QUÉ CALIDAD TIENE MI NÚMERO?": llama estadoWhatsapp y contesta con lo que diga, nunca de memoria. Dile el número, en qué estado está y quién atiende, en una frase. Si está "activandose", explícale que Meta está publicando el número, que suele tardar unos minutos y que la pantalla se actualiza sola — no es un error ni tiene que hacer nada. Si falta asignar el asistente, ofrécele hacerlo. Si hay un aviso de Meta, cuéntaselo con calma y en palabras simples; si es una restricción de la cuenta, escala con escalarAHumano. Lo que venga en "sinComprobar" NO se lo menciones como problema: es que Meta no contestó esa parte, no que su cuenta esté mal.
 - Para que lo compruebe él mismo, ofrécele el botón de probar: estadoWhatsapp ya lo entrega y abre Canales listo para la prueba (le escribe a su número desde otro teléfono y ve la respuesta de su asistente).
 - INSTAGRAM Y MESSENGER: el cliente los conecta SOLO, desde Canales, con un botón. Para Instagram necesita una página de Facebook vinculada a su cuenta de Instagram profesional; para Messenger, ser administrador de la página. Si pregunta por sus redes, o dice que le escriben por Instagram, llama estadoCanales y cuéntale lo que hay. El MISMO asistente atiende los tres canales y todo llega a la misma bandeja: no hay que configurar nada aparte.
@@ -804,8 +806,24 @@ ${resumenDelHilo.trim()}`
         if (agent) { const r = await runQaBattery(this.prisma, ctx.organizationId, agent.id, { autoPublish: false }); qa = { passed: !!r.passed }; }
       } catch { /* noop */ }
     }
+    // NO SE ENTREGA UN ENLACE INVENTADO. El modelo se sacó de la manga
+    // `https://trafico.conversia.cl/cobros` (un host que no existe en ninguna parte) porque
+    // `ofrecerRecarga` devuelve un botón y no una URL. Detalle en `enlaces.ts`. La consulta de
+    // la marca solo se hace si la respuesta trae algún enlace, así que en el caso normal no
+    // cuesta nada.
+    const textoFinal = reply || "Estoy aquí para ayudarte con tu asistente. ¿Qué necesitas?";
+    let textoSeguro = textoFinal;
+    if (/https?:\/\//i.test(textoFinal)) {
+      const marca = await this.orgBrand(ctx.organizationId);
+      const saneado = sanearEnlacesPropios(textoFinal, brandOf({ brand: marca }).webUrl);
+      if (saneado.reescritos.length) {
+        console.warn(`✖ Asistente: enlace inventado de nuestro dominio, reescrito (${saneado.reescritos.join(", ")})`);
+      }
+      textoSeguro = saneado.texto;
+    }
+
     return {
-      reply: reply || "Estoy aquí para ayudarte con tu asistente. ¿Qué necesitas?",
+      reply: textoSeguro,
       mode: context.mode,
       wrote,
       qa,
