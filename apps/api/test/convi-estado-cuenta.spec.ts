@@ -124,6 +124,31 @@ describe("avisos: molestan pero no bloquean", () => {
     expect(d.avisos.join(" ")).toContain("ya no está activo");
   });
 
+  it("una cuenta EN PRUEBA no recibe el aviso de «plan retirado»", () => {
+    /**
+     * Comprobado el 30-nov-2026 corriendo F4 con IA real. `conversia_v2_trial` («Prueba
+     * Conversia») está `active = false` a propósito —para no salir en el catálogo público— y
+     * es el plan que el registro asigna a TODO cliente nuevo: 191 suscripciones en la base de
+     * simulación. Así que el aviso de «plan retirado» viajaba en el estado de cuenta de cada
+     * recién llegado, y el asistente se lo relataba tal cual: «tu cuenta está en un plan de
+     * prueba que ya no está vigente, te recomiendo activar un plan actual… ¿quieres que te
+     * ayude con el pago?». A alguien que se había registrado hace dos minutos, y encima en
+     * respuesta a una pregunta sobre una ventana que le bloqueó el navegador.
+     *
+     * El aviso es para una cuenta VIEJA aparcada en un plan que se sacó del catálogo. Una
+     * suscripción en prueba está en el plan de prueba por definición.
+     */
+    const d = diagnosticarCuenta({
+      orgStatus: "ACTIVE",
+      orgBrand: "conversia",
+      vigencia: null,
+      plan: { code: "conversia_v2_trial", name: "Prueba Conversia", brand: "conversia", priceClp: 0, active: false },
+      suscripcion: { status: "TRIALING", periodEnd: new Date(Date.now() + 7 * 86400000).toISOString() },
+    });
+    expect(d.puedeCrear).toBe(true);
+    expect(d.avisos.join(" "), "al recién registrado se le vuelve a decir que su plan está retirado").not.toContain("ya no está activo");
+  });
+
   it("sin plan asignado se avisa sin bloquear", () => {
     const d = diagnosticarCuenta({ orgStatus: "ACTIVE", orgBrand: "conversia", vigencia: null, plan: null, suscripcion: null });
     expect(d.puedeCrear).toBe(true);
