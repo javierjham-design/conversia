@@ -18,6 +18,24 @@ async function firstTime(key: string): Promise<boolean> {
 }
 
 /**
+ * Olvida las marcas de aviso de una org, para que el próximo apagón de la bolsa vuelva a
+ * hablar.
+ *
+ * Hace falta porque la marca vive 40 días y su clave lleva el `periodStart` de la bolsa,
+ * que NO cambia cuando el cliente compra un paquete a mitad de período. Sin esto la
+ * supresión sobrevive a su motivo: la bolsa se agota y avisa, el cliente recarga, se
+ * vuelve a agotar — y esa segunda vez nadie se entera, hasta 40 días. Y la segunda es la
+ * que duele, porque el cliente ya pagó para que no pasara.
+ */
+async function olvidarMarcas(organizationId: string, period: string): Promise<void> {
+  try {
+    await conn().del(`wallet:alerted:empty:${organizationId}:${period}`, `wallet:alerted:low:${organizationId}:${period}`);
+  } catch {
+    /* best-effort: si Redis no está, la marca caduca sola */
+  }
+}
+
+/**
  * Bolsa de mensajes prepagada (docs/PREPAID_WALLET_DESIGN.md). Débito ATÓMICO y
  * PREVIO al envío de plantilla, idempotente por messageId. La exposición máxima
  * por cliente = su saldo (lo que ya pagó). El servicio (24 h) no toca esta bolsa: se
@@ -226,6 +244,12 @@ export async function notifyWalletThresholds(organizationId: string, balance: nu
       if (await firstTime(`wallet:alerted:low:${organizationId}:${period}`)) {
         await enqueueNotification({ eventKey: "wallet.low", organizationId, data: { balance, pct } });
       }
+    } else {
+      // La bolsa volvió a estar SANA (recarga, compra de paquete o renovación): se olvidan
+      // las marcas. El umbral sano (>20 %) y no «balance > 0» a propósito: con el saldo
+      // raspando el cero, un refund de un peso lo dejaría en positivo y volvería a avisar
+      // en bucle. Recargar de verdad siempre cruza este umbral.
+      await olvidarMarcas(organizationId, period);
     }
   } catch {
     /* best-effort */
