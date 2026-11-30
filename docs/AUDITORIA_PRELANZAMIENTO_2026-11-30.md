@@ -494,3 +494,71 @@ que siguen siendo del dueño. Lo que sí se averiguó, para que sean cinco minut
 
 Mientras no estén, el workflow **falla en rojo dos veces al día** nombrando los que faltan, que
 es exactamente lo que tiene que hacer. Lo que no se puede volver a tener es el tic verde de antes.
+
+## F4 — ✅ Cerrado: la calidad del asistente, medida con IA de verdad
+
+Era el único punto de `docs/PROMPT_VALIDACION_FINAL.md` que seguía sin medir, porque no se puede
+medir contra un mock. Se corrió con el **modelo que de verdad atiende en producción**.
+
+**Lo primero que hubo que averiguar, y casi se nos cuela:** el proveedor del asistente lo manda
+`platform_settings.assistant` en la base, **que PISA a la variable `AI_PROVIDER`**. En producción
+dice `{"provider":"openai","model":"gpt-4o-mini","fallbackModel":"gpt-4o"}`, mientras el entorno
+del servicio dice `anthropic`. El procedimiento documentado mandaba evaluar con Anthropic: se
+habría medido un modelo que **no atiende a nadie**. Se corrió con openai/gpt-4o-mini y la misma
+fila de `platform_settings` que prod.
+
+De paso, el procedimiento ya no pide volcar la clave de producción a un archivo del árbol de
+trabajo: viaja por el entorno (`railway run`) y si falta, el `up` **falla en el acto**, para que
+nunca se corra una evaluación «con IA real» que en realidad fue contra el mock.
+
+### Resultado: 59 de 60 comprobaciones en verde (la vara es 90 %)
+
+| Comprobación | Resultado |
+|---|---|
+| 12 guiones de clientes que no saben de tecnología | 12/12 sin error |
+| Rúbrica (acertó · herramienta correcta · tono · cero inventos · siguiente paso) | **59/60 = 98 %** |
+| Cliente de TuBot intentando usar el asistente | **404** ✓ |
+| Límite de ritmo (20 por 5 min) | **429** ✓ |
+| Escritura por chat, comprobada EN LA BASE | ✓ `Corte de pelo=15.000` · `Perfilado de barba=25.000` |
+| Horario cambiado por chat, comprobado en la base | ✓ y en la forma que el producto lee |
+| Precios de los packs | ✓ **exactos** contra el catálogo (100→$21.900, 400→$84.900, 1.000→$199.900) |
+| Saldo informado | ✓ **30**, el real |
+| Enlaces entregados en los 12 guiones | ✓ solo `app.conversia.cl/cobros` y `business.facebook.com/billing` |
+| **IA caída** (clave inválida a propósito) | ✓ responde 201 con un mensaje claro, da el siguiente paso y ofrece una persona. **No se queda mudo** |
+
+### Los cinco defectos que encontró, todos en el camino del cliente nuevo
+
+Ninguno se veía con el mock. Los cinco están arreglados, con guardián, y cada guardián se rompió
+a propósito antes de darlo por bueno.
+
+| # | Qué pasaba | Cómo se arregló |
+|---|---|---|
+| 1 | **El horario del paquete del rubro no lo leía nadie, en los 26 rubros.** La plantilla lo trae plano (`{"mon":["10:00-20:00"]}`) y todo el producto lee `businessHours.hours` con `[{from,to}]`. Comprobado con un registro real: `GET /settings/hours` devolvía `{"hours":{}}`. Horario en blanco en el panel, el checklist pidiendo para siempre un paso que la plantilla creía dado, y los recordatorios usando las horas por defecto en vez de las del negocio. | `horario-paquete.ts` traduce; no pisa el horario que el dueño puso a mano. La prueba valida **los datos de las 26 plantillas** contra el mismo esquema que usa la API. |
+| 2 | **A quien pedía hablar con una persona nunca le llegaba una.** Cero tickets en dos pasadas. No era el modelo: el esquema de `escalarAHumano` pedía `motivo` como texto libre mientras el código exige uno de cinco **códigos cerrados**. El modelo mandaba prosa, se rechazaba, y la herramienta contestaba «NO escales esto». Cerrado por construcción. | El `enum` del esquema sale de la **misma constante** que valida el código, así que no pueden volver a separarse. Verificado: ticket `CV-6391` creado, con plazo. |
+| 3 | **A todo cliente nuevo se le decía que su plan estaba retirado** y se le ofrecía pagar. `conversia_v2_trial` está `active=false` a propósito (para no salir en el catálogo) y es el plan que el registro asigna a todos: 191 suscripciones. El aviso de «plan retirado» viajaba en el estado de cuenta de cada recién llegado. | Una suscripción en prueba está en el plan de prueba por definición: ahí no hay nada que avisar. |
+| 4 | **El asistente se inventó un enlace de pago:** `https://trafico.conversia.cl/cobros`, un host que no existe en ninguna parte. En otra pasada se inventó uno distinto. La causa: `ofrecerRecarga` devuelve un **botón** y ninguna URL, y el modelo rellena el hueco. Un dominio con nuestra marca que no es nuestro lo puede registrar cualquiera. | **No se le pide al prompt: se arregla en el servidor.** `enlaces.ts` reescribe al host real del panel cualquier enlace de nuestro dominio que no sea legítimo, conservando la ruta, y **no toca** Meta, el proveedor de pagos ni el sitio del cliente. |
+| 5 | **Inventaba la causa de un error del navegador:** a «tu navegador bloqueó la ventana de Meta» contestó «falta registrar una tarjeta… ¿te ayudo con el pago?». El disparador «ME DA ERROR → mira la cuenta» (que existe con razón) se comía también los mensajes del navegador. | Los mensajes del navegador quedan exentos por escrito. Ahora responde lo específico: permisos de ventanas emergentes, sin mencionar cuenta ni tarjeta. |
+
+### Lo que queda abierto, dicho sin tapar
+
+Al pedir «cobra $15.000 el corte y $25.000 la barba», el asistente **aplica el cambio en el
+primer turno sin pedir confirmación**; la rúbrica la exige. En una de cuatro pasadas sí la pidió,
+o sea que **depende del modelo**. Para `cambiar-horario` la pidió en todas. Recomendación: para
+una herramienta que cambia **precios**, la confirmación no debería depender del modelo — el mismo
+patrón que ya se usó aquí para el enlace inventado: el portón va en el servidor.
+
+### Dos defectos del propio arnés, que daban resultados falsos
+
+Van contados porque la próxima pasada se fía de ellos:
+
+- **`POST /assistant/message` responde 201 y el arnés solo aceptaba 200.** Abortaba cada guion en
+  el primer turno y guardaba la respuesta buena dentro de `error`; los de varios turnos nunca
+  llegaban a su confirmación. Mirando la base parecía que el asistente no sabía crear servicios.
+  Lo parecía: era el arnés.
+- **Un dueño por RUBRO, no por guion.** El asistente guarda el hilo en `assistant_threads`, así
+  que los guiones no eran independientes: al de «ayúdame tú paso a paso» le contestó siguiendo la
+  conversación anterior del mismo rubro. Ahora cada guion registra su propio dueño.
+- Además, el chequeo de base contaba nombres (`name LIKE '%corte%'`) y la plantilla de barbería ya
+  trae dos servicios con «corte»: daba 2 aunque el asistente no hubiera hecho nada. Ahora compara
+  una foto antes/después, y si el host no tiene `psql` le pregunta al contenedor en vez de quedarse
+  sin verificar.
