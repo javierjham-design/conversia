@@ -38,6 +38,11 @@ function paso(archivo: string, nombre: string): string {
 const NO_PUEDEN_MENTIR = [
   { archivo: "db-backup.yml", pasoGuardian: "Preflight", porque: "un backup que no corre no se descubre al configurarlo, se descubre el día que hace falta" },
   { archivo: "deploy-conversia-web.yml", pasoGuardian: "Publicar en Railway", porque: "un deploy que informa éxito sin desplegar deja producción atrás en silencio" },
+  {
+    archivo: "smoke-prod.yml",
+    pasoGuardian: "Los cuatro servicios corren el último commit",
+    porque: "sin token nadie vigila si api/worker/web se quedaron atrás, que es justo lo que pasó tres días el 30-nov-2026",
+  },
 ];
 
 describe("Los workflows no informan éxito sin trabajar", () => {

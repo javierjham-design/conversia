@@ -27,3 +27,25 @@ jobs:
       # smoke-prod.mjs no tiene dependencias (fetch nativo) → sin install.
       - name: Smoke contra producción
         run: node tools/sim/smoke-prod.mjs
+
+      # Va DESPUÉS del humo a propósito: si el CLI de Railway o su token fallan, que no tape
+      # los resultados del humo, que no necesitan credenciales.
+      - name: Instalar el CLI de Railway
+        run: npm i -g @railway/cli@5
+
+      # AÑADIDO EL 30-nov-2026, por lo que pasó ese día. El humo de arriba compara con `main`
+      # el `version.json` de `app.conversia.cl`, o sea SOLO conversia-web. `api`, `worker` y
+      # `web` se autodespliegan por la integración de GitHub, y esa integración NO reintenta
+      # sola los commits que rechazó mientras el plan de Railway estuvo vencido: los tres se
+      # quedaron CUATRO COMMITS ATRÁS durante tres días, con el CI verde, con
+      # `/health/status` diciendo `ok: true` y sin una sola señal roja. Lo que el dueño vio
+      # fue una función que creía desplegada y no aparecía por ningún lado.
+      - name: Los cuatro servicios corren el último commit
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          if [ -z "$RAILWAY_TOKEN" ]; then
+            echo "::error title=NO se pudo comprobar si producción está al día::Falta el secret RAILWAY_TOKEN del repositorio, así que nadie está vigilando si api/worker/web se quedaron atrás. Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+          node tools/ops/verificar-servicios.mjs

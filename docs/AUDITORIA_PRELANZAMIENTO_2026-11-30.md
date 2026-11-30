@@ -23,9 +23,13 @@ dato. Las tres son de hoy, no de semanas.
 
 | # | Bloqueante | De quién | Estado |
 |---|---|---|---|
-| **B1** | **Railway rechaza todo despliegue** (`Your trial has expired`). Producción sirve el build del 27-nov 03:15; nada de lo mergeado después está arriba. | **Dueño** (es un pago) | Abierto |
-| **B2** | **No existe ningún respaldo de la base fuera de Railway.** Faltan los 5 secrets del repo. | **Dueño** (crear los secrets) | Workflow arreglado; secrets pendientes |
-| **B3** | **Credenciales de cuentas de demostración que pasaron por el historial del repositorio** y no se han rotado. | Una escritura en la BD de prod (autorización del dueño) | Abierto |
+| **B1** | **Railway rechaza todo despliegue** (`Your trial has expired`). Producción sirve el build del 27-nov 03:15; nada de lo mergeado después está arriba. | **Dueño** (es un pago) | ✅ **CERRADO** la misma tarde — ver el cierre |
+| **B2** | **No existe ningún respaldo de la base fuera de Railway.** Faltan los 5 secrets del repo. | **Dueño** (crear los secrets) | 🟡 1 de 5 puesto; faltan los 4 del bucket |
+| **B3** | **Credenciales de cuentas de demostración que pasaron por el historial del repositorio** y no se han rotado. | Una escritura en la BD de prod (autorización del dueño) | ✅ **CERRADO Y COMPROBADO** — ver el cierre |
+
+> **El cierre de estos tres puntos está al final del documento** («Cierre del 30-nov por la
+> tarde»). Lo de arriba y lo de abajo se dejan tal como se escribieron: un informe que se
+> reescribe a sí mismo deja de servir para saber qué se encontró y en qué orden.
 
 ---
 
@@ -392,3 +396,101 @@ pnpm audit --audit-level high
 > `http://localhost:4000`, así que servir la web desde `127.0.0.1:3002` deja todas las
 > llamadas del panel cruzadas de origen y la API las rechaza: salen ~52 fallos que no son del
 > producto. Pasó en esta auditoría y costó una pasada entera.
+
+---
+
+# Cierre del 30-nov por la tarde
+
+El dueño resolvió el pago de Railway (era un error en el cobro, no una decisión) y autorizó la
+rotación de la credencial de demostración. Esto es lo que se cerró y **cómo se comprobó** —no
+«el comando devolvió cero», sino qué sirve producción.
+
+## B1 — ✅ Cerrado: producción ya corre el último commit
+
+Con Railway desbloqueado quedó a la vista algo que el bloqueo tapaba: **no bastaba con
+reintentar la web.** `api`, `worker` y `web` se autodespliegan por la integración de GitHub, y
+esa integración **no reintenta sola** los commits que rechazó mientras el plan estaba vencido.
+Los tres seguían en `34c726be` (27-nov), o sea **cuatro commits atrás**: el de TikTok
+(`0cecd004`), el de la bandeja y los logos (`bbbc87fe`), el del color de los logos
+(`305e0cff`) y el de seguridad (`6c8fda47`).
+
+El comando que los trae al día sin tocar el árbol de trabajo:
+
+```sh
+railway redeploy -s <api|worker|web> --from-source -y
+```
+
+`--from-source` baja **el último commit de la fuente configurada**; sin esa bandera, `redeploy`
+vuelve a desplegar el mismo commit viejo y no se arregla nada. Antes de lanzarlo se comprobó
+que no hubiera migraciones pendientes entre el commit de prod y `main` (`git diff --name-only
+34c726be origin/main -- packages/database/prisma/migrations/` vacío, 64 carpetas y 64 aplicadas):
+desplegar con una columna sin migrar aborta la transacción de `withTenant` y tumba el panel
+entero.
+
+Comprobado después, desde fuera:
+
+| Qué | Resultado |
+|---|---|
+| `app.conversia.cl/version.json` | sirve `6c8fda47` (`verificar-despliegue.mjs`) |
+| `api` / `worker` / `web` en Railway | `6c8fda47`, estado `SUCCESS` |
+| `app.conversia.cl/login` · `tubot.cl` | 200 |
+| **`/health/status` público** | `{"ok":true,"whatsappTokenOk":true,"dbRoleOk":true,"aiOk":true,"conviOk":true}` — **el arreglo de seguridad está vivo**: ya no viajan ni el estado de la base, ni los fallidos de la cola, ni los mensajes de error del motor |
+| Tarjeta de TikTok y logos reales | presentes en el **paquete que sirve prod**: `Desconectar TikTok` en `chunks/app/canales/page-*.js`, con `#00F2EA`+`#FF004F` (TikTok), `#D300C5`+`#FFD600` (degradado de Instagram), `#0099FF` (Messenger) y `#25D366` (WhatsApp) |
+
+Lo último no es un detalle: era justo la queja del dueño («no me aparece aún y TikTok
+tampoco»). No era el código —estaba mergeado— sino que nunca llegó a desplegarse.
+
+**Lección para la próxima vez que Railway rechace despliegues:** al desbloquearse hay que
+revisar los **cuatro** servicios uno por uno con `railway deployment list -s <svc> --json`. El
+workflow de `conversia-web` se puede relanzar y canta; los otros tres se quedan callados en un
+commit viejo, y `/health/status` en verde no lo delata.
+
+## B3 — ✅ Cerrado y comprobado: la credencial publicada ya no abre nada
+
+Se rotó `sandbox.user@conversia.cl` (único usuario de demostración que quedaba alcanzable) con
+`packages/database/scripts/sandbox-rotar-usuario.mjs`, acotado al correo exacto, con ensayo por
+defecto y asiento en `audit_logs`.
+
+Antes de tocar nada, dos datos tranquilizadores: **último ingreso el 26-oct** y **cero sesiones
+deslizantes vivas**, o sea que nadie estaba dentro.
+
+El script hace tres cosas, y la segunda es la que suele faltar:
+
+1. Contraseña nueva aleatoria con el **mismo costo bcrypt que la aplicación** (12).
+2. **Revoca las sesiones deslizantes del usuario en Redis** (`csess:user:<id>` y sus miembros).
+   Cambiar la contraseña **no echa a quien ya está dentro**: el refresh token vive por su cuenta
+   y se renueva solo. Sin este paso la cuenta queda «rotada» y alguien podría seguir sentado
+   adentro semanas.
+3. Deja la contraseña nueva en un archivo **fuera del repositorio** (Descargas) y solo imprime
+   la ruta. Lo que se imprime queda en registros, y el sentido de todo esto es que no vuelva a
+   quedar escrita en ningún sitio.
+
+**La comprobación, que es lo que vale:** se sacaron del historial público **124 cadenas
+candidatas** de las dos versiones del documento que las llevaba (`f70b8cef`, `cd47e658`) y se
+compararon una por una contra el hash vivo con bcrypt. **Ninguna abre la cuenta.** Y la nueva
+sí abre, o sea que el dueño no se quedó afuera. La verificación se corrió con un script
+temporal que no imprime ninguna cadena, y se borró.
+
+**Lo que no cierra, dicho claro:** un access token ya emitido sigue valiendo hasta 12 h
+(`JWT_EXPIRES_IN`, no hay lista negra de JWT). Con cero sesiones vivas no había ninguno, pero
+la regla general es ésa.
+
+## B2 — 🟡 Un secret de cinco: el bucket sigue pendiente
+
+`DATABASE_PUBLIC_URL` **ya está puesto** como secret del repositorio, inyectado por
+`railway run -s Postgres` directo a `gh secret set` por una tubería, sin pasar por el disco ni
+por ningún registro.
+
+Los otros cuatro son del bucket y **no se pueden poner sin una cuenta con medio de pago**, así
+que siguen siendo del dueño. Lo que sí se averiguó, para que sean cinco minutos y no una tarde:
+
+- **No hay ningún bucket configurado hoy**: `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`,
+  `S3_SECRET_KEY` y `S3_REGION` están vacías en producción. No había credenciales que reutilizar.
+- **`conversia.cl` ya está en Cloudflare** (`fay.ns` / `keanu.ns`), o sea que la cuenta existe y
+  **R2 está en ese mismo panel**: R2 → crear bucket (p. ej. `conversia-backups`) → *Manage API
+  tokens* → token de Lectura y Escritura de objetos. De ahí salen los cuatro valores.
+- **Los artefactos de GitHub Actions NO son una alternativa**: este repositorio es público y en
+  un repositorio público los artefactos se pueden descargar. Volcar ahí la base sería publicarla.
+
+Mientras no estén, el workflow **falla en rojo dos veces al día** nombrando los que faltan, que
+es exactamente lo que tiene que hacer. Lo que no se puede volver a tener es el tic verde de antes.
