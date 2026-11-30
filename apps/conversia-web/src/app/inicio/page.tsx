@@ -5,6 +5,7 @@ import { api, getToken } from "@/lib/api";
 import { AppShell } from "@/components/AppShell";
 import { EncabezadoSeccion } from "@/components/EncabezadoSeccion";
 import { ConviCartel } from "@/components/ConviCartel";
+import { BASE_RESPALDO } from "@/lib/precios-respaldo";
 
 /* ---------- Helpers de hora en la zona del negocio (A14/§6) ---------- */
 function hourIn(tz?: string): number {
@@ -559,10 +560,13 @@ function V2Banner() {
     const used = st.trial.freeTotal - left;
     const urgent = left <= 5;
     // El precio y los créditos los manda el backend desde el catálogo; estos son solo el
-    // respaldo para cuando esa llamada no llegó. Deben seguir al plan Base de
-    // `seeds/creditos-catalogo.json` (28-oct-2026: $24.990 con 300 créditos).
-    const price = st.activation ? clpN(st.activation.basePriceClp) : "$24.990";
-    const included = st.activation?.baseIncluded ?? 300;
+    // respaldo para cuando esa llamada no llegó. Sale de `precios-respaldo.ts`, que un test
+    // compara contra `seeds/creditos-catalogo.json`: escrito a mano acá quedaba mintiendo en
+    // el primer cambio de precio y solo se veía cuando la llamada fallaba, o sea cuando nadie
+    // estaba mirando. El 30-nov pasó de $24.990/300 a $34.990/400 y nadie habría tocado esta
+    // línea.
+    const price = st.activation ? clpN(st.activation.basePriceClp) : clpN(BASE_RESPALDO.priceClp);
+    const included = st.activation?.baseIncluded ?? BASE_RESPALDO.creditos;
     // CRE 2 — la unidad la manda el backend: a quien paga con Créditos IA no se le habla
     // de conversaciones, porque los números no son los mismos (1 conversación ≈ 4 créditos).
     const unidad = st.unit === "credit" ? "créditos" : "conversaciones";

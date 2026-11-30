@@ -17,11 +17,17 @@ import {
  */
 
 /**
- * Defaults del §6: dispara bajo 50 créditos, tope de 10 recargas al mes. Los valores vienen
- * de `@conversia/agents` porque el api los necesita también, y tenerlos escritos en los dos
- * lados es como terminan contradiciéndose.
+ * Defaults del §6: dispara bajo 50 créditos. El valor viene de `@conversia/agents` porque el
+ * api lo necesita también, y tenerlo escrito en los dos lados es como terminan
+ * contradiciéndose.
+ *
+ * El TOPE va en 0 a propósito (v3, 30-nov-2026): acá todavía no se sabe qué recarga se va a
+ * cobrar, y desde el catálogo v3 el tope por defecto son dos recargas DE ESE pack, no una
+ * cifra fija. El 0 es la señal de «sin tope propio», y `runAutoRecharge` lo reemplaza por
+ * `topeMensualPorDefecto(precio del pack)` una vez que ya resolvió el pack. Poner acá un
+ * número fijo era autorizar nueve cobros en un plan y diez en otro con la misma cifra.
  */
-const DEFAULTS = { threshold: AUTO_RECARGA_DEFAULTS.umbralCreditos, monthlyCapClp: AUTO_RECARGA_DEFAULTS.topeMensualClp };
+const DEFAULTS = { threshold: AUTO_RECARGA_DEFAULTS.umbralCreditos, monthlyCapClp: 0 };
 
 let redis: IORedis | undefined;
 function getRedis(): IORedis {

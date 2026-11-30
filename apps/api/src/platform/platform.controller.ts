@@ -2600,22 +2600,40 @@ export class PlatformController {
    */
   private async assertPackVendible(req: PlatformRequest, id: string | null, datos: Record<string, any>): Promise<void> {
     const actual = id
-      ? await this.prisma.admin.messagePackage.findUnique({ where: { id }, select: { code: true, credits: true, priceClp: true, type: true } })
+      ? await this.prisma.admin.messagePackage.findUnique({
+          where: { id },
+          select: { code: true, credits: true, priceClp: true, type: true, planCode: true },
+        })
       : null;
     const tipo = String(datos.type ?? actual?.type ?? "credit");
     // Solo los packs que acreditan CRÉDITOS entran en la regla: los de plantillas se cobran
     // con otra unidad y otro costo (los cobra Meta), así que esta cuenta no los describe.
     if (tipo !== "credit") return;
+    // v3 (30-nov-2026) — EL CATÁLOGO ESTÁ CERRADO: tres planes y la recarga de cada uno, y no
+    // se agregan más (decisión del dueño). El test del catálogo lo exige sobre el JSON, pero
+    // el JSON no es la única puerta: desde esta pantalla se puede crear un producto nuevo
+    // directo en la base, y ahí ningún test lo vería. Editar el precio de las tres recargas
+    // sigue permitido; crear una cuarta, no.
+    if (!id && this.reqBrand(req) === "conversia") {
+      throw new BadRequestException(
+        "El catálogo de Conversia está cerrado en tres planes y la recarga de cada uno. Para cambiar qué se vende hay " +
+          "que editarlo en seeds/creditos-catalogo.json y volver a sembrar, así el precio queda en el repo y el test lo " +
+          "verifica. Desde acá se puede editar el precio de las recargas que ya existen.",
+      );
+    }
     const pack = {
       code: String(datos.code ?? actual?.code ?? ""),
       credits: Number(datos.credits ?? actual?.credits ?? 0),
       priceClp: Number(datos.priceClp ?? actual?.priceClp ?? 0),
+      // v3 — con qué se compara en la regla de orden: solo con lo que el mismo comprador
+      // podría elegir en su lugar, o sea las recargas del mismo plan.
+      planCode: (datos.planCode ?? actual?.planCode ?? null) as string | null,
     };
     const s = leerSupuestosDeCosto();
     if (!s) return; // sin supuestos no se inventa un veredicto: se deja pasar y queda auditado
     const otros = await this.prisma.admin.messagePackage.findMany({
       where: { brand: this.reqBrand(req), type: "credit", active: true },
-      select: { code: true, credits: true, priceClp: true },
+      select: { code: true, credits: true, priceClp: true, planCode: true },
     });
     const problema = problemaDelPack({ pack, otros: otros.map((p) => ({ ...p, priceClp: Number(p.priceClp) })), s });
     if (problema) throw new BadRequestException(explicarProblemaDelPack(problema, pack, s));

@@ -30,6 +30,9 @@ export type { CatalogoInicial, Pack, Plan, Precios } from "@/lib/precios-nucleo"
 export function usarPrecios(inicial?: CatalogoInicial | null): Precios {
   const [base, setBase] = useState<Plan | null>(inicial?.base ?? null);
   const [packs, setPacks] = useState<Pack[]>(inicial?.packs ?? []);
+  // v3 — la lista COMPLETA, no solo el plan de entrada: la página de precios muestra tres
+  // tarjetas y el precio de la recarga de cada una.
+  const [planes, setPlanes] = useState<Plan[]>(inicial?.planes ?? []);
 
   // Se vuelve a pedir en el cliente para que un cambio de catálogo se vea sin esperar a que
   // caduque el prerenderizado. Solo se PISA lo que ya había si la respuesta trae algo útil:
@@ -39,6 +42,7 @@ export function usarPrecios(inicial?: CatalogoInicial | null): Precios {
       .then((p) => {
         const elegido = elegirPlanBase(p);
         if (elegido) setBase(elegido);
+        if (Array.isArray(p) && p.length) setPlanes(p);
       })
       .catch(() => {});
     api<Pack[]>("/public/conversation-packs?brand=conversia")
@@ -48,5 +52,5 @@ export function usarPrecios(inicial?: CatalogoInicial | null): Precios {
       .catch(() => {});
   }, []);
 
-  return derivarPrecios(base, packs);
+  return derivarPrecios(base, packs, planes);
 }

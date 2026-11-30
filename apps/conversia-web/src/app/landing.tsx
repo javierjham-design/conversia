@@ -6,7 +6,6 @@ import {
 } from "lucide-react";
 import { getToken, getRefreshToken, getSessionDeadline, clearToken } from "@/lib/api";
 import { estadoDelVisitante } from "@/lib/sesion";
-import { PACK_MAS_ELEGIDO, PACK_MEJOR_PRECIO } from "@/lib/precios-respaldo";
 import { clp, usarPrecios, type CatalogoInicial } from "@/lib/usar-precios";
 
 /**
@@ -283,8 +282,10 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
                       a "Recomendado", que es una recomendación NUESTRA y no un hecho sobre el
                       mundo. "Mejor precio por crédito" SE QUEDA: es comprobable y hay un test
                       en `precios-respaldo.test.ts` que verifica que de verdad lo sea. */}
-                  {esCreditos && p.code === PACK_MAS_ELEGIDO ? <em className="lp-pack-tag"> Recomendado</em> : null}
-                  {esCreditos && p.code === PACK_MEJOR_PRECIO ? <em className="lp-pack-tag"> Mejor precio por crédito</em> : null}
+                  {/* v3 — ya no hay packs de volumen que comparar: las tres recargas son de 400
+                      créditos y lo único que cambia es su precio según el plan. Un cartel de
+                      «mejor precio por crédito» sobre filas de 400 créditos mandaría al cliente
+                      a cambiar de PLAN creyendo que cambia de pack. */}
                 </li>
               ))}
             </ul>

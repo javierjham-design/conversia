@@ -6,7 +6,8 @@
  * dueño sobre los precios** (§8.2). Idempotente y reversible. NO toca TuBot.
  *
  * Qué hace al ENCENDER:
- *   1. Planes `conversia_creditos_base` y `conversia_creditos_trial` → active:true
+ *   1. Los TRES planes de pago del catálogo v3 (`..._base` mensual, `..._bimestral`,
+ *      `..._trimestral`) y `conversia_creditos_trial` → active:true
  *      (base también isPublic:true, para que aparezca en precios y se pueda contratar).
  *   2. Packs de Créditos IA (type "credit") → active:true.
  *   3. Plan y packs POR CONVERSACIÓN → active:false, isPublic:false: se dejan de vender,
@@ -92,8 +93,18 @@ async function main() {
     }
   }
 
-  const base = await prisma.plan.updateMany({ where: { code: "conversia_creditos_base" }, data: { active: ON, isPublic: ON } });
-  console.log(`✔ conversia_creditos_base active/isPublic = ${ON} (${base.count} fila)`);
+  // v3 (30-nov-2026) — SE ENCIENDEN LOS TRES PLANES, no solo el mensual. Los códigos salen del
+  // catálogo: escribirlos acá a mano significaba que agregar el bimestral y el trimestral al
+  // JSON los dejaba sembrados pero invisibles, y el día del go-live la página habría mostrado
+  // un solo plan mientras los anuncios prometían «3 meses por $74.990».
+  const codigosDePago = CATALOGO.planes.filter((x) => x.priceClp > 0).map((x) => x.code);
+  const base = await prisma.plan.updateMany({ where: { code: { in: codigosDePago } }, data: { active: ON, isPublic: ON } });
+  console.log(`✔ ${codigosDePago.join(", ")} active/isPublic = ${ON} (${base.count} fila(s))`);
+  if (ON && base.count !== codigosDePago.length) {
+    console.log(
+      `  ⚠ el catálogo tiene ${codigosDePago.length} planes de pago y se actualizaron ${base.count}: falta sembrar (pnpm db:seed) antes del go-live.`,
+    );
+  }
 
   // La prueba es interna: se asigna al registrarse, nunca aparece en precios públicos.
   const trial = await prisma.plan.updateMany({ where: { code: "conversia_creditos_trial" }, data: { active: ON, isPublic: false } });
@@ -105,7 +116,12 @@ async function main() {
   // encender el modelo nuevo los habría puesto a la venta con hasta 79% de descuento,
   // justo para los clientes que más gastan. Lo encontró el ensayo del go-live: el catálogo
   // ofrece UNA recarga y la pantalla pública listaba seis.
-  const delCatalogo = CATALOGO.packs.map((p) => p.code);
+  // v3 — las recargas viven DENTRO de cada plan, no en `packs` (que quedó vacío a propósito).
+  // Leerlo de `packs` dejaba `delCatalogo` vacío y el `notIn: []` de más abajo habría apagado
+  // TODAS las recargas: el go-live habría encendido los planes y dejado al cliente sin nada
+  // que comprar cuando se le acabaran los créditos.
+  const delCatalogo = CATALOGO.planes.filter((x) => x.recarga).map((x) => x.recarga.code);
+  if (delCatalogo.length === 0) throw new Error("el catálogo no declara ninguna recarga: revisá seeds/creditos-catalogo.json");
   const packs = await prisma.messagePackage.updateMany({
     where: { brand: "conversia", type: "credit", code: { in: delCatalogo } },
     data: { active: ON },

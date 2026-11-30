@@ -1,4 +1,4 @@
-import { CREDITOS_POR_CONVERSACION_RESPALDO, PACKS_RESPALDO, PRUEBA_RESPALDO_CREDITOS } from "@/lib/precios-respaldo";
+import { CREDITOS_POR_CONVERSACION_RESPALDO, PACKS_RESPALDO, PLANES_RESPALDO, PRUEBA_RESPALDO_CREDITOS } from "@/lib/precios-respaldo";
 
 /**
  * NÚCLEO de precios: tipos + la derivación PURA de lo que una página pública puede decir.
@@ -15,11 +15,31 @@ import { CREDITOS_POR_CONVERSACION_RESPALDO, PACKS_RESPALDO, PRUEBA_RESPALDO_CRE
  * "300 conversaciones incluidos" durante horas, porque el respaldo del catálogo de CRÉDITOS
  * —que está apagado— contestaba por el de conversaciones, que cobra $18.900 por 30. Un
  * respaldo solo puede hablar del catálogo que se confirmó activo.
+ *
+ * CATÁLOGO v3 (30-nov-2026): el catálogo son TRES planes prepagados (30/60/90 días) con su
+ * propia recarga de 400 créditos. `elegirPlanes` los devuelve ya ordenados y con el destacado
+ * señalado, y `derivarPrecios` calcula el precio por mes equivalente y el ahorro frente al
+ * mensual — los dos números con los que se vende el trimestral, y los dos que una página no
+ * debe calcular por su cuenta.
  */
+
+export interface RecargaDelPlan {
+  code: string;
+  name: string;
+  credits: number;
+  priceClp: number;
+}
 
 export interface Plan {
   code: string;
   priceClp: number;
+  name?: string;
+  /** v3 — días del período: 30, 60 o 90. Ausente en los planes legados: valen 30. */
+  periodDays?: number;
+  /** v3 — ¿es el plan que la página destaca? Lo decide el dato, no la web. */
+  highlight?: boolean;
+  /** v3 — la recarga de 400 créditos de ESTE plan, con su precio. */
+  recarga?: RecargaDelPlan | null;
   features?: Record<string, unknown> | null;
 }
 
@@ -27,6 +47,9 @@ export interface Pack {
   code: string;
   credits: number;
   priceClp: number;
+  name?: string;
+  /** v3 — a qué plan pertenece esta recarga. `null` en los packs legados. */
+  planCode?: string | null;
   bonoPct?: number;
   creditosPorConversacion?: number;
 }
@@ -35,6 +58,35 @@ export interface Pack {
 export interface CatalogoInicial {
   base: Plan | null;
   packs: Pack[];
+  /** v3 — TODOS los planes públicos, para las tres tarjetas. */
+  planes?: Plan[];
+}
+
+/** Un plan con todo lo que una tarjeta de precios necesita, ya calculado. */
+export interface PlanDerivado {
+  code: string;
+  name: string;
+  priceClp: number;
+  /** Precio ya formateado ("$74.990"). */
+  precio: string;
+  creditos: number | null;
+  periodDays: number;
+  /** Meses de servicio que cubre el período (1, 2 o 3). */
+  meses: number;
+  destacado: boolean;
+  /** Precio por mes equivalente: $74.990 / 3 = $24.997. */
+  porMesEquivalente: number;
+  /** El mismo, formateado. */
+  porMes: string;
+  /**
+   * Lo que se ahorra frente a pagar el mismo tiempo en períodos mensuales, o `null` si no se
+   * ahorra nada. El bimestral da `null` A PROPÓSITO: cuesta $10 MÁS que dos mensuales (es el
+   * señuelo del §1 de la decisión del dueño), así que no puede anunciarse como ahorro.
+   */
+  ahorroVsMensual: number | null;
+  recarga: RecargaDelPlan | null;
+  /** Conversaciones aproximadas que rinden sus créditos. */
+  conversaciones: number | null;
 }
 
 export interface Precios {
@@ -42,21 +94,25 @@ export interface Precios {
   esCreditos: boolean;
   /** "créditos" o "conversaciones". Nunca se escribe a mano en una página. */
   unidad: string;
-  /** Precio del plan Base ya formateado, o **null si el catálogo no está confirmado**. */
+  /** Precio del plan de entrada ya formateado, o **null si el catálogo no está confirmado**. */
   basePrice: string | null;
-  /** Cuánto incluye el plan Base al mes, o **null si no está confirmado**. */
+  /** Cuánto incluye el plan de entrada en su período, o **null si no está confirmado**. */
   baseIncluded: number | null;
   /** Lo que regala la prueba, en `unidad`. */
   pruebaGratis: number;
   /** Créditos que consume una conversación promedio (MEDIDO, lo manda el servidor). */
   porConversacion: number;
-  /** Packs de recarga, con su bono ya calculado por el servidor. Vacío = no hay qué mostrar. */
+  /** Packs/recargas, con su bono ya calculado por el servidor. Vacío = no hay qué mostrar. */
   packs: Pack[];
+  /** v3 — los planes del catálogo v3 ya derivados, en orden de período. Vacío si no hay. */
+  planes: PlanDerivado[];
+  /** v3 — el plan destacado, si el catálogo marca uno. */
+  destacado: PlanDerivado | null;
   /** Créditos → conversaciones aproximadas. */
   conv: (creditos: number) => number;
   /** Sufijo " (≈ N conversaciones)", vacío si la unidad ya es la conversación. */
   aprox: (creditos: number) => string;
-  /** El plan Base llegó del servidor. `false` = no hay precio que mostrar. */
+  /** El plan de entrada llegó del servidor. `false` = no hay precio que mostrar. */
   desdeElServidor: boolean;
 }
 
@@ -65,24 +121,53 @@ export const clp = (n: number) => `$${Math.round(n).toLocaleString("es-CL")}`;
 const BASE_CREDITOS = "conversia_creditos_base";
 const BASE_V2 = "conversia_v2_base";
 
+/** Días del período de un plan. 30 si no lo declara, que es lo que valía todo hasta v3. */
+export function diasDelPlan(p: Plan | null | undefined): number {
+  const n = Number(p?.periodDays);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 30;
+}
+
 /**
- * Elige el plan Base del catálogo que está ACTIVO: si el de Créditos IA está encendido manda
- * ese; si no, el viejo. Un código desconocido NO sirve: antes que mostrar el precio de un plan
- * que no es el Base, no se muestra ninguno.
+ * Elige el plan de ENTRADA del catálogo que está ACTIVO: si el de Créditos IA está encendido
+ * manda ese; si no, el viejo. Un código desconocido NO sirve: antes que mostrar el precio de
+ * un plan que no es el de entrada, no se muestra ninguno.
+ *
+ * Sigue existiendo aparte de `elegirPlanes` porque `/inicio` y el hook muestran UN precio.
  */
 export function elegirPlanBase(planes: Plan[] | null | undefined): Plan | null {
   if (!Array.isArray(planes)) return null;
   return planes.find((p) => p?.code === BASE_CREDITOS) ?? planes.find((p) => p?.code === BASE_V2) ?? null;
 }
 
+/**
+ * Los planes de Créditos IA que están públicos, ordenados por período, con el destacado
+ * señalado.
+ *
+ * Solo devuelve planes de la familia de créditos: el plan legado por conversación no entra
+ * (es otra unidad y otro discurso, y mezclarlos es lo que hizo que el 3-nov la portada
+ * anunciara el precio de uno con los incluidos del otro).
+ */
+export function elegirPlanes(planes: Plan[] | null | undefined): Plan[] {
+  if (!Array.isArray(planes)) return [];
+  return planes
+    .filter((p) => p && typeof p.code === "string" && p.code.startsWith("conversia_creditos_") && p.priceClp > 0)
+    .sort((a, b) => diasDelPlan(a) - diasDelPlan(b));
+}
+
+/** Créditos incluidos en un plan, o null si el plan no lo declara. */
+function incluidosDe(p: Plan): number | null {
+  const n = Number(p.features?.aiCreditsIncluded ?? p.features?.conversationsIncluded);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+}
+
 /** Deriva todo lo que una página pública dice de precios. Pura: mismo dato, misma salida. */
-export function derivarPrecios(base: Plan | null, packs: Pack[]): Precios {
+export function derivarPrecios(base: Plan | null, packs: Pack[], planes?: Plan[] | null): Precios {
   const esCreditos = base?.code === BASE_CREDITOS;
   const unidad = esCreditos ? "créditos" : "conversaciones";
 
-  const incluido = base ? Number(base.features?.aiCreditsIncluded ?? base.features?.conversationsIncluded) : Number.NaN;
+  const incluido = base ? incluidosDe(base) : null;
   const basePrice = base ? clp(base.priceClp) : null;
-  const baseIncluded = Number.isFinite(incluido) && incluido > 0 ? Math.floor(incluido) : null;
+  const baseIncluded = incluido;
 
   // El regalo de la prueba sale del PLAN: `features.signupGiftCredits` es el mismo campo que
   // lee `auth.service.ts` para acreditarlo de verdad, así que la web no puede prometer un
@@ -98,8 +183,52 @@ export function derivarPrecios(base: Plan | null, packs: Pack[]): Precios {
   // El respaldo de packs es el del catálogo de CRÉDITOS, así que solo se usa cuando se
   // confirmó que ese catálogo es el activo. En el modelo de conversaciones no tenemos esos
   // números: la tarjeta se queda sin lista antes que inventar una.
-  const aLaVista = packs.length ? packs : esCreditos ? [...PACKS_RESPALDO] : [];
+  const aLaVista = packs.length ? packs : esCreditos ? PACKS_RESPALDO.map((r) => ({ ...r })) : [];
   const porConversacion = packs.find((p) => p.creditosPorConversacion)?.creditosPorConversacion ?? CREDITOS_POR_CONVERSACION_RESPALDO;
+
+  // v3 — las tres tarjetas. Mismo criterio que los packs: el respaldo solo habla cuando se
+  // confirmó que el catálogo de créditos es el activo.
+  const delServidor = elegirPlanes(planes);
+  const fuente: Plan[] = delServidor.length
+    ? delServidor
+    : esCreditos
+      ? PLANES_RESPALDO.map((p) => ({
+          code: p.code,
+          name: p.name,
+          priceClp: p.priceClp,
+          periodDays: p.periodDays,
+          highlight: p.highlight,
+          recarga: p.recarga,
+          features: { aiCreditsIncluded: p.creditos },
+        }))
+      : [];
+
+  const mensual = fuente.find((p) => diasDelPlan(p) === 30) ?? null;
+  const derivados: PlanDerivado[] = fuente.map((p) => {
+    const dias = diasDelPlan(p);
+    const meses = dias / 30;
+    const creditos = incluidosDe(p);
+    const porMesEquivalente = p.priceClp / meses;
+    // El ahorro solo se anuncia si existe. El bimestral sale $10 más caro que dos mensuales
+    // (es el señuelo, a propósito), y un "ahorras -$10" en una tarjeta de precios es peor que
+    // no decir nada.
+    const ahorro = mensual ? meses * mensual.priceClp - p.priceClp : 0;
+    return {
+      code: p.code,
+      name: p.name ?? p.code,
+      priceClp: p.priceClp,
+      precio: clp(p.priceClp),
+      creditos,
+      periodDays: dias,
+      meses,
+      destacado: p.highlight === true,
+      porMesEquivalente,
+      porMes: clp(porMesEquivalente),
+      ahorroVsMensual: ahorro > 0 ? ahorro : null,
+      recarga: p.recarga ?? null,
+      conversaciones: creditos === null ? null : Math.floor(creditos / porConversacion),
+    };
+  });
 
   return {
     esCreditos,
@@ -109,6 +238,8 @@ export function derivarPrecios(base: Plan | null, packs: Pack[]): Precios {
     pruebaGratis,
     porConversacion,
     packs: aLaVista,
+    planes: derivados,
+    destacado: derivados.find((p) => p.destacado) ?? null,
     conv: (creditos: number) => Math.floor(creditos / porConversacion),
     aprox: (creditos: number) => (esCreditos ? ` (≈ ${Math.floor(creditos / porConversacion).toLocaleString("es-CL")} conversaciones)` : ""),
     desdeElServidor: base !== null,

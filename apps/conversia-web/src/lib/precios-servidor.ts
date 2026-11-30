@@ -51,8 +51,11 @@ export async function leerCatalogo(): Promise<CatalogoInicial | null> {
     pedir<Pack[]>("/public/conversation-packs?brand=conversia"),
   ]);
   const base = elegirPlanBase(planes);
-  // Sin el plan Base no hay precio que mostrar: devolver los packs solos dejaría la tarjeta de
-  // recargas hablando de una unidad que todavía no sabemos cuál es.
+  // Sin el plan de entrada no hay precio que mostrar: devolver los packs solos dejaría la
+  // tarjeta de recargas hablando de una unidad que todavía no sabemos cuál es.
   if (!base) return null;
-  return { base, packs: Array.isArray(packs) ? packs : [] };
+  // v3 — la lista completa viaja también, para que las tres tarjetas salgan ya en el HTML.
+  // Si solo viajara el plan de entrada, el visitante vería una tarjeta y las otras dos
+  // apareciendo al hidratar, que es justo lo que el prerenderizado venía a evitar.
+  return { base, packs: Array.isArray(packs) ? packs : [], planes: Array.isArray(planes) ? planes : [] };
 }
