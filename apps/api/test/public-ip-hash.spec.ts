@@ -18,7 +18,9 @@ function makeReq(ip: string | undefined, xff?: string) {
 }
 
 describe("PublicController.ipHash", () => {
-  const c = new PublicController({} as any, {} as any);
+  // El tercer colaborador es `PaymentSettingsService` (lo usa el checkout público). `ipHash` no
+  // lo toca, pero el constructor lo exige.
+  const c = new PublicController({} as any, {} as any, {} as any);
   const hashOf = (req: any) => (c as any).ipHash(req) as string;
   const sha = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 32);
 

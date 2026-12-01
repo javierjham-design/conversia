@@ -44,7 +44,7 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
   // `inicial` es el catálogo que ya leyó el servidor, así que el precio sale en el HTML y no
   // un instante después. `basePrice` es `null` cuando NO se pudo confirmar: en ese caso no se
   // muestra ningún precio (ver `precios-nucleo.ts`).
-  const { esCreditos, unidad, basePrice, baseIncluded, pruebaGratis, porConversacion, packs, conv, aprox } = usarPrecios(inicial);
+  const { esCreditos, unidad, basePrice, baseIncluded, pruebaGratis, porConversacion, packs, conv, aprox, destacado } = usarPrecios(inicial);
 
   return (
     <div className="lp">
@@ -54,7 +54,7 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
         <nav className="lp-links">
           <a href="#como">Cómo funciona</a>
           <a href="#funciones">Funciones</a>
-          <a href="#precios">Precios</a>
+          <a href="/precios">Precios</a>
           <a href="#faq">Preguntas</a>
         </nav>
         <div className="lp-nav-cta">
@@ -73,7 +73,7 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
         <div className="lp-mobile">
           <a href="#como" onClick={() => setMenu(false)}>Cómo funciona</a>
           <a href="#funciones" onClick={() => setMenu(false)}>Funciones</a>
-          <a href="#precios" onClick={() => setMenu(false)}>Precios</a>
+          <a href="/precios" onClick={() => setMenu(false)}>Precios</a>
           <a href="#faq" onClick={() => setMenu(false)}>Preguntas</a>
           {conSesion ? (
             <a href="/inicio" className="lp-btn" onClick={() => setMenu(false)}>Ir a mi panel</a>
@@ -104,8 +104,27 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
                 Y si el precio no se pudo CONFIRMAR, la frase sale sin él: anunciar un precio
                 que el servidor no respaldó es lo que puso "$24.990" en la portada con el plan
                 activo cobrando otra cosa. */}
+            {/* v3 — si el catálogo tiene un plan DESTACADO, el reclamo es el suyo: «90 días por
+                $74.990 · menos de $25.000 al mes». Es el mismo mensaje que llevan los anuncios, y
+                quien hace clic tiene que leer exactamente eso al aterrizar.
+                «Desde $24.990» está PROHIBIDO (hay un test): era el precio de un plan que se
+                retiró del catálogo. Los números salen del catálogo activo y nunca escritos acá,
+                así que mientras el v3 esté apagado la frase sigue diciendo la verdad del modelo
+                viejo, y cambia sola el día del go-live. */}
             <p className="lp-claim">
-              {basePrice ? <>Desde <strong>{basePrice} al mes</strong>, sin contrato · </> : <>Sin contrato · </>}
+              {destacado ? (
+                <>
+                  <strong>
+                    {destacado.periodDays} días por {destacado.precio}
+                  </strong>
+                  {destacado.meses > 1 ? <> · menos de {clp(Math.ceil(destacado.porMesEquivalente / 1000) * 1000)} al mes</> : null}
+                  , sin contrato ·{" "}
+                </>
+              ) : basePrice ? (
+                <>Desde <strong>{basePrice} al mes</strong>, sin contrato · </>
+              ) : (
+                <>Sin contrato · </>
+              )}
               <strong>{pruebaGratis} {unidad} de prueba</strong>, sin tarjeta
             </p>
             <div className="lp-hero-ctas">
@@ -268,6 +287,12 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
             <h3 className="display">{esCreditos ? "Recarga" : "Packs"}</h3>
             <p className="lp-price-amount display">+ {unidad}</p>
             <p className="lp-price-note">Suma cuando lo necesites. No vencen pronto{esCreditos ? " · IVA incluido" : ""}.</p>
+            {/* v3 — la portada es el resumen; el detalle (qué incluye cada plan, la recarga de
+                cada uno y las preguntas) vive en `/precios`, que antes era un 404 al que ya
+                enlazaban el bot vendedor y el texto de consentimiento. */}
+            <p className="lp-price-note" style={{ marginTop: 10 }}>
+              <a href="/precios">Ver todos los planes y qué incluye cada uno</a>
+            </p>
             <ul className="lp-check">
               {/* Los packs los manda el servidor con su bono YA CALCULADO desde el precio y
                   los créditos: un bono escrito a mano se desincroniza del precio en la primera
@@ -330,7 +355,7 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
             <p className="lp-foot-h">Producto</p>
             <a href="/crear">Crear asistente</a>
             <a href="#funciones">Funciones</a>
-            <a href="#precios">Precios</a>
+            <a href="/precios">Precios</a>
             {conSesion ? <a href="/inicio">Ir a mi panel</a> : <a href="/login">Entrar</a>}
           </div>
           <div>

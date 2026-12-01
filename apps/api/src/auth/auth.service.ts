@@ -14,6 +14,9 @@ import { PasskeysService } from "./passkeys.service";
 import { sendEmail } from "../common/email";
 import { encryptSecret, decryptSecret } from "../common/crypto";
 import { consumeRecoveryCode, generateRecoveryCodes, generateTotpSecret, hashRecoveryCode, otpauthUri, verifyTotp } from "./totp";
+import { AUTO_RECARGA_DEFAULTS } from "@conversia/agents";
+import { explicarCompraInvalida, puedeReclamarse } from "../public/compra-previa";
+import { finDelPeriodo } from "../billing/plan-prepago";
 
 const bcrypt = (bcryptMod as any).default ?? bcryptMod;
 /** Costo bcrypt (ASVS 2.4): 12 es el mínimo recomendado actual. */
@@ -166,7 +169,7 @@ export class AuthService {
    * estados de lead por defecto. Corre con la conexión admin (crear una
    * organización es una operación de plataforma, fuera del RLS del tenant).
    */
-  async register(input: { email: string; password: string; name: string; organizationName: string; brand?: string; country?: string; vertical?: string; draftToken?: string; sessionMode?: string }) {
+  async register(input: { email: string; password: string; name: string; organizationName: string; brand?: string; country?: string; vertical?: string; draftToken?: string; sessionMode?: string; purchaseToken?: string }) {
     const db = this.prisma.admin;
     const brand = input.brand ?? "tubot";
     // V2-3 — si viene draftToken, cargamos el draft del generador /crear para materializarlo
@@ -219,6 +222,35 @@ export class AuthService {
     // nuevos entran al modelo nuevo" son la misma acción y no pueden quedar desfasados.
     const v2TrialPlan = v2Mode ? await resolveTrialPlan(db) : null;
 
+    // v3 (§6.1) — ¿VIENE DE UNA COMPRA YA PAGADA?
+    //
+    // El visitante pagó en `/precios` sin tener cuenta y vuelve con un token. Si es válido, la
+    // cuenta NO nace en prueba: nace con el plan que pagó, su período completo contado desde el
+    // REGISTRO (no desde el pago: el tiempo que tardó en crear la cuenta no se le descuenta de
+    // lo que compró) y su consentimiento de recarga automática tal como lo aceptó.
+    //
+    // Se valida acá, antes de crear nada, para poder decirle el motivo exacto. Y se CONSUME
+    // dentro de la transacción, con un `updateMany` condicional, porque leer-y-después-escribir
+    // deja una ventana en la que dos registros simultáneos reclaman el mismo plan pagado.
+    const compra = input.purchaseToken
+      ? await db.pendingPurchase.findUnique({ where: { token: input.purchaseToken.trim() } }).catch(() => null)
+      : null;
+    if (input.purchaseToken) {
+      const v = puedeReclamarse(compra, now);
+      if (!v.ok) throw new BadRequestException(explicarCompraInvalida(v.motivo));
+    }
+    const planComprado = compra
+      ? await db.plan.findUnique({ where: { code: compra.planCode } }).catch(() => null)
+      : null;
+    if (compra && (!planComprado || !planComprado.active)) {
+      // Pagó un plan que ya no existe o se retiró entre el pago y el registro. No se le puede
+      // activar algo que no está, y tampoco se le puede dejar la plata: lo resuelve una persona.
+      throw new BadRequestException(
+        "El plan que pagaste ya no está disponible. Escríbenos: tenemos tu pago registrado y lo resolvemos contigo hoy.",
+      );
+    }
+    const finDelPeriodoComprado = planComprado ? finDelPeriodo(now, planComprado as never, "monthly") : null;
+
     const result = await db.$transaction(async (tx) => {
       // Marca derivada server-side (nunca del body); país del registro → moneda (CL=CLP,
       // resto=USD, misma estrategia que facturación). Default: tubot/CL/CLP = como hoy.
@@ -231,15 +263,41 @@ export class AuthService {
           brand: input.brand ?? "tubot",
           country,
           currency,
-          // V2: plan de prueba por conversación. V1 conversia: Free (pendiente). TuBot: Free.
-          planId: (v2Mode ? v2TrialPlan?.id : freePlan?.id) ?? freePlan?.id ?? null,
+          // v3 — si viene de una compra pagada, el plan es ESE. V2: plan de prueba por
+          // conversación. V1 conversia: Free (pendiente). TuBot: Free.
+          planId: planComprado?.id ?? (v2Mode ? v2TrialPlan?.id : freePlan?.id) ?? freePlan?.id ?? null,
           // V2: lifecycle "v2_trial" (30 gratis, el ciclo arranca al activar/pagar).
           // V1 conversia: pendiente de implementación. TuBot: prueba 7 días + vigencia.
-          settings: (v2Mode
-            ? { conversia: { lifecycle: "v2_trial", accent: accentForCountry(country) } }
-            : isConversia
-              ? { conversia: { lifecycle: "pending" } }
-              : { trial, validUntil: endsAt }) as object,
+          settings: (planComprado && finDelPeriodoComprado
+            ? {
+                // SIN `trial`: ya pagó. Dejarle el ciclo de prueba encima significaría que a
+                // los 7 días se le avisa que «se termina su prueba» con el período pagado
+                // corriendo, y que el tick de prueba podría pausarle el bot.
+                conversia: { lifecycle: "v2", accent: accentForCountry(country) },
+                validUntil: finDelPeriodoComprado.toISOString(),
+                ...(compra?.autoRecharge
+                  ? {
+                      autoRecharge: {
+                        enabled: true,
+                        thresholdRemaining: AUTO_RECARGA_DEFAULTS.umbralCreditos,
+                        monthlyCapClp: null as number | null,
+                        consentAt: (compra.paidAt ?? now).toISOString(),
+                        consentBy: "checkout-publico",
+                        consentText: compra.consentText ?? null,
+                      },
+                    }
+                  : {}),
+                // Atribución (M1): de qué anuncio o conversación vino la venta. Se copia acá
+                // para que la org la lleve consigo y el origen no se pierda con la compra.
+                ...(compra?.ref || compra?.fbclid || compra?.ctwaClid || compra?.utm
+                  ? { atribucion: { ref: compra.ref, fbclid: compra.fbclid, ctwaClid: compra.ctwaClid, utm: compra.utm ?? null, compra: compra.commerceOrder } }
+                  : {}),
+              }
+            : v2Mode
+              ? { conversia: { lifecycle: "v2_trial", accent: accentForCountry(country) } }
+              : isConversia
+                ? { conversia: { lifecycle: "pending" } }
+                : { trial, validUntil: endsAt }) as object,
         },
       });
       // Habilita las políticas RLS para los inserts hijos de esta transacción.
@@ -249,7 +307,32 @@ export class AuthService {
       // ciclo arranca al marcar ENTREGADO (markDelivered). Conversia V2 nace TRIALING al
       // plan de PRUEBA (debita de la bolsa para que las 30 gratis cuenten; incluye 0 → no
       // acredita créditos de plan). Al activar/pagar, la suscripción pasa a conversia_v2_base.
-      if (v2Mode && v2TrialPlan) {
+      if (planComprado && finDelPeriodoComprado) {
+        // v3 — suscripción ACTIVE desde ya, con el precio SELLADO al que pagó: si el plan sube
+        // después, su renovación sigue al precio que contrató.
+        await tx.subscription.create({
+          data: {
+            organizationId: org.id,
+            planId: planComprado.id,
+            status: "ACTIVE",
+            interval: "monthly",
+            periodStart: now,
+            periodEnd: finDelPeriodoComprado,
+            lockedPriceClp: planComprado.priceClp,
+            lockedPriceUsd: planComprado.priceUsd,
+          },
+        });
+        // CONSUMO ATÓMICO DEL TOKEN. El `where` exige que siga PAID y sin organización: si dos
+        // registros entran a la vez, solo uno actualiza una fila y el otro ve `count === 0` y se
+        // cae antes de crear nada más. Un read-then-write dejaría a los dos pasar.
+        const reclamada = await tx.pendingPurchase.updateMany({
+          where: { token: compra!.token, status: "PAID", registeredOrgId: null },
+          data: { status: "REGISTERED", registeredOrgId: org.id },
+        });
+        if (reclamada.count !== 1) {
+          throw new BadRequestException(explicarCompraInvalida("ya_usada"));
+        }
+      } else if (v2Mode && v2TrialPlan) {
         await tx.subscription.create({
           data: {
             organizationId: org.id,

@@ -317,6 +317,41 @@ export default function Cobros() {
   }
 
   /**
+   * v3 — APAGAR O VOLVER A ENCENDER LA RENOVACIÓN AUTOMÁTICA.
+   *
+   * El endpoint existía desde siempre y NINGUNA pantalla lo llamaba, así que las páginas públicas
+   * tenían prohibido decir «la cancelas cuando quieras» —lo vigilaba un test— porque habría sido
+   * falso. Con el botón acá, la frase pasa a ser verdad.
+   *
+   * Cancelar NO corta nada hoy: el período que el cliente ya pagó sigue corriendo hasta el final
+   * y sus créditos se siguen usando. Lo único que cambia es que al terminar no se vuelve a
+   * cobrar. El texto lo dice así porque es lo que la gente teme al apretar «cancelar».
+   */
+  async function cambiarRenovacion(activar: boolean) {
+    setBusy("renovacion");
+    setAviso(null);
+    try {
+      // Las dos rutas ESCRITAS, no armadas con una plantilla: hay un guardián
+      // (`textos-prohibidos.test.ts`) que detecta la existencia del botón buscando
+      // `subscription/cancel` en el fuente, y con la URL interpolada no la encuentra — así que
+      // las páginas públicas no podrían prometer «la cancelas cuando quieras». Además se lee
+      // mejor: las dos rutas quedan a la vista.
+      await api(activar ? "/billing/subscription/reactivate" : "/billing/subscription/cancel", { method: "POST" });
+      setAviso({
+        kind: "ok",
+        text: activar
+          ? "Listo: tu plan vuelve a renovarse automáticamente."
+          : "Listo: no volveremos a cobrarte. Sigues usando tus créditos hasta que termine el período que ya pagaste.",
+      });
+      await load();
+    } catch (e) {
+      setAviso({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /**
    * v3 — pedir otro plan para el PRÓXIMO período. Mandar el plan actual cancela el cambio: es
    * la forma natural de deshacerlo desde la pantalla, sin un botón aparte que haya que buscar.
    */
@@ -592,8 +627,31 @@ export default function Cobros() {
                       </button>
                     ))}
                 </div>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14, alignItems: "center" }}>
+                  {me.subscription.renovacionAutomatica === false ? (
+                    <button
+                      className="btn-accent"
+                      onClick={() => cambiarRenovacion(true)}
+                      disabled={busy === "renovacion"}
+                      data-copilot="cobros-reactivar-renovacion"
+                      style={{ fontSize: 13 }}
+                    >
+                      {busy === "renovacion" ? "Guardando…" : "Volver a renovar automáticamente"}
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => cambiarRenovacion(false)}
+                      disabled={busy === "renovacion"}
+                      data-copilot="cobros-cancelar-renovacion"
+                      style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "var(--ink-dim)", font: "inherit", fontSize: 13, textDecoration: "underline" }}
+                    >
+                      {busy === "renovacion" ? "Guardando…" : "No renovar automáticamente"}
+                    </button>
+                  )}
+                </div>
                 <p className="text-dim" style={{ fontSize: 12, margin: "12px 0 0" }}>
-                  Cambiar de plan no toca el período que ya pagaste: sigue igual hasta el final.
+                  Cambiar de plan no toca el período que ya pagaste: sigue igual hasta el final. Y si apagas la
+                  renovación, sigues usando tus créditos hasta que ese período termine.
                 </p>
               </div>
             ) : null}

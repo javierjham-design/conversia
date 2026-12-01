@@ -3,11 +3,30 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import { createHash, randomBytes } from "node:crypto";
 import { getEnv, brandFromOrigin } from "@conversia/config";
-import { CREDITOS_POR_CONVERSACION_POR_DEFECTO, bonoDePacks, createAIRouter, fetchWebPageText } from "@conversia/agents";
+import {
+  AUTO_RECARGA_DEFAULTS,
+  CREDITOS_POR_CONVERSACION_POR_DEFECTO,
+  RECARGAS_POR_DEFECTO,
+  bonoDePacks,
+  createAIRouter,
+  fetchWebPageText,
+  textoDeConsentimiento,
+  topeMensualPorDefecto,
+} from "@conversia/agents";
 import { PrismaService } from "../prisma.service";
 import { RateLimitService } from "../common/rate-limit";
 import { INDUSTRIES } from "../common/industries";
 import { packUnitForBrand } from "../billing/pack-unit";
+import { recargaDeUnPlan } from "../billing/recarga-del-plan";
+import { PaymentSettingsService } from "../billing/payment-settings.service";
+import { createPaymentProvider } from "../billing/payment-provider";
+import { PLANES_CREDITOS } from "../billing/plan-prepago";
+import {
+  enmascararCorreo,
+  nuevoTokenDeCompra,
+  ordenDeCompra,
+  vencimientoDeLaCompra,
+} from "./compra-previa";
 
 /**
  * ¿Este negocio tiene mini-sitio VISIBLE para cualquiera? Es la única puerta que separa los datos
@@ -30,7 +49,160 @@ export class PublicController {
   constructor(
     private prisma: PrismaService,
     private rateLimit: RateLimitService,
+    private paymentSettings: PaymentSettingsService,
   ) {}
+
+  /**
+   * v3 (§6.1) — PAGAR SIN TENER CUENTA.
+   *
+   * El visitante elige un plan en `/precios` —o recibe el enlace del bot vendedor por WhatsApp—,
+   * paga, y crea la cuenta después con el token que le llega por correo. Antes de esto, TODOS los
+   * caminos de pago exigían un JWT de tenant: había que registrarse para poder pagar, y el
+   * registro es exactamente donde se cae la mitad de la gente que venía de un anuncio.
+   *
+   * Lo que se guarda acá es una INTENCIÓN de compra, no una cuenta: `pending_purchases` nace
+   * antes del tenant y por eso no entra en RLS (ver el comentario del modelo). No se acredita
+   * nada hasta que la persona se registra, y entonces se acredita por el MISMO camino que un pago
+   * normal: un segundo camino de acreditación es un segundo lugar donde se puede regalar saldo.
+   *
+   * Antiabuso en dos ejes porque son dos abusos distintos: por IP (alguien generando órdenes en
+   * masa) y por CORREO (alguien reintentando cien veces con el mismo mail, que además le llena la
+   * bandeja de correos nuestros).
+   */
+  @Post("checkout")
+  async checkoutPublico(@Body() body: unknown, @Req() req: Request) {
+    const parsed = z
+      .object({
+        planCode: z.string().min(1).max(60),
+        email: z.string().email().max(160),
+        phone: z.string().max(30).optional(),
+        businessName: z.string().max(120).optional(),
+        vertical: z.string().max(60).optional(),
+        // La casilla de recarga automática, igual que en el checkout del panel: OPCIONAL y sin
+        // default. No enviarla NO es consentir.
+        autoRecharge: z.object({ enabled: z.boolean(), consentTextVersion: z.string().max(40).optional() }).optional(),
+        // Atribución (M1): de qué anuncio o conversación viene.
+        ref: z.string().max(120).optional(),
+        fbclid: z.string().max(255).optional(),
+        ctwaClid: z.string().max(255).optional(),
+        utm: z.record(z.string().max(200)).optional(),
+      })
+      .safeParse(body);
+    if (!parsed.success) throw new BadRequestException("Necesitamos tu correo y el plan que quieres contratar.");
+    const d = parsed.data;
+    const correo = d.email.trim().toLowerCase();
+
+    const porIp = await this.rateLimit.custom(`rl:precompra:ip:${this.ipHash(req)}`, 5, 3600);
+    if (!porIp.allowed) throw new HttpException("Abriste varios pagos seguidos. Intenta de nuevo en un rato.", HttpStatus.TOO_MANY_REQUESTS);
+    const porCorreo = await this.rateLimit.custom(`rl:precompra:mail:${createHash("sha256").update(correo).digest("hex").slice(0, 32)}`, 5, 3600);
+    if (!porCorreo.allowed) throw new HttpException("Ya abrimos varios pagos con ese correo. Revisa tu bandeja o intenta más tarde.", HttpStatus.TOO_MANY_REQUESTS);
+
+    // SOLO los tres planes de Créditos IA, activos y públicos. Sin esta guarda, un `planCode`
+    // escrito a mano dejaría pagar el plan de la prueba (costo 0, que activaría una cuenta sin
+    // pago) o un plan retirado del catálogo.
+    if (!(PLANES_CREDITOS as readonly string[]).includes(d.planCode)) {
+      throw new BadRequestException("Ese plan no está disponible. Elige uno de los planes de la página de precios.");
+    }
+    const plan = await this.prisma.admin.plan.findFirst({
+      where: { code: d.planCode, active: true, isPublic: true, brand: "conversia" },
+      select: { code: true, name: true, priceClp: true, periodDays: true, features: true },
+    });
+    if (!plan || Number(plan.priceClp) <= 0) {
+      throw new BadRequestException("Ese plan no está disponible. Elige uno de los planes de la página de precios.");
+    }
+
+    const amount = Math.round(Number(plan.priceClp));
+    const token = nuevoTokenDeCompra();
+    const commerceOrder = ordenDeCompra(token);
+    const recarga = await recargaDeUnPlan(plan.code, "conversia").catch(() => null);
+
+    const settings = await this.paymentSettings.get();
+    const provider = createPaymentProvider(settings, "CLP");
+    const web = getEnv().WEB_URL_CONVERSIA ?? getEnv().WEB_URL;
+    const session = await provider.createCheckout({
+      // Vacío A PROPÓSITO: no hay organización todavía, y el webhook distingue por eso.
+      organizationId: "",
+      planCode: plan.code,
+      amount,
+      currency: "CLP",
+      email: correo,
+      interval: "monthly",
+      commerceOrder,
+      subject: `Conversia · Plan ${plan.name}`,
+      metadata: { pendingPurchaseToken: token },
+      successUrl: `${web}/gracias?purchase=${token}`,
+      cancelUrl: `${web}/precios?pago=cancelado`,
+    });
+
+    await this.prisma.admin.pendingPurchase.create({
+      data: {
+        token,
+        planCode: plan.code,
+        amountClp: amount,
+        email: correo,
+        phone: d.phone?.trim() || null,
+        businessName: d.businessName?.trim() || null,
+        vertical: d.vertical?.trim() || null,
+        autoRecharge: d.autoRecharge?.enabled === true,
+        // El texto que se le mostró, para que al registrarse se guarde lo que aceptó y no una
+        // redacción nueva. Si no hay recarga sembrada para el plan, no hay nada que consentir.
+        consentText: d.autoRecharge?.enabled === true && recarga ? this.textoDeConsentimientoDelPlan(recarga) : null,
+        ref: d.ref ?? null,
+        fbclid: d.fbclid ?? null,
+        ctwaClid: d.ctwaClid ?? null,
+        utm: d.utm ?? undefined,
+        provider: session.provider,
+        providerSessionId: session.id,
+        commerceOrder,
+        status: "PENDING",
+        expiresAt: vencimientoDeLaCompra(),
+      },
+    });
+
+    return { url: session.url, token, amountClp: amount, planCode: plan.code, mock: session.provider === "mock" };
+  }
+
+  /**
+   * v3 — ESTADO DE UNA COMPRA, por token. Lo usa la página de gracias.
+   *
+   * Devuelve lo mínimo: el estado, el plan, el monto y el correo ENMASCARADO. El token viaja en
+   * una URL que puede quedar en el historial del navegador, en un correo reenviado o en el
+   * registro de un proxy, así que esta respuesta no puede servirle a un tercero para averiguar
+   * el correo de quien compró.
+   */
+  @Get("checkout/:token")
+  async estadoDeCompraPublica(@Param("token") token: string) {
+    const t = String(token ?? "").trim();
+    // Se exige la forma del token antes de ir a la base: así una ruta sondeada con basura no
+    // genera consultas.
+    if (!/^[0-9a-f]{64}$/.test(t)) throw new NotFoundException("Compra no encontrada");
+    const c = await this.prisma.admin.pendingPurchase.findUnique({
+      where: { token: t },
+      select: { status: true, planCode: true, amountClp: true, email: true, paidAt: true, expiresAt: true },
+    });
+    if (!c) throw new NotFoundException("Compra no encontrada");
+    const plan = await this.prisma.admin.plan.findUnique({ where: { code: c.planCode }, select: { name: true, periodDays: true } });
+    return {
+      status: c.status,
+      planCode: c.planCode,
+      planName: plan?.name ?? c.planCode,
+      diasDelPeriodo: plan?.periodDays ?? null,
+      amountClp: c.amountClp,
+      email: enmascararCorreo(c.email),
+      paidAt: c.paidAt?.toISOString() ?? null,
+      expiresAt: c.expiresAt.toISOString(),
+    };
+  }
+
+  /** El texto de la casilla, con el mismo generador que usa el panel. */
+  private textoDeConsentimientoDelPlan(recarga: { credits: number; priceClp: number }): string {
+    return textoDeConsentimiento({
+      recarga,
+      topeClp: topeMensualPorDefecto(recarga.priceClp),
+      umbralCreditos: AUTO_RECARGA_DEFAULTS.umbralCreditos,
+      recargasDelTope: RECARGAS_POR_DEFECTO,
+    });
+  }
 
   @Get("plans")
   async plans(@Query("brand") brand?: string) {
@@ -69,6 +241,23 @@ export class PublicController {
         features: (p.features ?? {}) as Record<string, unknown>,
         recarga: r
           ? { code: r.code, name: r.name, credits: r.credits, priceClp: Number(r.priceClp), priceUsd: Number(r.priceUsd) }
+          : null,
+        /**
+         * v3 — EL TEXTO DE LA CASILLA de recarga automática, para el checkout público.
+         *
+         * Lo redacta el servidor y la página lo muestra tal cual. Es el mismo texto que se
+         * guarda al aceptar, así que lo mostrado y lo guardado no pueden decir montos
+         * distintos — y ante un reclamo vale lo que se mostró. `conversia-web` además no
+         * depende de los paquetes internos (para no arrastrar el catálogo al navegador), así
+         * que compartir el generador por código no era opción.
+         */
+        consentTexto: r
+          ? textoDeConsentimiento({
+              recarga: { credits: r.credits, priceClp: Number(r.priceClp) },
+              topeClp: topeMensualPorDefecto(Number(r.priceClp)),
+              umbralCreditos: AUTO_RECARGA_DEFAULTS.umbralCreditos,
+              recargasDelTope: RECARGAS_POR_DEFECTO,
+            })
           : null,
       };
     });
