@@ -29,6 +29,25 @@ async function resolveIdentity(job: CapiJob): Promise<CapiIdentity> {
  * Envía un evento a Meta Conversions API según las reglas del tenant.
  * Sin credenciales o dataset → registra el error honesto en la actividad.
  */
+/**
+ * Cuál de los dos tokens propios del tenant va para este evento.
+ *
+ * El del CRM manda en los eventos del CRM —es el que Meta genera para ESE punto de conexión— y
+ * cae al general cuando el tenant no cargó uno aparte (el caso normal: un solo conjunto de
+ * datos). Para todo lo demás va el general, y NUNCA el del CRM: son puntos de conexión
+ * distintos y Meta rechaza el token cruzado.
+ *
+ * Devuelve el ciphertext, no el token: así esto se puede probar sin descifrar nada.
+ */
+export function cifradoDelDataset(
+  esDelCrm: boolean,
+  cifradoCrm: string | null,
+  cifradoGeneral: string | null,
+): string | null {
+  if (esDelCrm) return cifradoCrm ?? cifradoGeneral ?? null;
+  return cifradoGeneral ?? null;
+}
+
 export async function processCapiJob(job: CapiJob): Promise<void> {
   const env = getEnv();
   const { organizationId, source } = job;
@@ -44,7 +63,17 @@ export async function processCapiJob(job: CapiJob): Promise<void> {
     const datasetCred = mapping.crmDatasetCredentialId
       ? await tx.integrationCredential.findUnique({ where: { id: mapping.crmDatasetCredentialId } })
       : null;
-    return { mapping, rule, mode: connection?.mode ?? null, datasetCredCiphertext: datasetCred?.ciphertext ?? null };
+    // Token del dataset GENERAL: lo carga el cliente en Ajustes › Medición de anuncios.
+    const generalCred = mapping.datasetCredentialId
+      ? await tx.integrationCredential.findUnique({ where: { id: mapping.datasetCredentialId } })
+      : null;
+    return {
+      mapping,
+      rule,
+      mode: connection?.mode ?? null,
+      datasetCredCiphertext: datasetCred?.ciphertext ?? null,
+      generalCredCiphertext: generalCred?.ciphertext ?? null,
+    };
   });
   // Token: prefiere la conexión Meta GENERAL (permisos del dataset); cae a CRM/env.
   const token = (await resolveMetaCapiToken(organizationId)) ?? "";
@@ -75,10 +104,15 @@ export async function processCapiJob(job: CapiJob): Promise<void> {
     await log("error", "Falta configurar el dataset de conversiones");
     return;
   }
-  // Eventos del CRM con token PROPIO del dataset (si el tenant lo cargó): es el
-  // que Meta genera para el punto de conexión, y NO lleva appsecret_proof
-  // (no pertenece a nuestras apps).
-  const datasetToken = isCrmEvent && config.datasetCredCiphertext ? decryptCredential(config.datasetCredCiphertext) : null;
+  // Token PROPIO del dataset (si el tenant lo cargó): es el que Meta genera para el punto de
+  // conexión, y NO lleva appsecret_proof (no pertenece a nuestras apps).
+  //
+  // El del CRM manda en los eventos del CRM; para TODO lo demás va el del dataset general.
+  // Antes, un evento que no era del CRM salía con el token de NUESTRA app contra el dataset
+  // del cliente: Meta lo rechaza siempre, así que la cita o el workflow nunca llegaban a su
+  // Administrador de eventos y el error quedaba enterrado en la actividad.
+  const propio = cifradoDelDataset(isCrmEvent, config.datasetCredCiphertext, config.generalCredCiphertext);
+  const datasetToken = propio ? decryptCredential(propio) : null;
   if (config.mode === "MOCK") {
     await log("ok", `[SIMULADO] ${source} → ${eventName} (conexión de desarrollo, no se envió a Meta)`, {
       simulated: true,
@@ -87,7 +121,7 @@ export async function processCapiJob(job: CapiJob): Promise<void> {
     return;
   }
   if (!token && !datasetToken) {
-    await log("error", "Sin access token de Meta: carga el token del dataset del CRM o conecta Meta");
+    await log("error", "Sin access token de Meta: carga el token de tu conjunto de datos en Ajustes › Medición de anuncios, o conecta Meta");
     return;
   }
 

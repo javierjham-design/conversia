@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { PROD_API_FALLBACK } from "@/lib/api-base";
+import { PixelDelCliente } from "@/components/PixelDelCliente";
 
 /* PELDAÑO 3 — mini-sitio público del negocio (conversia.cl/n/<slug>): para el cliente SIN
  * página web. Página pública (sin auth, sin AppShell), renderizada en el servidor con SEO
@@ -21,6 +22,8 @@ type MiniSite = {
   hours: string | null;
   contact: { address: string | null; instagram: string | null; email: string | null; phone: string | null };
   accent: string | null;
+  /** Pixel del negocio; vacío = este mini-sitio no mide nada. */
+  pixelId?: string | null;
 };
 
 // Base de la API segura en servidor (misma regla que api-base: ignora localhost roto).
@@ -86,6 +89,8 @@ export default async function MiniSitePage({ params }: { params: Promise<{ slug:
 
   return (
     <main style={{ minHeight: "100vh", background: "var(--bg)", color: "var(--ink)", display: "flex", flexDirection: "column", alignItems: "center", padding: "0 16px" }}>
+      {/* El Pixel DEL NEGOCIO (no el de Conversia). Sin ID no carga nada. */}
+      <PixelDelCliente pixelId={site.pixelId} />
       <div style={{ width: "100%", maxWidth: 560, padding: "48px 0 32px" }}>
         {/* Hero */}
         <header style={{ textAlign: "center", marginBottom: 28 }}>
