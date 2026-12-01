@@ -29,6 +29,7 @@
  *   railway run -s Postgres -- bash -c 'cd packages/database && OFF=1 DATABASE_URL="$DATABASE_PUBLIC_URL" node scripts/creditos-golive.mjs'
  */
 import { PrismaClient } from "@prisma/client";
+import { CLAVE_GOLIVE, decidirOrg, fechaDelGoLive } from "./_creditos-frontera.mjs";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,19 +69,46 @@ async function main() {
   // Aviso (no bloquea): si hay saldo sin convertir, al encender quedaría gente con lotes
   // en "conversaciones" gastándose como créditos, o sea 10 veces más rápido.
   if (ON) {
-    const orgs = await prisma.organization.findMany({ where: { brand: "conversia", deletedAt: null }, select: { id: true } });
+    // La frontera se deja ESCRITA la primera vez, para que no haya que deducirla nunca mas. Se
+    // escribe la fecha deducida y no `now`: en produccion el cobro se encendio el 9-nov y
+    // escribir hoy correria la frontera, volviendo a marcar como «sin convertir» a todas las
+    // cuentas creadas en el medio.
+    const yaEscrita = await prisma.platformSetting.findUnique({ where: { key: CLAVE_GOLIVE } }).catch(() => null);
+    const frontera = (await fechaDelGoLive(prisma)) ?? new Date();
+    if (!yaEscrita) {
+      await prisma.platformSetting.upsert({
+        where: { key: CLAVE_GOLIVE },
+        update: {},
+        create: { key: CLAVE_GOLIVE, value: JSON.stringify({ at: frontera.toISOString() }) },
+      });
+      console.log(`✔ frontera del go-live anotada: ${frontera.toISOString().slice(0, 10)}`);
+    }
+
+    const orgs = await prisma.organization.findMany({
+      where: { brand: "conversia", deletedAt: null },
+      select: { id: true, createdAt: true },
+    });
     let sinMigrar = 0;
     for (const o of orgs) {
       const saldo = await prisma.conversationCreditLot.aggregate({
         _sum: { remaining: true },
         where: { organizationId: o.id, remaining: { gt: 0 }, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
       });
-      if ((saldo._sum.remaining ?? 0) <= 0) continue;
       const sello = await prisma.conversationCreditLedger.findFirst({
         where: { organizationId: o.id, refType: "unit_migration", refId: `org:${o.id}` },
-        select: { id: true },
+        select: { createdAt: true },
       });
-      if (!sello) sinMigrar++;
+      // MISMA regla que `creditos-migrar-saldos.mjs`, del mismo modulo. Con dos copias, este
+      // aviso llego a recomendar una conversion que a una cuenta nacida en creditos le
+      // habria multiplicado el saldo por 10.
+      const quehacer = decidirOrg({
+        creadaEn: o.createdAt,
+        frontera,
+        selladaEn: sello?.createdAt ?? null,
+        saldoVigente: saldo._sum.remaining ?? 0,
+        graciaUsada: 0,
+      });
+      if (quehacer === "convertir") sinMigrar++;
     }
     if (sinMigrar > 0) {
       console.log(
