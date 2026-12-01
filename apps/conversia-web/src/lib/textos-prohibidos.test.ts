@@ -67,6 +67,20 @@ const PROHIBIDAS: Array<{ nombre: string; re: RegExp; porque: string }> = [
   { nombre: "el más elegido", re: /m[áa]s\s+elegid[oa]/i, porque: "afirmación de popularidad sin dato detrás" },
   { nombre: "30 conversaciones (escrito a mano)", re: /\b30\s+conversaciones/i, porque: "el regalo sale del catálogo activo, no de un número fijo" },
   { nombre: "precio viejo $18.900", re: /18[.,]900/, porque: "el precio sale del catálogo activo" },
+  // v3 (30-nov-2026) — el plan Base de $24.990 DESAPARECIÓ del catálogo. La cifra sobrevive solo
+  // como precio de la recarga del trimestral, así que escribirla en una página pública como
+  // precio de un plan ofrece algo que ya no se vende. «menos de $25.000 al mes» sí se puede
+  // decir: es verdad del trimestral y sale calculado del catálogo.
+  { nombre: "desde $24.990 (plan que ya no existe)", re: /desde\s*\$?\s*24[.,]990/i, porque: "el plan de $24.990 se retiró del catálogo el 30-nov-2026" },
+  // Los créditos incluidos en el plan VENCEN al terminar el período (decisión del dueño del
+  // 30-nov). Prometer que NO vencen es prometer lo contrario de lo que hace el sistema.
+  //
+  // Se prohíbe solo la afirmación ABSOLUTA. «No vencen pronto», que la portada dice de las
+  // RECARGAS, es verdad: lo comprado dura 12 meses y eso no cambió. La primera versión de esta
+  // regla era `/no\s+vencen/` y cazó esa frase verdadera — un guardián que prohíbe decir la
+  // verdad se termina desactivando, y con él se va la protección que sí importaba.
+  { nombre: "los créditos no vencen (absoluto)", re: /nunca\s+(se\s+)?vencen|jam[áa]s\s+(se\s+)?vencen|sin\s+vencimiento|no\s+caducan|no\s+vencen(?!\s+pronto)/i, porque: "el cupo del plan vence al terminar el período; solo lo COMPRADO dura 12 meses" },
+  { nombre: "el más accesible de Chile", re: /m[áa]s\s+accesible\s+de\s+chile/i, porque: "afirmación sobre el mercado que no podemos comprobar" },
   { nombre: "IA que no inventa (absoluto)", re: /(IA|asistente)\s+que\s+no\s+inventa|no\s+inventa\b(?!r)/i, porque: "ninguna IA puede garantizarlo; se dice de dónde saca la información" },
   // La página decía "100 créditos de gracia": cierto en el catálogo de créditos y FALSO en el
   // de conversaciones, donde son 20 (`billing.controller.ts`). Es un dato del servidor que
@@ -99,10 +113,15 @@ describe("las páginas públicas no usan las frases prohibidas", () => {
 
 describe("\"cancelas cuando quieras\" exige que exista el botón de cancelar", () => {
   /**
-   * La regla del dueño: esa frase solo se puede usar cuando el panel tenga el botón. Hoy el
-   * endpoint existe en la api pero NINGUNA pantalla lo llama, así que la frase sería falsa.
-   * Este test se cae el día que M3 publique el botón, y ahí hay que venir y permitir la frase
-   * — a propósito: el recordatorio tiene que ser imposible de pasar por alto.
+   * La regla del dueño: esa frase solo se puede usar cuando el panel tenga el botón.
+   *
+   * **EL BOTÓN LLEGÓ el 30-nov-2026** (P4 del catálogo v3): el bloque «Renovación automática» de
+   * `/cobros` llama a `subscription/cancel` y a `subscription/reactivate`. Así que la frase pasó
+   * de prohibida a permitida — y este test cambió de dirección: ahora vigila lo contrario, que
+   * el botón NO desaparezca mientras las páginas lo prometan.
+   *
+   * El test anterior estaba escrito para caerse el día que el botón apareciera, a propósito, para
+   * que nadie pudiera publicar la frase sin darse cuenta. Funcionó: lo cazó en el primer intento.
    */
   const hayBoton = (() => {
     const dirs = ["app/cobros", "components"];
@@ -120,11 +139,18 @@ describe("\"cancelas cuando quieras\" exige que exista el botón de cancelar", (
     return false;
   })();
 
-  it("mientras el botón no exista, ninguna página pública promete cancelar desde el panel", () => {
-    if (hayBoton) {
-      expect(hayBoton, "¡llegó el botón de cancelar (M3)! Ya se puede decir 'cancelas cuando quieras' y 'cancelas desde el panel': actualiza este test y los textos.").toBe(false);
-      return;
-    }
+  it("el botón de cancelar sigue existiendo en el panel", () => {
+    // Si alguien lo quita, las páginas que prometen «la cancelas cuando quieras» pasan a mentir.
+    // Este es el extremo que importa ahora: la frase ya está publicada.
+    expect(
+      hayBoton,
+      "desapareció el botón de cancelar de /cobros: o se devuelve, o hay que quitar «cancelas cuando quieras» de las páginas públicas.",
+    ).toBe(true);
+  });
+
+  it("y si no existiera, ninguna página podría prometerlo", () => {
+    // La regla original, intacta: vale para el día en que el botón no esté.
+    if (hayBoton) return;
     const culpables = paginas
       .filter((p) => /cancela(s|r)?\s+(cuando\s+quieras|desde\s+el\s+panel)/i.test(p.texto))
       .map((p) => p.rel);

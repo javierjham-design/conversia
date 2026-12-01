@@ -14,6 +14,8 @@ import { createPaymentProvider, flowSign, verifyLemonSqueezySignature, verifyStr
 import { flowCollect, flowCustomerCreate, flowRegisterCard, flowRegisterStatus } from "./flow-subscriptions";
 import { PaymentSettingsService } from "./payment-settings.service";
 import { isLotPack, packUnitForOrg } from "./pack-unit";
+import { sendEmail } from "../common/email";
+import { DIAS_PARA_RECLAMAR } from "../public/compra-previa";
 import { esLaRecargaDelCliente, explicarRecargaInvalida, recargaDelPlan, recargaDeUnPlan, recargaMasBarata } from "./recarga-del-plan";
 import { cortesiaDelPlan, diasDelPeriodo, finDelPeriodo, incluidoDelPlan, planDePrepagoEnVenta, planesDePrepagoEnVenta, type UnidadPrepago } from "./plan-prepago";
 import { PREFIJO_ORDEN_SUSCRIPCION, reservarCobro } from "./cobro-en-vuelo";
@@ -1018,6 +1020,73 @@ export class BillingController {
     return { activada: true, topeMensualClp };
   }
 
+  /**
+   * v3 — LA COMPRA SIN CUENTA QUEDÓ PAGADA: se marca y se le manda el enlace.
+   *
+   * Idempotente por el propio estado: el `where` exige que siga `PENDING`, así que un segundo
+   * aviso de la pasarela —que los reenvía— no vuelve a mandar el correo. El sello del webhook ya
+   * protege por token; esto protege además si llegara por otro camino.
+   *
+   * El correo es la ÚNICA forma que tiene la persona de volver: pagó y todavía no existe una
+   * cuenta donde mostrarle nada. Si el envío falla, la compra queda pagada igual (su plata está
+   * registrada) y el recordatorio de 24 h lo reintenta.
+   */
+  private async marcarCompraPagada(token: string, provider: string, providerRef: string): Promise<void> {
+    const ahora = new Date();
+    const r = await this.prisma.admin.pendingPurchase.updateMany({
+      where: { token, status: "PENDING" },
+      data: { status: "PAID", paidAt: ahora, provider, providerSessionId: providerRef },
+    });
+    if (r.count !== 1) return; // ya estaba marcada: no se reenvía nada
+    const compra = await this.prisma.admin.pendingPurchase.findUnique({
+      where: { token },
+      select: { email: true, planCode: true, amountClp: true, commerceOrder: true, ctwaClid: true },
+    });
+    if (!compra) return;
+    const plan = await this.prisma.admin.plan.findUnique({ where: { code: compra.planCode }, select: { name: true } });
+    const web = getEnv().WEB_URL_CONVERSIA ?? getEnv().WEB_URL;
+    const enlace = `${web}/registro?purchase=${token}`;
+    await sendEmail({
+      to: compra.email,
+      subject: "Tu pago está listo — crea tu cuenta de Conversia",
+      html:
+        `<p>Recibimos tu pago del plan <b>${plan?.name ?? compra.planCode}</b> ` +
+        `($${compra.amountClp.toLocaleString("es-CL")}).</p>` +
+        `<p>Para empezar, crea tu cuenta acá:</p>` +
+        `<p><a href="${enlace}">${enlace}</a></p>` +
+        `<p>El enlace sirve una sola vez y vence en ${DIAS_PARA_RECLAMAR} días. ` +
+        `Si no lo usas, escríbenos y te devolvemos tu plata.</p>`,
+    }).catch(() => undefined);
+    // Atribución (M1): el evento `Purchase` por CAPI se dispara acá cuando M1 exista. Se deja el
+    // gancho con los datos ya a mano para no perderlos: `value`, `currency`, `event_id` (el
+    // `commerceOrder`, que es único y hace el evento deduplicable) y el `ctwa_clid` de las
+    // compras que vienen del chat.
+    await this.emitPurchaseEvent({
+      value: compra.amountClp,
+      currency: "CLP",
+      eventId: compra.commerceOrder,
+      ctwaClid: compra.ctwaClid,
+    }).catch(() => undefined);
+  }
+
+  /**
+   * Gancho del evento `Purchase` de Meta (CAPI). NO-OP hasta M1
+   * (`docs/PROMPT_MARKETING_CONVERSIA.md`).
+   *
+   * Existe vacío a propósito: el momento de disparar el evento es este webhook y en ningún otro
+   * lado se vuelve a saber que una compra sin cuenta se pagó. Si M1 llega y este punto no
+   * existiera, habría que volver a encontrarlo — y con él, de dónde salen `value`, `event_id` y
+   * el `ctwa_clid`.
+   */
+  private async emitPurchaseEvent(_evento: {
+    value: number;
+    currency: string;
+    eventId: string;
+    ctwaClid: string | null;
+  }): Promise<void> {
+    // TODO (M1): mandar el evento Purchase a la API de conversiones de Meta.
+  }
+
   /** Valida un cupón y calcula el monto con descuento. No incrementa la redención. */
   private async applyCoupon(code: string | undefined, amount: number, currency: string) {
     if (!code) return { amount, coupon: null as null | { id: string; code: string } };
@@ -1175,6 +1244,27 @@ export class BillingController {
       } catch {
         meta = {};
       }
+      // v3 (§6.1) — COMPRA SIN CUENTA. Va ANTES de la rama de tenant porque no tiene
+      // `organizationId`: no se acredita nada todavía (no hay a quién), solo se marca la compra
+      // como pagada y se le manda el enlace para crear la cuenta. La acreditación ocurre al
+      // registrarse, por el MISMO camino que un pago normal — un segundo camino de acreditación
+      // es un segundo lugar donde se puede regalar saldo.
+      if (meta.pendingPurchaseToken) {
+        if (this.amountMismatch(meta.expectedAmount, status?.amount)) {
+          await this.reportAmountMismatch(null, String(meta.planCode ?? ""), "flow", meta.expectedAmount, status?.amount, token);
+          // NO se marca pagada: el monto no es el que se iba a vender. Pero tampoco se la deja
+          // como un checkout abandonado — `REFUND_REQUESTED` es lo que la pone en la lista de
+          // cosas que una persona tiene que mirar, con la plata de alguien en el medio.
+          await this.prisma.admin.pendingPurchase
+            .updateMany({ where: { token: String(meta.pendingPurchaseToken), status: "PENDING" }, data: { status: "REFUND_REQUESTED" } })
+            .catch(() => undefined);
+          return { received: true, rejected: "amount_mismatch" };
+        }
+        await this.conSello("flow", token, "flow.precompra", async () => {
+          await this.marcarCompraPagada(String(meta.pendingPurchaseToken), "flow", token);
+        });
+        return { received: true };
+      }
       if (meta.organizationId && meta.planCode) {
         // S-4: lo pagado (getStatus firmado) debe calzar con el checkout emitido. Va ANTES
         // del sello: un monto que no calza no es un pago procesado, es un pago rechazado.
@@ -1228,7 +1318,8 @@ export class BillingController {
 
   /** Deja rastro auditable de un pago con monto distinto al del checkout emitido. */
   private async reportAmountMismatch(
-    organizationId: string,
+    /** `null` en una compra SIN cuenta: no hay tenant al que colgarle el asiento. */
+    organizationId: string | null,
     planCode: string,
     provider: string,
     expected: unknown,
@@ -1236,6 +1327,10 @@ export class BillingController {
     providerRef?: string,
   ): Promise<void> {
     console.error(`✖ billing: monto pagado no coincide (${provider} ${planCode}): esperado=${expected} pagado=${paid} ref=${providerRef}`);
+    // Sin organización no hay `withTenant` posible (una compra previa nace antes del tenant). El
+    // log queda, y en ese camino el llamador además marca la compra como REFUND_REQUESTED para
+    // que aparezca como algo que una persona tiene que mirar y no como un checkout abandonado.
+    if (!organizationId) return;
     await this.prisma
       .withTenant(organizationId, (tx) =>
         tx.auditLog.create({

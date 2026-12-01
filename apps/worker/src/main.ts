@@ -49,6 +49,7 @@ import { startV2TrialLifecycle } from "./v2-trial-lifecycle";
 import { startAnnualWalletRefill } from "./annual-wallet-refill";
 import { startCreditosVencimiento } from "./creditos-vencimiento";
 import { startCambioPrecioAviso } from "./cambio-precio-aviso";
+import { startComprasSinCuenta } from "./compras-sin-cuenta";
 import { startMediaRetention } from "./media-retention";
 import { startRetentionPurge } from "./retention-purge";
 import { startCatalogSync } from "./catalog/scheduler";
@@ -281,6 +282,7 @@ async function main() {
   // existía desde la serie V2 y NO la llamaba nadie, así que el libro no registraba los vencimientos.
   const stopCreditosVencimiento = startCreditosVencimiento();
   const stopCambioPrecioAviso = startCambioPrecioAviso(); // v3: avisa la subida que agendó planes-v3-migrar
+  const stopComprasSinCuenta = startComprasSinCuenta(); // v3: pagó y no creó la cuenta (recuerda y vence)
   const stopMediaRetention = startMediaRetention(); // D4: borra del bucket los medios vencidos
   const stopRetentionPurge = startRetentionPurge(); // purga por política de retención
   const stopCatalogSync = startCatalogSync(); // sync incremental del catálogo cada 6 h
@@ -336,6 +338,7 @@ async function main() {
     stopAnnualRefill();
     stopCreditosVencimiento();
     stopCambioPrecioAviso();
+    stopComprasSinCuenta();
     stopMediaRetention();
     stopRetentionPurge();
     stopCatalogSync();

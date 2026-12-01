@@ -40,6 +40,15 @@ export interface Plan {
   highlight?: boolean;
   /** v3 — la recarga de 400 créditos de ESTE plan, con su precio. */
   recarga?: RecargaDelPlan | null;
+  /**
+   * v3 — el texto de la casilla de recarga automática, REDACTADO POR EL SERVIDOR.
+   *
+   * La página lo muestra tal cual. Es el mismo texto que se guarda al aceptar, así que lo
+   * mostrado y lo guardado no pueden decir montos distintos — y ante un reclamo vale lo que se
+   * mostró. Esta app no depende de los paquetes internos (para no arrastrar el catálogo al
+   * navegador), así que compartir el generador por código no era opción.
+   */
+  consentTexto?: string | null;
   features?: Record<string, unknown> | null;
 }
 
@@ -85,6 +94,8 @@ export interface PlanDerivado {
    */
   ahorroVsMensual: number | null;
   recarga: RecargaDelPlan | null;
+  /** El texto de la casilla de recarga automática, tal como lo redactó el servidor. */
+  consentTexto: string | null;
   /** Conversaciones aproximadas que rinden sus créditos. */
   conversaciones: number | null;
 }
@@ -226,6 +237,7 @@ export function derivarPrecios(base: Plan | null, packs: Pack[], planes?: Plan[]
       porMes: clp(porMesEquivalente),
       ahorroVsMensual: ahorro > 0 ? ahorro : null,
       recarga: p.recarga ?? null,
+      consentTexto: p.consentTexto ?? null,
       conversaciones: creditos === null ? null : Math.floor(creditos / porConversacion),
     };
   });

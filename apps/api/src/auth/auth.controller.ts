@@ -38,6 +38,13 @@ const registerSchema = z.object({
   // V2-3: token del draft del generador /crear. Si viene, se MATERIALIZA (instala rubro del
   // draft + 30 conversaciones de regalo + destruye el draft).
   draftToken: z.string().trim().min(10).max(120).optional(),
+  // v3 (§6.1): token de una compra YA PAGADA sin cuenta (`/precios` o el bot vendedor). Si
+  // viene y es válido, la cuenta nace con el plan pagado y SIN prueba. Son 32 bytes en hexa.
+  purchaseToken: z
+    .string()
+    .trim()
+    .regex(/^[0-9a-f]{64}$/, "Enlace de compra inválido")
+    .optional(),
 });
 
 // La derivación de marca por Origin vive en @conversia/config (compartida con el super

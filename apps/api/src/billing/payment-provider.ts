@@ -25,6 +25,20 @@ export interface CheckoutInput {
   interval?: string; // monthly | yearly
   variantId?: string; // Lemon Squeezy: id de variante del plan
   brandSubjectPrefix?: string; // marca del tenant para el asunto (default "TuBot")
+  /**
+   * v3 — `commerceOrder` propio. Lo necesita el checkout PÚBLICO: su orden lleva el prefijo
+   * `pre-`, que es lo que le permite al webhook reconocer una compra sin cuenta (el resto de
+   * los caminos exigen `organizationId` en la metadata, y ahí todavía no existe ninguno).
+   * Sin esto, el proveedor arma la orden él y la compra previa sería indistinguible.
+   */
+  commerceOrder?: string;
+  /**
+   * v3 — metadata extra que viaja al webhook en `optional`. El checkout público manda ahí el
+   * token de la compra, que es con lo que después se crea la cuenta.
+   */
+  metadata?: Record<string, string | number>;
+  /** Asunto completo, si el llamador lo quiere fijar (el público no tiene plan "de tenant"). */
+  subject?: string;
 }
 
 export interface PaymentProvider {
@@ -165,15 +179,24 @@ export class FlowPaymentProvider implements PaymentProvider {
     const env = getEnv();
     const params: Record<string, string> = {
       apiKey: this.apiKey,
-      commerceOrder: `tubot-${input.organizationId.slice(0, 8)}-${Date.now()}`,
-      subject: `${input.brandSubjectPrefix ?? "TuBot"} — Plan ${input.planCode}`,
+      commerceOrder: input.commerceOrder ?? `tubot-${input.organizationId.slice(0, 8)}-${Date.now()}`,
+      subject: input.subject ?? `${input.brandSubjectPrefix ?? "TuBot"} — Plan ${input.planCode}`,
       currency: input.currency,
       amount: String(Math.round(input.amount)),
       email: input.email || "facturacion@tubot.cl",
       urlConfirmation: `${env.API_URL}/billing/webhooks/flow`,
       urlReturn: appendQuery(input.successUrl, "paid=1"),
       // expectedAmount: el webhook compara lo reportado por Flow contra esto (S-4).
-      optional: JSON.stringify({ organizationId: input.organizationId, planCode: input.planCode, expectedAmount: Math.round(input.amount), interval: input.interval === "yearly" ? "yearly" : "monthly" }),
+      // `organizationId` SOLO si existe. En una compra sin cuenta va vacío, y el webhook
+      // distingue por eso: su rama exige `organizationId && planCode`, así que una compra
+      // previa no puede caer ahí por accidente y activar el plan de una org que no existe.
+      optional: JSON.stringify({
+        ...(input.metadata ?? {}),
+        ...(input.organizationId ? { organizationId: input.organizationId } : {}),
+        planCode: input.planCode,
+        expectedAmount: Math.round(input.amount),
+        interval: input.interval === "yearly" ? "yearly" : "monthly",
+      }),
     };
     params.s = flowSign(params, this.secretKey);
     const res = await fetch(`${this.baseUrl}/payment/create`, {
