@@ -81,6 +81,14 @@ export interface Estimacion {
   conversaciones: number;
   /** Días que alcanzan al ritmo observado. `null` = sin ritmo medible todavía. */
   dias: number | null;
+  /**
+   * Créditos por DÍA al ritmo observado. `null` = sin ritmo medible.
+   *
+   * Ya se calculaba acá dentro para sacar los días; se devuelve porque el medidor del período
+   * lo necesita para proyectar cuánto saldo falta para llegar al fin del período, y
+   * recalcularlo afuera es como dos cuentas del mismo hecho empiezan a diferir.
+   */
+  porDia: number | null;
   /** De dónde salió el promedio: su propio consumo, el del rubro, o el de por defecto. */
   base: "org" | "rubro" | "defecto";
   /** Conversaciones propias que respaldan la estimación (para explicarla). */
@@ -123,9 +131,13 @@ export function estimarAlcance(input: EntradaEstimacion): Estimacion {
   // propio —o con menos de una semana, que no alcanza para un ritmo— se devuelve null en
   // vez de inventar una cifra.
   let dias: number | null = null;
+  let porDia: number | null = null;
   if (input.propio.dias >= MIN_DIAS_PARA_RITMO && input.propio.creditos > 0) {
-    const porDia = input.propio.creditos / input.propio.dias;
-    if (porDia > 0) dias = Math.floor(restantes / porDia);
+    const ritmo = input.propio.creditos / input.propio.dias;
+    if (ritmo > 0) {
+      porDia = Math.round(ritmo * 10) / 10;
+      dias = Math.floor(restantes / ritmo);
+    }
   }
 
   return {
@@ -133,6 +145,7 @@ export function estimarAlcance(input: EntradaEstimacion): Estimacion {
     creditosPorConversacion: Math.round(creditosPorConversacion * 10) / 10,
     conversaciones,
     dias,
+    porDia,
     base,
     muestra: input.propio.conversaciones,
   };
@@ -162,4 +175,75 @@ export function explicarBase(e: Estimacion): string {
     default:
       return `Estimado con un promedio general (${e.creditosPorConversacion} créditos por conversación) porque todavía no hay historial.`;
   }
+}
+
+/**
+ * EL MEDIDOR DEL PERÍODO: «te alcanzan hasta el día 76 de 90».
+ *
+ * Con el catálogo v3 el cliente paga 30, 60 o 90 días de una vez, así que «te quedan 18 días de
+ * saldo» no le dice lo único que quiere saber: si llega al final de lo que ya pagó. Un
+ * trimestral con saldo para 40 días está en problemas; un mensual con saldo para 40, no.
+ *
+ * Pura. Devuelve `null` cuando no hay período que medir (una cuenta sin suscripción todavía) y
+ * deja los campos de proyección en `null` cuando no hay ritmo medible, en vez de inventar un
+ * número: menos de una semana de consumo no es un ritmo, y una proyección falsa es peor que
+ * ninguna porque el cliente decide con ella.
+ */
+export function ritmoDelPeriodo(input: {
+  inicio: Date | null | undefined;
+  fin: Date | null | undefined;
+  ahora: Date;
+  /** Saldo actual de créditos. */
+  saldo: number;
+  /** Créditos por día al ritmo observado (de `estimarAlcance`), o null. */
+  porDia: number | null;
+}): {
+  inicio: string;
+  fin: string;
+  diasDelPeriodo: number;
+  /** En qué día del período estamos (1 = el primero). */
+  diaActual: number;
+  diasRestantes: number;
+  /** Día del período en que se acaba el saldo al ritmo actual. `null` sin ritmo medible. */
+  alcanzaHastaDia: number | null;
+  /** Créditos que faltarían para llegar al fin del período. 0 = llega. `null` sin ritmo. */
+  faltanProyectados: number | null;
+  /** ¿El saldo llega al fin del período? `null` sin ritmo medible. */
+  llegaAlFin: boolean | null;
+} | null {
+  const { inicio, fin, ahora } = input;
+  if (!inicio || !fin) return null;
+  const DIA = 86_400_000;
+  const total = Math.round((fin.getTime() - inicio.getTime()) / DIA);
+  // Un período de 0 días (o invertido) es un dato roto: no se mide, no se inventa.
+  if (!(total > 0)) return null;
+
+  const transcurridos = Math.floor((ahora.getTime() - inicio.getTime()) / DIA);
+  // Acotado a [1, total]: una fecha de inicio en el futuro o un período ya terminado no pueden
+  // producir un «día -3 de 90» ni un «día 120 de 90» en la pantalla del cliente.
+  const diaActual = Math.min(total, Math.max(1, transcurridos + 1));
+  const diasRestantes = Math.max(0, Math.ceil((fin.getTime() - ahora.getTime()) / DIA));
+
+  const comun = {
+    inicio: inicio.toISOString(),
+    fin: fin.toISOString(),
+    diasDelPeriodo: total,
+    diaActual,
+    diasRestantes,
+  };
+  const porDia = input.porDia;
+  if (!porDia || porDia <= 0) {
+    return { ...comun, alcanzaHastaDia: null, faltanProyectados: null, llegaAlFin: null };
+  }
+  const diasQueAlcanzan = Math.floor(Math.max(0, input.saldo) / porDia);
+  const alcanzaHastaDia = Math.min(total, diaActual + diasQueAlcanzan);
+  const faltanDias = Math.max(0, diasRestantes - diasQueAlcanzan);
+  return {
+    ...comun,
+    alcanzaHastaDia,
+    // Hacia ARRIBA: si falta saldo, es mejor que el cliente compre un poco de más que quedarse
+    // corto por un redondeo justo el día que se le acaba.
+    faltanProyectados: Math.ceil(faltanDias * porDia),
+    llegaAlFin: faltanDias === 0,
+  };
 }

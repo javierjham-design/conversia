@@ -134,7 +134,10 @@ export function decidirRecarga(input: {
   // millones de pesos). Mejor no cobrar automáticamente que cobrar en la moneda equivocada:
   // esa cuenta recarga a mano hasta que haya un cobro recurrente en USD.
   if ((input.moneda ?? "CLP") !== "CLP") return "moneda_no_soportada";
-  if (!cfg.packCode || input.precioClp <= 0) return "sin_pack";
+  // v3 — basta con que su plan TENGA recarga y precio. Antes se exigía además que hubiera un
+  // `packCode` guardado, y ese campo dejó de ser la fuente: el pack sale del plan. Una cuenta
+  // sin plan (en la prueba) llega acá con precio 0 y sale por este mismo camino.
+  if (input.precioClp <= 0) return "sin_pack";
   if (!input.tieneTarjeta) return "sin_tarjeta";
   if (input.enVuelo) return "en_vuelo";
   if (input.compraReciente) return "compra_reciente";
@@ -187,7 +190,15 @@ export interface AutoRechargePort {
   listCandidates(): Promise<RechargeCandidate[]>;
   /** Saldo de créditos: lotes vigentes menos gracia usada. */
   balanceOf(organizationId: string): Promise<number>;
-  packOf(code: string): Promise<{ code: string; credits: number; priceClp: number } | null>;
+  /**
+   * v3 — LA RECARGA DEL PLAN de esta organización, no la del código guardado.
+   *
+   * Antes era `packOf(cfg.packCode)`: el código que el cliente dejó configurado. Con el
+   * catálogo v3 cada plan tiene su recarga a su precio, así que un código guardado antes de un
+   * cambio de plan hace cobrar el precio del plan que el cliente YA NO tiene. Resolviendo desde
+   * el plan, el cambio de plan arregla la recarga solo.
+   */
+  recargaDe(organizationId: string): Promise<{ code: string; credits: number; priceClp: number } | null>;
   /** CLP ya gastados en recargas automáticas EXITOSAS este mes. */
   spentThisMonth(organizationId: string, now: Date): Promise<number>;
   /** ¿Hay un cobro de recarga pendiente de confirmación? */
@@ -245,7 +256,7 @@ export async function runAutoRecharge(
   const out: AutoRechargeResult = { cobradas: 0, motivos: {}, sinRespuesta: 0 };
   const candidatos = await port.listCandidates();
   for (const c of candidatos) {
-    const pack = c.cfg.packCode ? await port.packOf(c.cfg.packCode) : null;
+    const pack = await port.recargaDe(c.organizationId);
     // v3 — TOPE POR DEFECTO ATADO AL PRECIO DE LA RECARGA. Una config sin tope guardado llega
     // acá con 0 (el puerto ya no inventa $249.900), y 0 significaría «nunca cobrar»: el bot se
     // quedaría mudo en silencio, que es justo lo que no puede pasar. Así que si no hay tope

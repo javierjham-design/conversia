@@ -1,4 +1,5 @@
 import { getAdminPrisma } from "@conversia/database";
+import { PLANES_CREDITOS } from "./plan-prepago";
 
 /**
  * CRE 2 — QUÉ PACKS LE CORRESPONDEN A CADA CLIENTE.
@@ -54,11 +55,11 @@ export async function packUnitForOrg(organizationId: string): Promise<PackUnit> 
 export async function packUnitForBrand(brand: string): Promise<PackUnit> {
   if (brand.toLowerCase() !== "conversia") return "conversation";
   try {
-    const plan = await getAdminPrisma().plan.findUnique({
-      where: { code: "conversia_creditos_base" },
-      select: { active: true },
-    });
-    return plan?.active === true ? "credit" : "conversation";
+    // v3 — mira los TRES planes de créditos, no solo el mensual. Mirando uno solo, el día que
+    // el dueño encienda el Trimestral y todavía no el Mensual, la web pública seguiría
+    // publicando el catálogo de conversaciones: precios de un modelo que ya no se vende.
+    const n = await getAdminPrisma().plan.count({ where: { code: { in: [...PLANES_CREDITOS] }, active: true } });
+    return n > 0 ? "credit" : "conversation";
   } catch {
     return "conversation";
   }

@@ -53,7 +53,9 @@ function ago(iso: string | null): string {
 /* ---------- Tipos de las respuestas ---------- */
 type Me = { user?: { name?: string }; organization?: { timezone?: string; name?: string } };
 type Medidor = { conversaciones: number; dias: number | null; creditosPorConversacion: number; base: "org" | "rubro" | "defecto"; frase: string; explicacion: string };
-type Wallet = { unit?: string; balance: number; included: number; consumed: number; pctUsed: number; projected: number; over80: boolean; medidor?: Medidor };
+/** v3 — el período que ya pagó (30/60/90 días) y si su saldo llega al final. */
+type Periodo = { diasDelPeriodo: number; diaActual: number; diasRestantes: number; alcanzaHastaDia: number | null; llegaAlFin: boolean | null };
+type Wallet = { unit?: string; balance: number; included: number; consumed: number; pctUsed: number; projected: number; over80: boolean; medidor?: Medidor; periodo?: Periodo | null };
 type Appt = { id: string; status: string; startsAt: string; endsAt: string; professionalName: string | null; serviceName: string | null; contact: { name: string } };
 type ApptResp = { appointments: Appt[] };
 type CashDay = { summary: { net: number } };
@@ -328,6 +330,22 @@ export default function Home() {
                             {wallet.medidor.dias != null && wallet.medidor.dias > 0 ? ` · ~${wallet.medidor.dias.toLocaleString("es-CL")} días a tu ritmo` : ""}
                           </p>
                         ) : null}
+                        {/* v3 — DÍA X DE 90. El cliente paga 30, 60 o 90 días de una vez, así
+                            que «te quedan 18 días de saldo» no contesta lo único que quiere
+                            saber: si llega al final de lo que YA pagó. El mismo número significa
+                            cosas opuestas en un mensual y en un trimestral. */}
+                        {wallet.periodo ? (
+                          <p style={{ margin: "0 0 10px", fontSize: 13 }} data-inicio-periodo={wallet.periodo.llegaAlFin === false ? "corto" : "ok"}>
+                            Día {wallet.periodo.diaActual} de {wallet.periodo.diasDelPeriodo}
+                            {wallet.periodo.alcanzaHastaDia != null ? (
+                              wallet.periodo.llegaAlFin ? (
+                                <span style={{ color: "var(--ok)" }}> · te alcanza hasta el final</span>
+                              ) : (
+                                <span style={{ color: "var(--danger)" }}> · te alcanza hasta el día {wallet.periodo.alcanzaHastaDia}</span>
+                              )
+                            ) : null}
+                          </p>
+                        ) : null}
                       </>
                     ) : (
                       <>
@@ -338,7 +356,7 @@ export default function Home() {
                             {wallet.medidor.dias != null && wallet.medidor.dias > 0 ? ` · ~${wallet.medidor.dias.toLocaleString("es-CL")} días` : ""}
                           </p>
                         ) : null}
-                        <p className="text-dim" style={{ margin: "2px 0 10px", fontSize: 12.5 }}>Al activar tu plan tendrás saldo todos los meses, y recargas cuando quieras.</p>
+                        <p className="text-dim" style={{ margin: "2px 0 10px", fontSize: 12.5 }}>Al activar tu plan tendrás saldo para todo el período, y recargas cuando quieras.</p>
                       </>
                     )}
                     <a href="/cobros" className="btn-accent" style={{ display: "inline-block", textDecoration: "none", fontSize: 13, padding: "8px 14px" }}>

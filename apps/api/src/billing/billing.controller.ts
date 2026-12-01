@@ -3,7 +3,7 @@ import type { Request } from "express";
 import { z } from "zod";
 import { getEnv, brandOf, billingReturnUrls } from "@conversia/config";
 import { leerMuestraConsumoCreditos, leerPromedioDelRubro, messageWalletQuota, raiseException, refillMessageWallet } from "@conversia/database";
-import { AUTO_RECARGA_DEFAULTS, CLP_PER_USD_REF, CREDITOS_POR_CONVERSACION_POR_DEFECTO, MAX_RECARGAS_MES, PREFIJO_ORDEN_RECARGA, bonoDePacks, estimarAlcance, explicarBase, frasePorSaldo, horizonteDeVencimiento, topeMensualPorDefecto, vencimientoDeLoComprado } from "@conversia/agents";
+import { AUTO_RECARGA_DEFAULTS, CLP_PER_USD_REF, CREDITOS_POR_CONVERSACION_POR_DEFECTO, MAX_RECARGAS_MES, PREFIJO_ORDEN_RECARGA, RECARGAS_POR_DEFECTO, VERSION_TEXTO_CONSENTIMIENTO, bonoDePacks, estimarAlcance, explicarBase, frasePorSaldo, ritmoDelPeriodo, horizonteDeVencimiento, textoDeConsentimiento, topeMensualPorDefecto, vencimientoDeLoComprado } from "@conversia/agents";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
 import { informarHitoCapiApi } from "../common/funnel-capi";
@@ -14,6 +14,7 @@ import { createPaymentProvider, flowSign, verifyLemonSqueezySignature, verifyStr
 import { flowCollect, flowCustomerCreate, flowRegisterCard, flowRegisterStatus } from "./flow-subscriptions";
 import { PaymentSettingsService } from "./payment-settings.service";
 import { isLotPack, packUnitForOrg } from "./pack-unit";
+import { esLaRecargaDelCliente, explicarRecargaInvalida, recargaDelPlan, recargaDeUnPlan, recargaMasBarata } from "./recarga-del-plan";
 import { cortesiaDelPlan, diasDelPeriodo, finDelPeriodo, incluidoDelPlan, planDePrepagoEnVenta, planesDePrepagoEnVenta, type UnidadPrepago } from "./plan-prepago";
 import { PREFIJO_ORDEN_SUSCRIPCION, reservarCobro } from "./cobro-en-vuelo";
 import { revisarTope, techoDelTope } from "./tope-recarga";
@@ -24,6 +25,12 @@ import { resolveConsent } from "./auto-recharge-consent";
  * vs. límites, facturas y checkout para cambiar de plan. Todo tenant-scoped
  * (withTenant / RLS). Las credenciales de pasarela salen del gestor (BD/env).
  */
+/**
+ * v3 — la casilla de recarga automática del pago. OPCIONAL y sin default: no enviarla NO es
+ * consentir. La pantalla la manda pre-marcada; el servidor nunca lo infiere.
+ */
+const AUTO_RECARGA_EN_EL_PAGO = z.object({ enabled: z.boolean(), consentTextVersion: z.string().max(40).optional() });
+
 @Controller("billing")
 export class BillingController {
   constructor(
@@ -104,7 +111,22 @@ export class BillingController {
           : null,
         // Facturables a medida del tenant (se suman a la base del plan).
         billables: this.readBillables(org),
-        subscription: sub ? { status: sub.status, periodEnd: sub.periodEnd, interval: sub.interval } : null,
+        subscription: sub
+          ? {
+              status: sub.status,
+              periodEnd: sub.periodEnd,
+              interval: sub.interval,
+              /** v3 — días del período del plan (30/60/90): lo que dura lo que ya pagó. */
+              periodDays: plan?.periodDays ?? null,
+              /** v3 — ¿pidió cambiar de plan para el próximo período? */
+              nextPlanCode: (() => {
+                const v = (org?.settings as Record<string, unknown> | null)?.nextPlanCode;
+                return typeof v === "string" && v.trim() ? v : null;
+              })(),
+              /** La renovación automática está encendida salvo que haya pedido cancelar. */
+              renovacionAutomatica: sub.cancelAtPeriodEnd !== true,
+            }
+          : null,
         usage: {
           agents: { used: agents, limit: limits.agents ?? null },
           channels: { used: channels, limit: limits.channels ?? null },
@@ -148,20 +170,50 @@ export class BillingController {
     const org = await this.prisma.admin.organization.findUnique({ where: { id: ctx.organizationId }, select: { brand: true } });
     const brand = brandOf(org).key;
     const rows = await this.prisma.admin.plan.findMany({ where: { active: true, brand } });
+    // v3 — la RECARGA de cada plan y el TEXTO del consentimiento viajan con el plan.
+    //
+    // La pantalla de contratar tiene que mostrar la casilla de recarga automática con el monto
+    // y el tope DEL PLAN QUE SE ESTÁ CONTRATANDO, no del que el cliente tiene ahora (viene de
+    // la prueba, o de otro plan con otro precio de recarga). Y el texto lo redacta el servidor:
+    // es el que se guarda al aceptar, y si la pantalla lo escribiera aparte, lo mostrado y lo
+    // guardado podrían decir montos distintos — y ante un reclamo vale lo que se mostró.
+    const recargas = await this.prisma.admin.messagePackage
+      .findMany({
+        where: { brand, type: "credit", active: true, planCode: { in: rows.map((pl) => pl.code) } },
+        select: { code: true, name: true, credits: true, priceClp: true, priceUsd: true, planCode: true },
+      })
+      .catch(() => []);
+    const recargaDe = new Map(recargas.filter((r) => r.planCode).map((r) => [r.planCode as string, r]));
     return (
       rows
         // FUSIBLE: el plan costo 0 (free/prueba) NO se muestra a los tenants —
         // solo existe en el entorno externo (registro). Si fuera contratable
         // aquí, un cliente podría renovar la prueba eternamente sin pagar.
         .filter((pl) => !this.isFreePlan(pl))
-        .map((pl) => ({
-          ...pl,
-          priceClp: Number(pl.priceClp),
-          priceUsd: Number(pl.priceUsd),
-          priceClpYearly: pl.priceClpYearly != null ? Number(pl.priceClpYearly) : null,
-          priceUsdYearly: pl.priceUsdYearly != null ? Number(pl.priceUsdYearly) : null,
-          custom: (pl.features as any)?.custom === true,
-        }))
+        .map((pl) => {
+          const r = recargaDe.get(pl.code);
+          const topeClp = r ? topeMensualPorDefecto(Number(r.priceClp)) : null;
+          return {
+            ...pl,
+            priceClp: Number(pl.priceClp),
+            priceUsd: Number(pl.priceUsd),
+            priceClpYearly: pl.priceClpYearly != null ? Number(pl.priceClpYearly) : null,
+            priceUsdYearly: pl.priceUsdYearly != null ? Number(pl.priceUsdYearly) : null,
+            custom: (pl.features as any)?.custom === true,
+            recarga: r ? { code: r.code, name: r.name, credits: r.credits, priceClp: Number(r.priceClp), priceUsd: Number(r.priceUsd) } : null,
+            topeRecargaClp: topeClp,
+            consentTexto:
+              r && topeClp != null
+                ? textoDeConsentimiento({
+                    recarga: { credits: r.credits, priceClp: Number(r.priceClp) },
+                    topeClp,
+                    umbralCreditos: AUTO_RECARGA_DEFAULTS.umbralCreditos,
+                    recargasDelTope: RECARGAS_POR_DEFECTO,
+                  })
+                : null,
+            consentTextVersion: VERSION_TEXTO_CONSENTIMIENTO,
+          };
+        })
         .sort((a, b) => a.priceClp - b.priceClp)
     );
   }
@@ -203,7 +255,7 @@ export class BillingController {
       admin.conversationWallet.findUnique({ where: { organizationId }, select: { graceUsed: true, periodStart: true } }),
       admin.conversationCreditLot.aggregate({ _sum: { remaining: true }, where: { organizationId, remaining: { gt: 0 }, expiresAt: { gt: now, lt: horizonte } } }),
       admin.conversationCreditLedger.count({ where: { organizationId, reason: "conversation_debit", createdAt: { gte: since } } }),
-      admin.subscription.findFirst({ where: { organizationId, status: { in: ["ACTIVE", "TRIALING"] } }, orderBy: { createdAt: "desc" }, select: { periodStart: true, planId: true } }),
+      admin.subscription.findFirst({ where: { organizationId, status: { in: ["ACTIVE", "TRIALING"] } }, orderBy: { createdAt: "desc" }, select: { periodStart: true, periodEnd: true, planId: true } }),
     ]);
     // Acreditación PENDIENTE del período (solo display): el lote real lo crea el worker
     // (perezoso) al primer débito; sin esto, una org recién contratada (o recién
@@ -241,7 +293,67 @@ export class BillingController {
       // "Te quedan 1.240 créditos" no le dice nada; "≈ 140 conversaciones ≈ 18 días" sí.
       // Solo aplica a la unidad de créditos (una conversación ya se cuenta de a una).
       ...(opts.unit === "credit" ? { medidor: await this.creditMeter(organizationId, lots - grace) } : {}),
+      // v3 — EL MEDIDOR DEL PERÍODO. «Te quedan 18 días de saldo» no contesta lo único que el
+      // cliente quiere saber cuando pagó 90 días por adelantado: si llega al final de lo que ya
+      // pagó. Un trimestral con saldo para 40 días está en problemas; un mensual con 40, no.
+      ...(opts.unit === "credit" ? await this.medidorDelPeriodo(organizationId, sub, lots - grace, now) : {}),
     };
+  }
+
+  /**
+   * v3 — el período en curso, el ritmo y qué conviene hacer. Solo para la unidad de créditos.
+   *
+   * La aritmética es `ritmoDelPeriodo` de `@conversia/agents`, y el ritmo diario sale del MISMO
+   * `estimarAlcance` que alimenta el medidor de arriba y los avisos del worker: si se
+   * recalculara acá, la pantalla diría «te alcanza hasta el día 76» y el aviso del mismo
+   * momento otra cosa.
+   */
+  private async medidorDelPeriodo(
+    organizationId: string,
+    sub: { periodStart: Date | null; periodEnd: Date | null; planId: string } | null,
+    saldo: number,
+    now: Date,
+  ): Promise<Record<string, unknown>> {
+    if (!sub?.periodStart || !sub.periodEnd) return {};
+    const medidor = await this.creditMeter(organizationId, saldo).catch(() => null);
+    const periodo = ritmoDelPeriodo({
+      inicio: sub.periodStart,
+      fin: sub.periodEnd,
+      ahora: now,
+      saldo,
+      porDia: medidor?.porDia ?? null,
+    });
+    if (!periodo) return {};
+
+    // QUÉ CONVIENE HACER. Solo se recomienda algo cuando de verdad falta saldo para llegar al
+    // fin del período, y el umbral es UNA recarga de su plan —no un 400 escrito a mano—: por
+    // debajo de eso, una recarga manual lo resuelve y cambiarse de plan es desproporcionado.
+    const recarga = await recargaDelPlan(organizationId).catch(() => null);
+    const faltan = periodo.faltanProyectados;
+    let recomendacion: { que: "cambiar_plan" | "subir_tope"; porque: string; planCode?: string } | null = null;
+    if (recarga && faltan !== null && faltan > recarga.credits) {
+      const barata = await recargaMasBarata().catch(() => null);
+      if (barata && barata.recarga.code !== recarga.code) {
+        recomendacion = {
+          que: "cambiar_plan",
+          planCode: barata.recarga.planCode,
+          porque:
+            `A este ritmo te faltan ~${faltan.toLocaleString("es-CL")} créditos para llegar al fin del período. ` +
+            `Con el ${barata.planName} tu recarga costaría $${barata.recarga.priceClp.toLocaleString("es-CL")} en vez de ` +
+            `$${recarga.priceClp.toLocaleString("es-CL")}.`,
+        };
+      } else {
+        // Ya está en el plan con la recarga más barata: lo que queda es dejar que la recarga
+        // automática haga su trabajo sin topar.
+        recomendacion = {
+          que: "subir_tope",
+          porque:
+            `A este ritmo te faltan ~${faltan.toLocaleString("es-CL")} créditos para llegar al fin del período. ` +
+            "Tu plan ya es el de la recarga más barata; conviene revisar el tope de recargas automáticas.",
+        };
+      }
+    }
+    return { periodo, recomendacion };
   }
 
   /**
@@ -274,6 +386,8 @@ export class BillingController {
       muestra: e.muestra,
       frase: frasePorSaldo(e),
       explicacion: explicarBase(e),
+      /** v3 — créditos por día al ritmo observado; lo usa el medidor del período. */
+      porDia: e.porDia,
     };
   }
 
@@ -415,7 +529,9 @@ export class BillingController {
   @Post("subscription/start")
   async subscriptionStart(@Body() body: unknown) {
     const ctx = requirePermission("billing:write");
-    const parsed = z.object({ planCode: z.string(), billingInterval: z.enum(["monthly", "yearly"]).default("monthly") }).safeParse(body);
+    const parsed = z
+      .object({ planCode: z.string(), billingInterval: z.enum(["monthly", "yearly"]).default("monthly"), autoRecharge: AUTO_RECARGA_EN_EL_PAGO.optional() })
+      .safeParse(body);
     if (!parsed.success) throw new BadRequestException("planCode requerido");
     const plan = await this.prisma.admin.plan.findUnique({ where: { code: parsed.data.planCode } });
     if (!plan || !plan.active) throw new BadRequestException("Plan no disponible");
@@ -450,8 +566,19 @@ export class BillingController {
       }
       throw err;
     }
-    await this.prisma.withTenant(ctx.organizationId, (tx) => tx.auditLog.create({ data: { organizationId: ctx.organizationId, actorType: "user", actorId: ctx.userId, action: "billing.subscription_start", entityType: "subscription", after: { planCode: plan.code, interval: parsed.data.billingInterval } } }));
-    return { url: reg.url, token: reg.token };
+    // v3 — la recarga automática queda activada ACÁ, con el plan que se está contratando. Se
+    // hace antes de que exista el cobro a propósito: el worker exige tarjeta Y consentimiento,
+    // así que no puede cobrar nada hasta que la tarjeta quede registrada, y si el cliente
+    // abandona a mitad del registro no queda una autorización a medias cobrando.
+    const ar = await this.activarRecargaAlPagar({
+      organizationId: ctx.organizationId,
+      planCode: plan.code,
+      brand: brandOf(org).key,
+      pedido: parsed.data.autoRecharge,
+      actorId: ctx.userId,
+    });
+    await this.prisma.withTenant(ctx.organizationId, (tx) => tx.auditLog.create({ data: { organizationId: ctx.organizationId, actorType: "user", actorId: ctx.userId, action: "billing.subscription_start", entityType: "subscription", after: { planCode: plan.code, interval: parsed.data.billingInterval, autoRecharge: ar.activada } } }));
+    return { url: reg.url, token: reg.token, autoRecharge: ar };
   }
 
   /** Tras volver del registro de tarjeta: si quedó registrada, guarda el medio y COBRA el primer período. */
@@ -647,24 +774,44 @@ export class BillingController {
     ]);
     const balance = wallet?.balance ?? 0;
     const included = wallet?.includedPerPeriod ?? 0;
+    // v3 — CON CRÉDITOS SE OFRECE UNA SOLA RECARGA: la del plan del cliente. El catálogo ya no
+    // tiene packs de volumen entre los que elegir, y las otras dos recargas que hay son de
+    // otros planes: mostrarlas es ofrecerle comprar algo que el servidor va a rechazar (o, si
+    // no lo rechazara, los mismos 400 créditos a otro precio). `null` = está en la prueba y lo
+    // que le corresponde es contratar un plan, no recargar.
+    const mia = type === "credit" ? await recargaDelPlan(ctx.organizationId, brand) : null;
+    const barata = type === "credit" ? await recargaMasBarata(brand) : null;
+    const lista =
+      type === "credit"
+        ? mia
+          ? [{ code: mia.code, name: mia.name, credits: mia.credits, priceClp: mia.priceClp, priceUsd: mia.priceUsd }]
+          : []
+        : ((bonos) =>
+            packages.map((p, i) => ({
+              code: p.code,
+              name: p.name,
+              credits: p.credits,
+              priceClp: p.priceClp,
+              priceUsd: Number(p.priceUsd),
+              bonoPct: bonos[i],
+            })))(bonoDePacks(packages.map((p) => ({ credits: p.credits, priceClp: Number(p.priceClp) }))));
     return {
       balance,
       included,
       // % restante sobre el incluido del período (para la barra y los avisos 80/100).
       remainingPct: included > 0 ? Math.max(0, Math.round((balance / included) * 100)) : null,
-      // §1 — el BONO de cada pack ("+10% de créditos extra") va calculado desde el precio y
-      // los créditos, no guardado: un bono en su propia columna se desincroniza del precio en
-      // la primera edición y el panel termina prometiendo un extra que el pack no da. Solo
-      // tiene sentido en los packs de CRÉDITOS; en los de plantillas no hay bono que anunciar.
-      packages: ((bonos) =>
-        packages.map((p, i) => ({
-          code: p.code,
-          name: p.name,
-          credits: p.credits,
-          priceClp: p.priceClp,
-          priceUsd: Number(p.priceUsd),
-          bonoPct: type === "credit" ? bonos[i] : 0,
-        })))(bonoDePacks(packages.map((p) => ({ credits: p.credits, priceClp: Number(p.priceClp) })))),
+      // El BONO ya no se calcula para créditos: las tres recargas son de 400 y lo único que
+      // cambia es el precio, así que un «+40%» ahí mandaría al cliente a cambiar de PLAN
+      // creyendo que se lleva más créditos. En los packs legados sigue como estaba.
+      packages: lista,
+      /** v3 — la recarga de su plan, o `null` si está en la prueba. */
+      recarga: mia,
+      /**
+       * v3 — si existe una recarga MÁS BARATA por crédito en otro plan, va acá para poder
+       * decirle «con el Trimestral tu recarga costaría $24.990». Se omite si la suya ya es la
+       * mejor: ofrecerle cambiarse a lo mismo es ruido.
+       */
+      recargaMasBarata: barata && mia && barata.recarga.code !== mia.code ? { ...barata.recarga, planName: barata.planName } : null,
     };
   }
 
@@ -672,7 +819,9 @@ export class BillingController {
   @Post("checkout")
   async checkout(@Body() body: unknown) {
     const ctx = requirePermission("billing:write");
-    const parsed = z.object({ planCode: z.string(), couponCode: z.string().max(40).optional(), billingInterval: z.enum(["monthly", "yearly"]).optional() }).safeParse(body);
+    const parsed = z
+      .object({ planCode: z.string(), couponCode: z.string().max(40).optional(), billingInterval: z.enum(["monthly", "yearly"]).optional(), autoRecharge: AUTO_RECARGA_EN_EL_PAGO.optional() })
+      .safeParse(body);
     if (!parsed.success) throw new BadRequestException("planCode requerido");
     const plan = await this.prisma.admin.plan.findUnique({ where: { code: parsed.data.planCode } });
     if (!plan || !plan.active) throw new BadRequestException("Plan no disponible");
@@ -727,7 +876,18 @@ export class BillingController {
         data: { organizationId: ctx.organizationId, actorType: "user", actorId: ctx.userId, action: "billing.checkout", entityType: "plan", entityId: plan.id, after: { planCode: plan.code, provider: session.provider, couponCode: applied.coupon?.code ?? null, amount, interval } },
       }),
     );
-    return { ...session, mock: session.provider === "mock", listAmount, amount, interval, couponCode: applied.coupon?.code ?? null };
+    // v3 — mismo criterio que `subscription/start`: la casilla de recarga automática se
+    // materializa acá, con el plan que se está contratando. El pago único no deja tarjeta
+    // guardada, así que de hecho no va a poder cobrar nada hasta que el cliente registre una —
+    // pero el consentimiento queda asentado con el texto que vio, que es lo que importa.
+    const arCheckout = await this.activarRecargaAlPagar({
+      organizationId: ctx.organizationId,
+      planCode: plan.code,
+      brand: brand.key,
+      pedido: parsed.data.autoRecharge,
+      actorId: ctx.userId,
+    });
+    return { ...session, mock: session.provider === "mock", listAmount, amount, interval, couponCode: applied.coupon?.code ?? null, autoRecharge: arCheckout };
   }
 
   /** Compra de un PAQUETE de mensajes: checkout por el precio del paquete. */
@@ -754,6 +914,16 @@ export class BillingController {
     if (isLotPack(pkg.type)) {
       const unidad = await packUnitForOrg(ctx.organizationId);
       if (pkg.type !== unidad) throw new BadRequestException("Ese paquete no corresponde a tu plan");
+      // v3 — Y SI ES UNA RECARGA DE CRÉDITOS, TIENE QUE SER LA DE SU PLAN. Cada plan tiene la
+      // suya a su precio ($34.990 el Mensual y el Bimestral, $24.990 el Trimestral), así que
+      // sin esto un cliente del Mensual pide la del Trimestral por API y se lleva los mismos
+      // 400 créditos por $10.000 menos. Es el mismo agujero que tenían los packs viejos, con
+      // otra forma. Acá es donde se emite el checkout, o sea donde hay que cerrarlo.
+      if (pkg.type === "credit") {
+        const mia = await recargaDelPlan(ctx.organizationId, brandOf(org).key);
+        const v = esLaRecargaDelCliente({ codigo: pkg.code, montoClp: Number(pkg.priceClp), recarga: mia });
+        if (!v.ok) throw new BadRequestException(explicarRecargaInvalida(v.motivo, mia));
+      }
     }
     const currency = org?.currency ?? "CLP";
     const amount = currency === "CLP" ? pkg.priceClp : Number(pkg.priceUsd);
@@ -778,6 +948,74 @@ export class BillingController {
       tx.auditLog.create({ data: { organizationId: ctx.organizationId, actorType: "user", actorId: ctx.userId, action: "billing.buy_package", entityType: "package", entityId: pkg.code, after: { amount, provider: session.provider } } }),
     );
     return { ...session, mock: session.provider === "mock", amount, code: pkg.code };
+  }
+
+  /**
+   * v3 (§5) — DEJA LA RECARGA AUTOMÁTICA ACTIVADA AL PAGAR, con consentimiento explícito.
+   *
+   * La casilla va PRE-MARCADA en la pantalla (decisión del dueño, §8 D6: es legal si el texto
+   * es explícito, el monto y el tope están a la vista y se confirma por correo). Pero
+   * «pre-marcada» es una decisión de la PANTALLA: acá no se infiere nada. Si la petición no
+   * trae `autoRecharge.enabled === true`, no se activa. Un cliente que llama la API a mano, o
+   * una pantalla con un bug, no pueden terminar autorizando cobros a una tarjeta por omisión.
+   *
+   * El tope son `RECARGAS_POR_DEFECTO` recargas DEL PLAN QUE SE ESTÁ CONTRATANDO, no del que
+   * tiene ahora: viene de la prueba o de otro plan, y el precio de la recarga cambia con el
+   * plan ($69.980 en el Mensual y el Bimestral, $49.980 en el Trimestral).
+   *
+   * Se guarda el TEXTO que se le mostró y su versión: lo que autoriza el cobro es qué decía la
+   * casilla, y el texto cambia. Un `consentAt` suelto solo dice que dijo sí a algo.
+   */
+  private async activarRecargaAlPagar(input: {
+    organizationId: string;
+    planCode: string;
+    brand: string;
+    pedido?: { enabled: boolean; consentTextVersion?: string };
+    actorId: string;
+  }): Promise<{ activada: boolean; topeMensualClp: number | null }> {
+    if (input.pedido?.enabled !== true) return { activada: false, topeMensualClp: null };
+    const recarga = await recargaDeUnPlan(input.planCode, input.brand);
+    // Sin recarga para ese plan no hay nada que autorizar, y guardar `enabled: true` dejaría una
+    // autorización apuntando al vacío que el día que se siembre la recarga empezaría a cobrar.
+    if (!recarga) return { activada: false, topeMensualClp: null };
+
+    const topeMensualClp = topeMensualPorDefecto(recarga.priceClp);
+    const texto = textoDeConsentimiento({
+      recarga,
+      topeClp: topeMensualClp,
+      umbralCreditos: AUTO_RECARGA_DEFAULTS.umbralCreditos,
+      recargasDelTope: RECARGAS_POR_DEFECTO,
+    });
+    const org = await this.prisma.admin.organization.findUnique({ where: { id: input.organizationId }, select: { settings: true } });
+    const prev = (org?.settings as Record<string, unknown> | null) ?? {};
+    const autoRecharge = {
+      enabled: true,
+      thresholdRemaining: AUTO_RECARGA_DEFAULTS.umbralCreditos,
+      packCode: recarga.code,
+      monthlyCapClp: topeMensualClp,
+      consentAt: new Date().toISOString(),
+      consentBy: input.actorId,
+      consentText: texto,
+      consentTextVersion: input.pedido.consentTextVersion ?? VERSION_TEXTO_CONSENTIMIENTO,
+    };
+    await this.prisma.admin.organization.update({
+      where: { id: input.organizationId },
+      data: { settings: { ...prev, autoRecharge } as object },
+    });
+    await this.prisma.withTenant(input.organizationId, (tx) =>
+      tx.auditLog.create({
+        data: {
+          organizationId: input.organizationId,
+          actorType: "user",
+          actorId: input.actorId,
+          action: "billing.auto_recharge_consent",
+          entityType: "organization",
+          entityId: input.organizationId,
+          after: autoRecharge as object,
+        },
+      }),
+    ).catch(() => undefined);
+    return { activada: true, topeMensualClp };
   }
 
   /** Valida un cupón y calcula el monto con descuento. No incrementa la redención. */
@@ -1187,6 +1425,30 @@ export class BillingController {
     // CRE 2: los packs de CRÉDITOS IA acreditan la misma bolsa de lotes (un crédito es un
     // crédito). Sin esto, un pack de créditos caería al camino de abajo —la bolsa de
     // PLANTILLAS— y el cliente pagaría por un saldo que su bot no puede usar.
+    // v3 — ¿sigue siendo la recarga de su plan? Si no, SE ACREDITA IGUAL y se levanta una
+    // excepción para que alguien lo mire.
+    //
+    // Es deliberado que no se rechace: el checkout lo emitimos nosotros, con el código y el
+    // monto validados en `buy-package`, y el cliente ya pagó. Rechazar acá reintroduce el
+    // defecto que el comentario de arriba documenta —pagar y no recibir nada, sin factura y
+    // sin rastro— por un caso que además es legítimo: cambiar de plan entre el checkout y la
+    // confirmación del pago. Lo que no puede pasar es que nadie se entere.
+    if (pkg.type === "credit") {
+      const mia = await recargaDelPlan(organizationId);
+      const v = esLaRecargaDelCliente({ codigo: pkg.code, montoClp: Number(pkg.priceClp), recarga: mia });
+      if (!v.ok) {
+        await raiseException(this.prisma.admin, {
+          organizationId,
+          type: "recarga_de_otro_plan",
+          severity: "warning",
+          title: `Se pagó una recarga que no es la del plan actual: ${pkg.code}`,
+          detail:
+            `Motivo: ${v.motivo}. La recarga vigente de esta cuenta es ${mia ? `${mia.code} ($${mia.priceClp.toLocaleString("es-CL")})` : "ninguna (está en la prueba)"}. ` +
+            "Se acreditó igual porque el cliente pagó un checkout que emitimos nosotros; revisá si cambió de plan a mitad del pago o si hay que ajustar algo.",
+          dedupeKey: `${provider}:${providerRef ?? pkg.code}`,
+        }).catch(() => undefined);
+      }
+    }
     if (isLotPack(pkg.type)) return this.creditConversationPackage(organizationId, pkg, provider, providerRef);
     const org = await this.prisma.admin.organization.findUnique({ where: { id: organizationId }, select: { currency: true } });
     const currency = org?.currency ?? "CLP";
@@ -1287,7 +1549,16 @@ export class BillingController {
     const ar = (((org?.settings as Record<string, any> | null)?.autoRecharge ?? {}) as Record<string, any>);
     // CRE 2 — los packs que se ofrecen son los de la unidad que cobra SU plan.
     const unit = await packUnitForOrg(ctx.organizationId);
-    const packs = await this.prisma.admin.messagePackage.findMany({ where: { active: true, brand: "conversia", type: unit }, orderBy: { order: "asc" }, select: { code: true, name: true, credits: true, priceClp: true } });
+    // v3 — con créditos, la ÚNICA recarga que se ofrece es la del plan del cliente. Las otras
+    // dos del catálogo son de otros planes: el servidor las rechaza, así que mostrarlas sería
+    // ofrecer algo que no se puede elegir.
+    const mia = unit === "credit" ? await recargaDelPlan(ctx.organizationId, "conversia") : null;
+    const packs =
+      unit === "credit"
+        ? mia
+          ? [{ code: mia.code, name: mia.name, credits: mia.credits, priceClp: mia.priceClp }]
+          : []
+        : await this.prisma.admin.messagePackage.findMany({ where: { active: true, brand: "conversia", type: unit }, orderBy: { order: "asc" }, select: { code: true, name: true, credits: true, priceClp: true } });
     // CRE 2 (§6) — con Créditos IA los defaults son otros: dispara bajo 50 créditos y el
     // tope son 10 recargas al mes. El umbral de 20 era "conversaciones". Los valores
     // vienen de `@conversia/agents` para no tenerlos escritos acá Y en el worker.
@@ -1299,7 +1570,8 @@ export class BillingController {
     // cantidad distinta de cobros según el plan. Se mira el pack configurado y, si no hay, el
     // primero de la lista — el mismo que `packCode` ofrece por defecto, para que el tope y el
     // pack sugeridos no se contradigan.
-    const packSugerido = packs.find((p) => p.code === ar.packCode) ?? packs[0] ?? null;
+    // Con créditos es la recarga del plan; en la unidad vieja, la configurada o la primera.
+    const packSugerido = mia ?? packs.find((p) => p.code === ar.packCode) ?? packs[0] ?? null;
     const defCap =
       unit === "credit"
         ? topeMensualPorDefecto(Number(packSugerido?.priceClp ?? 0))
@@ -1326,6 +1598,33 @@ export class BillingController {
           topeMaximoClp: techoDelTope(p.priceClp),
         })))(bonoDePacks(packs.map((p) => ({ credits: p.credits, priceClp: Number(p.priceClp) })))),
       maxRecargasMes: MAX_RECARGAS_MES,
+      /** v3 — con cuántas recargas se activa por defecto (el cliente puede subirlo al techo). */
+      recargasPorDefecto: RECARGAS_POR_DEFECTO,
+      /**
+       * v3 — EL TEXTO DE LA CASILLA, producido por el servidor.
+       *
+       * La pantalla lo muestra tal cual en vez de redactarlo: lo que vale ante un reclamo es lo
+       * que se mostró, y el servidor es quien lo guarda al aceptar. Si la pantalla lo escribiera
+       * aparte, lo mostrado y lo guardado podrían decir montos distintos.
+       */
+      consentTexto:
+        unit === "credit" && packSugerido
+          ? textoDeConsentimiento({
+              recarga: { credits: packSugerido.credits, priceClp: Number(packSugerido.priceClp) },
+              topeClp: topeMensualPorDefecto(Number(packSugerido.priceClp)),
+              umbralCreditos: AUTO_RECARGA_DEFAULTS.umbralCreditos,
+              recargasDelTope: RECARGAS_POR_DEFECTO,
+            })
+          : null,
+      consentTextVersion: VERSION_TEXTO_CONSENTIMIENTO,
+      /** El texto que el cliente ACEPTÓ, si ya aceptó (puede ser una versión anterior). */
+      consentTextoAceptado: typeof ar.consentText === "string" ? ar.consentText : null,
+      /** v3 — otra recarga del catálogo más barata por crédito, para ofrecer el cambio de plan. */
+      recargaMasBarata: await (async () => {
+        if (unit !== "credit" || !mia) return null;
+        const b = await recargaMasBarata("conversia");
+        return b && b.recarga.code !== mia.code ? { ...b.recarga, planName: b.planName } : null;
+      })(),
     };
   }
 
