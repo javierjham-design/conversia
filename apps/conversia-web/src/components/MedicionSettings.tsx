@@ -14,15 +14,40 @@ import { api } from "@/lib/api";
  * porque hoy en Meta son la misma y el cliente ve un solo número: se le pide el número y se le
  * dice dónde está. */
 
+type Regla = { source: string; dest: string; active?: boolean };
+
 type Mapping = {
   pixelId: string | null;
   datasetId: string | null;
   hasDatasetToken: boolean;
   active: boolean;
-  rules: unknown[];
+  rules: Regla[];
+  /** El servidor ya resolvio si alguna regla activa puede disparar de verdad. */
+  puedeEnviar?: boolean | null;
 };
 
 const SOLO_DIGITOS = /^[0-9]{8,24}$/;
+
+/* LAS CONVERSIONES, CON EL NOMBRE DEL HECHO Y NO EL DE META.
+ *
+ * El cliente no tiene por que saber que «Lead» es el nombre del evento en el Administrador de
+ * eventos: lo que el tiene que entender es cuando se envia. El `source` es la llave contra
+ * `meta_event_mappings.rules`, y el orden es el del embudo. */
+const CONVERSIONES: { source: string; dest: string; titulo: string; detalle: string }[] = [
+  {
+    source: "conversation.started",
+    dest: "Lead",
+    titulo: "Alguien te escribe por primera vez",
+    detalle:
+      "Si vino de un anuncio, Meta lo atribuye a ese anuncio y aprende a buscar mas gente parecida.",
+  },
+  {
+    source: "appointment.created",
+    dest: "Schedule",
+    titulo: "Reserva una hora",
+    detalle: "La conversion que de verdad vale. Conviene dejarla encendida en cuanto tengas volumen.",
+  },
+];
 
 export function MedicionSettings() {
   const [pixelId, setPixelId] = useState("");
@@ -30,7 +55,7 @@ export function MedicionSettings() {
   const [token, setToken] = useState("");
   const [tieneToken, setTieneToken] = useState(false);
   const [activo, setActivo] = useState(false);
-  const [reglas, setReglas] = useState<unknown[]>([]);
+  const [reglas, setReglas] = useState<Regla[]>([]);
   const [cargando, setCargando] = useState(true);
   const [guardando, setGuardando] = useState(false);
   const [probando, setProbando] = useState(false);
@@ -49,6 +74,29 @@ export function MedicionSettings() {
       .catch(() => setError("No pudimos leer tu configuración. Recarga la página."))
       .finally(() => setCargando(false));
   }, []);
+
+  /** Esta encendida esta conversion? Una regla ausente cuenta como apagada. */
+  const encendida = (source: string) => reglas.some((r) => r.source === source && r.active === true);
+
+  /* Prende o apaga una conversion SIN perder las demas reglas.
+   *
+   * Se conserva la regla apagada en vez de borrarla: el servidor solo completa lo que FALTA, asi
+   * que si se borrara, el proximo guardado la volveria a agregar encendida y el cliente no
+   * podria apagarla nunca. */
+  const alternar = (source: string, dest: string) =>
+    setReglas((previas) =>
+      previas.some((r) => r.source === source)
+        ? previas.map((r) => (r.source === source ? { ...r, active: !r.active } : r))
+        : [...previas, { source, dest, active: true }],
+    );
+
+  /* MIDIENDO de verdad, no «guardado».
+   *
+   * Hacen falta las tres cosas: encendido, token cargado y al menos una conversion que pueda
+   * disparar. Faltando la tercera, el envio nunca ocurre — y el boton de prueba responde OK
+   * igual, porque va en modo directo y se saltea las reglas. */
+  const alguna = CONVERSIONES.some((c) => encendida(c.source));
+  const midiendo = activo && tieneToken && alguna;
 
   const pixelMal = pixelId.trim() !== "" && !SOLO_DIGITOS.test(pixelId.trim());
   const datasetMal = datasetId.trim() !== "" && !SOLO_DIGITOS.test(datasetId.trim());
@@ -111,7 +159,7 @@ export function MedicionSettings() {
       <header style={{ display: "flex", alignItems: "center", gap: 9 }}>
         <Activity size={18} style={{ color: "var(--acc)" }} />
         <h2 style={{ margin: 0, fontSize: 16, fontWeight: 650 }}>Medición de anuncios</h2>
-        {activo && tieneToken ? (
+        {midiendo ? (
           <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, color: "var(--acc)" }}>
             <CheckCircle2 size={14} /> midiendo
           </span>
@@ -173,6 +221,29 @@ export function MedicionSettings() {
         </span>
         {pixelMal ? <span style={{ fontSize: 12.5, color: "#f87171" }}>Son solo números, entre 8 y 24.</span> : null}
       </label>
+
+      <div style={{ display: "grid", gap: 9, paddingTop: 2 }}>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>Que le enviamos a Meta</span>
+        {CONVERSIONES.map((c) => (
+          <label key={c.source} style={{ display: "flex", alignItems: "flex-start", gap: 9 }}>
+            <input
+              type="checkbox"
+              checked={encendida(c.source)}
+              onChange={() => alternar(c.source, c.dest)}
+              style={{ marginTop: 3 }}
+            />
+            <span style={{ fontSize: 13.5 }}>
+              {c.titulo}
+              <span className="text-dim" style={{ display: "block", fontSize: 12.5 }}>{c.detalle}</span>
+            </span>
+          </label>
+        ))}
+        {activo && tieneToken && !alguna ? (
+          <p style={{ margin: 0, fontSize: 12.5, display: "flex", alignItems: "center", gap: 6, color: "#fbbf24" }}>
+            <TriangleAlert size={13} /> Sin ninguna de las dos marcadas no se envia nada, aunque el resto este listo.
+          </p>
+        ) : null}
+      </div>
 
       <label style={{ display: "flex", alignItems: "flex-start", gap: 9 }}>
         <input
