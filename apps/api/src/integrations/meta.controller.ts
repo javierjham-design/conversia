@@ -10,7 +10,8 @@ import {
   Query,
 } from "@nestjs/common";
 import { z } from "zod";
-import { fetchGraphWithProof, getEnv } from "@conversia/config";
+import { brandOf, fetchGraphWithProof, getEnv } from "@conversia/config";
+import { CONVERSIONES_POR_DEFECTO, puedeEnviarAlgo, reglasAlGuardar } from "@conversia/agents";
 import { QUEUE_NAMES } from "@conversia/types";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
@@ -521,6 +522,8 @@ export class MetaController {
     const ctx = requireContext();
     return this.prisma.withTenant(ctx.organizationId, async (tx) => {
       const row = await tx.metaEventMapping.findUnique({ where: { organizationId: ctx.organizationId } });
+      const org = await tx.organization.findUnique({ where: { id: ctx.organizationId }, select: { brand: true } });
+      const esConversia = brandOf(org).key === "conversia";
       if (!row) {
         return {
           pixelId: null,
@@ -530,11 +533,18 @@ export class MetaController {
           hasCrmDatasetToken: false,
           testEventCode: null,
           active: false,
-          rules: [
-            { source: "lead.created", dest: "Lead", active: true },
-            { source: "lead.status_changed:schedule", dest: "Schedule", active: true },
-            { source: "appointment.created", dest: "Schedule", active: false },
-          ],
+          // La sugerencia depende de por dónde le llegan los clientes. En conversia es el chat
+          // (escribió → Lead, reservó → Schedule); en TuBot, los formularios de Lead Ads. Antes
+          // se devolvía la lista del CRM a todos, y una cuenta de Conversia que la guardaba tal
+          // cual quedaba con tres reglas que en su plataforma no ocurren nunca.
+          rules: esConversia
+            ? CONVERSIONES_POR_DEFECTO
+            : [
+                { source: "lead.created", dest: "Lead", active: true },
+                { source: "lead.status_changed:schedule", dest: "Schedule", active: true },
+                { source: "appointment.created", dest: "Schedule", active: false },
+              ],
+          puedeEnviar: false,
         };
       }
       // El token JAMÁS vuelve al navegador — solo el hecho de que existe.
@@ -543,6 +553,11 @@ export class MetaController {
         ...rest,
         hasDatasetToken: Boolean(datasetCredentialId),
         hasCrmDatasetToken: Boolean(crmDatasetCredentialId),
+        // Si la medición está encendida pero ninguna regla puede disparar, NO está midiendo. La
+        // pantalla necesita esto para no poner el sello de «midiendo» sobre un silencio: el
+        // botón de prueba va en modo directo y responde OK igual, así que sin este dato el
+        // cliente tiene dos señales verdes y cero conversiones.
+        puedeEnviar: esConversia ? puedeEnviarAlgo(rest.rules as never) : null,
       };
     });
   }
@@ -552,6 +567,26 @@ export class MetaController {
     const ctx = requirePermission("integrations:write");
     const input = parse(eventMappingSchema, body);
     return this.prisma.withTenant(ctx.organizationId, async (tx) => {
+      // QUE ENCENDER LA MEDICIÓN DE VERDAD MIDA ALGO.
+      //
+      // `emitPlatformEvent` solo encola si una regla ACTIVA coincide con el hecho que pasó, y
+      // las reglas que traía esta pantalla son del mundo CRM (`lead.created`,
+      // `lead.status_changed:*`): en una cuenta de Conversia, donde el cliente llega por
+      // WhatsApp, ninguna de esas ocurre nunca. El cliente pegaba su conjunto de datos y su
+      // token, marcaba la casilla, la tarjeta decía «midiendo» y no salía una sola conversión.
+      //
+      // Así que si queda encendida y muda, se agregan las conversiones que SÍ le pasan a un
+      // negocio que atiende por chat (escribió → Lead, reservó → Schedule). Solo AGREGA y solo
+      // si falta: una regla que el cliente apagó a propósito se queda apagada.
+      //
+      // SOLO para la marca conversia. TuBot está en producción con su embudo de formularios y
+      // sus reglas son correctas para él; completárselas le empezaría a mandar un Lead por cada
+      // conversación de WhatsApp, que no es lo que tiene vendido.
+      const org = await tx.organization.findUnique({ where: { id: ctx.organizationId }, select: { brand: true } });
+      const reglas =
+        brandOf(org).key === "conversia"
+          ? reglasAlGuardar({ reglas: input.rules, activa: input.active === true })
+          : input.rules;
       // Token del dataset del CRM: cifrado en integration_credentials.
       // undefined = mantener el actual; string = rotar; null = quitar.
       const credPatch: { crmDatasetCredentialId?: string | null; datasetCredentialId?: string | null } = {};
@@ -589,7 +624,7 @@ export class MetaController {
           datasetId: input.datasetId ?? null,
           crmDatasetId: input.crmDatasetId ?? null,
           testEventCode: input.testEventCode ?? null,
-          rules: input.rules,
+          rules: reglas,
           active: input.active,
           ...credPatch,
         },
@@ -599,7 +634,7 @@ export class MetaController {
           datasetId: input.datasetId ?? null,
           crmDatasetId: input.crmDatasetId ?? null,
           testEventCode: input.testEventCode ?? null,
-          rules: input.rules,
+          rules: reglas,
           active: input.active,
           crmDatasetCredentialId: credPatch.crmDatasetCredentialId ?? null,
           datasetCredentialId: credPatch.datasetCredentialId ?? null,
@@ -610,6 +645,7 @@ export class MetaController {
         ...rest,
         hasDatasetToken: Boolean(datasetCredentialId),
         hasCrmDatasetToken: Boolean(crmDatasetCredentialId),
+        puedeEnviar: brandOf(org).key === "conversia" ? puedeEnviarAlgo(rest.rules as never) : null,
       };
     });
   }
