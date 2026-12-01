@@ -31,6 +31,7 @@
  * - No toca TuBot: solo organizaciones de marca conversia.
  */
 import { PrismaClient } from "@prisma/client";
+import { decidirOrg, fechaDelGoLive } from "./_creditos-frontera.mjs";
 
 const prisma = new PrismaClient();
 const APLICAR = process.argv.includes("--aplicar");
@@ -43,12 +44,22 @@ const vigentes = (now) => ({ remaining: { gt: 0 }, OR: [{ expiresAt: null }, { e
 async function main() {
   const orgs = await prisma.organization.findMany({
     where: { brand: "conversia", deletedAt: null },
-    select: { id: true, name: true, slug: true },
+    select: { id: true, name: true, slug: true, createdAt: true },
     orderBy: { name: "asc" },
   });
 
+  // La frontera del go-live. Una cuenta creada despues NACIO en creditos y no hay nada que
+  // convertir: multiplicarla por 10 le regalaria nueve veces su saldo.
+  const frontera = await fechaDelGoLive(prisma);
+  console.log(
+    frontera
+      ? `Frontera del go-live: ${frontera.toISOString().slice(0, 10)} — lo creado despues ya nace en creditos.\n`
+      : "⚠ No se pudo determinar cuando se encendio el cobro por creditos: se revisan TODAS las organizaciones.\n",
+  );
+
   let conSaldo = 0;
   let yaMigradas = 0;
+  let nacidasEnCreditos = 0;
   let lotesTotal = 0;
   let antesTotal = 0;
   let despuesTotal = 0;
@@ -69,11 +80,32 @@ async function main() {
       select: { graceUsed: true },
     });
     const graceUsed = wallet?.graceUsed ?? 0;
-    if (lots.length === 0 && graceUsed === 0) continue;
 
-    if (sellada) {
+    // La decision completa, en un solo lugar y compartida con el go-live.
+    const quehacer = decidirOrg({
+      creadaEn: org.createdAt,
+      frontera,
+      selladaEn: sellada?.createdAt ?? null,
+      saldoVigente: lots.reduce((a, l) => a + l.remaining, 0),
+      graciaUsada: graceUsed,
+    });
+
+    if (quehacer === "sin_saldo") continue;
+
+    if (quehacer === "ya_migrada") {
       yaMigradas++;
       console.log(`· ${org.name} (${org.slug}) — YA MIGRADA el ${sellada.createdAt.toISOString().slice(0, 10)}; se salta`);
+      continue;
+    }
+
+    // Nacio despues del go-live: su saldo YA esta en creditos. No lleva sello porque nunca se
+    // convirtio —no hizo falta—, asi que la ausencia del sello no significa «le falta».
+    if (quehacer === "nace_en_creditos") {
+      nacidasEnCreditos++;
+      console.log(
+        `· ${org.name} (${org.slug}) — creada el ${org.createdAt.toISOString().slice(0, 10)}, ` +
+          `despues del go-live: su saldo ya esta en creditos; se salta`,
+      );
       continue;
     }
 
