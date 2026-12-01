@@ -187,6 +187,75 @@ export async function withTenant<T>(
   }, options);
 }
 
+/**
+ * ¿La conexión de tenant AÍSLA de verdad?
+ *
+ * `withTenant` no aísla por sí mismo: setea `app.org_id` y confía en que las políticas RLS
+ * filtren. Con un rol que las salta (`postgres`, o cualquiera con BYPASSRLS) **no filtra nada y
+ * no avisa**: cada iteración de un barrido por tenants ve las filas de TODOS.
+ *
+ * Pasó el 1-dic-2026 con `fix-media-types.ts` apuntado a `DATABASE_PUBLIC_URL`: informó «25
+ * mensajes» en cada una de las 14 organizaciones —350 en total— cuando en la base había 25, las
+ * mismas 25, contadas catorce veces. El resultado final habría sido correcto de casualidad
+ * (el script es idempotente), pero el informe era falso y las escrituras cruzaban tenants.
+ *
+ * La comprobación es de COMPORTAMIENTO y no del nombre del rol, que es lo único que no se puede
+ * falsear: FUERA de una transacción de tenant, `app.org_id` no está seteado, así que un rol
+ * restringido no puede ver NINGUNA fila de una tabla con RLS. Si ve las mismas que el cliente
+ * admin, las políticas no están rigiendo.
+ *
+ *  - `"aisla"`     → el rol de tenant no ve nada sin contexto: RLS rige.
+ *  - `"no_aisla"`  → ve lo mismo que el admin: `withTenant` es decorativo.
+ *  - `"sin_datos"` → la tabla está vacía, no se puede concluir (base nueva o de pruebas).
+ */
+export type Aislamiento = "aisla" | "no_aisla" | "sin_datos";
+
+/**
+ * El veredicto, separado de la consulta para poder probarlo.
+ *
+ * `delTenant > 0` es la señal: sin `app.org_id` seteado, un rol restringido no puede ver NI UNA
+ * fila de una tabla con RLS. Que vea alguna basta —no hace falta que vea todas— porque la
+ * política es «solo las de mi organización» y afuera de una transacción no hay organización.
+ */
+export function veredictoDeAislamiento(delAdmin: number, delTenant: number): Aislamiento {
+  if (delAdmin <= 0) return "sin_datos";
+  return delTenant > 0 ? "no_aisla" : "aisla";
+}
+
+export async function comprobarAislamiento(): Promise<Aislamiento> {
+  const fila = async (c: PrismaClient) => {
+    const r = await c.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM messages`;
+    return Number(r[0]?.n ?? 0);
+  };
+  const delAdmin = await fila(getAdminPrisma());
+  // El del tenant se pregunta SIEMPRE, aunque el admin diga 0: pedirlo solo cuando hay datos
+  // dejaba sin ejercitar el camino que importa en una base recién creada.
+  const delTenant = await fila(getPrisma()).catch(() => 0);
+  return veredictoDeAislamiento(delAdmin, delTenant);
+}
+
+/**
+ * Lo mismo, pero para un script de operación: si la conexión no aísla, CORTA.
+ *
+ * Va al principio de todo barrido por tenants. Un informe inflado catorce veces es peor que un
+ * error: el error se arregla, el informe se cree.
+ */
+export async function exigirAislamiento(nombreDelScript: string): Promise<void> {
+  const r = await comprobarAislamiento();
+  if (r === "no_aisla") {
+    throw new Error(
+      `${nombreDelScript}: la conexión NO aísla por tenant (el rol de DATABASE_URL salta RLS).\n` +
+        "  `withTenant` quedaría decorativo: cada organización vería las filas de todas, el informe\n" +
+        "  saldría multiplicado por la cantidad de organizaciones y las escrituras cruzarían tenants.\n" +
+        "  DATABASE_URL tiene que ser el rol de la aplicación (`conversia_app`), NO `postgres`.\n" +
+        "  DIRECT_DATABASE_URL sí es el superusuario: el cliente admin lo necesita.",
+    );
+  }
+  if (r === "sin_datos") {
+    console.warn(`⚠ ${nombreDelScript}: no hay datos para comprobar el aislamiento; sigo, pero mirá el informe con cuidado.`);
+  }
+}
+
 /** Registra un evento de consumo (tokens, mensajes, ejecuciones) del tenant. */
 export async function recordUsage(
   tx: TenantTx,
