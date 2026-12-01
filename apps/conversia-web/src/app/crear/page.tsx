@@ -7,6 +7,7 @@ import { ArrowRight, Send, Sparkles } from "lucide-react";
 // Público (sin auth): habla directo a la API con fetch.
 
 import { apiBase } from "@/lib/api-base";
+import { medirHito } from "@/lib/medicion-pagina";
 import { usarPrecios } from "@/lib/usar-precios";
 const API = apiBase();
 
@@ -70,10 +71,19 @@ export default function Crear() {
     setStage("building");
     setStepIdx(0);
     try {
+      // M1 — `Lead`: armó su bot, que es el primer paso con intención real. El mismo `event_id`
+      // va al navegador y al API para que Meta cuente UNA conversión y no dos.
+      const medicion = medirHito("Lead", { content_category: vertical });
       const r = await fetch(`${API}/public/crear/draft`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ vertical, businessName: name.trim(), website: website.trim() || undefined }),
+        body: JSON.stringify({
+          vertical,
+          businessName: name.trim(),
+          website: website.trim() || undefined,
+          eventId: medicion.eventId,
+          ...(medicion.attribution ? { attribution: { fbc: medicion.attribution.fbc, fbp: medicion.attribution.fbp } } : {}),
+        }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message ?? "No se pudo crear el asistente.");
       const d = await r.json();

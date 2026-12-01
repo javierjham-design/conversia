@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode, type ComponentType } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Activity, AlertTriangle, BarChart3, Bot, Building2, CreditCard, LifeBuoy, LogOut, MessageSquare,
-  Package, PackagePlus, Rocket, ScrollText, ShieldCheck, Ticket, UserCog, Users2,
+  Megaphone, Package, PackagePlus, Rocket, ScrollText, ShieldCheck, Ticket, UserCog, Users2,
 } from "lucide-react";
 import { clearPlatformToken, getPlatformToken, padmin } from "@/lib/platform-api";
 
@@ -37,6 +37,7 @@ const GROUPS: NavGroup[] = [
       { href: "/admin/packages", label: "Paquetes", Icon: PackagePlus },
       { href: "/admin/coupons", label: "Cupones", Icon: Ticket },
       { href: "/admin/billing", label: "Facturación", Icon: CreditCard },
+      { href: "/admin/marketing", label: "Marketing › Meta", Icon: Megaphone },
     ],
   },
   {

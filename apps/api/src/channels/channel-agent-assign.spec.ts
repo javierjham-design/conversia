@@ -55,7 +55,9 @@ const ctx = (permissions: string[]): RequestContext => ({ userId: "u1", organiza
 describe("ChannelsController.create — agente asignado al conectar", () => {
   it("canal nuevo sin agente + agente publicado → se asigna solo y queda auditado", async () => {
     const { prisma, channels, audit } = makePrisma();
-    const c = new ChannelsController(prisma, estadoStub());
+    // El tercer colaborador son las colas: las usa la senal del embudo (M1), que este spec no
+    // prueba. El doble no necesita hacer nada; el constructor si lo exige.
+    const c = new ChannelsController(prisma, estadoStub(), { capi: { add: async () => undefined } } as never);
 
     await runWithContext(ctx(["channels:write"]), () => c.create({ type: "MOCK", name: "Canal de prueba" }));
 
@@ -66,7 +68,9 @@ describe("ChannelsController.create — agente asignado al conectar", () => {
 
   it("si el cliente eligió el agente, se respeta (no se pisa)", async () => {
     const { prisma, channels, audit } = makePrisma();
-    const c = new ChannelsController(prisma, estadoStub());
+    // El tercer colaborador son las colas: las usa la senal del embudo (M1), que este spec no
+    // prueba. El doble no necesita hacer nada; el constructor si lo exige.
+    const c = new ChannelsController(prisma, estadoStub(), { capi: { add: async () => undefined } } as never);
 
     await runWithContext(ctx(["channels:write"]), () =>
       c.create({ type: "MOCK", name: "Canal de prueba", defaultAgentId: "el-que-eligio" }),
@@ -78,7 +82,9 @@ describe("ChannelsController.create — agente asignado al conectar", () => {
 
   it("org sin agente publicado: el canal se crea igual, sin agente y sin error", async () => {
     const { prisma, channels, audit } = makePrisma({ published: false });
-    const c = new ChannelsController(prisma, estadoStub());
+    // El tercer colaborador son las colas: las usa la senal del embudo (M1), que este spec no
+    // prueba. El doble no necesita hacer nada; el constructor si lo exige.
+    const c = new ChannelsController(prisma, estadoStub(), { capi: { add: async () => undefined } } as never);
 
     const r: any = await runWithContext(ctx(["channels:write"]), () => c.create({ type: "MOCK", name: "Canal de prueba" }));
 
@@ -89,7 +95,9 @@ describe("ChannelsController.create — agente asignado al conectar", () => {
 
   it("TuBot intacto: en una org de marca tubot el canal se crea como siempre, sin asignar nada", async () => {
     const { prisma, channels, audit } = makePrisma({ brand: "tubot" });
-    const c = new ChannelsController(prisma, estadoStub());
+    // El tercer colaborador son las colas: las usa la senal del embudo (M1), que este spec no
+    // prueba. El doble no necesita hacer nada; el constructor si lo exige.
+    const c = new ChannelsController(prisma, estadoStub(), { capi: { add: async () => undefined } } as never);
 
     await runWithContext(ctx(["channels:write"]), () => c.create({ type: "MOCK", name: "Canal de prueba" }));
 

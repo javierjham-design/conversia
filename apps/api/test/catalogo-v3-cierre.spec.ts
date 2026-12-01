@@ -102,13 +102,25 @@ describe("2. el webhook de una compra sin cuenta no acredita ni avisa dos veces"
     expect(marca).toContain("if (r.count !== 1) return");
   });
 
-  it("deja el gancho del evento Purchase con los datos que M1 va a necesitar", () => {
+  it("dispara el evento Purchase con los datos que Meta necesita (M1)", () => {
     const marca = trozo(billing, "private async marcarCompraPagada(", "private async emitPurchaseEvent(", "marcarCompraPagada");
     expect(marca).toContain("emitPurchaseEvent");
-    // `event_id` = el `commerceOrder`, que es único: es lo que hace el evento deduplicable del
-    // lado de Meta. Sin él, un reenvío cuenta la venta dos veces en el informe de la campaña.
-    expect(marca).toContain("eventId: compra.commerceOrder");
+    // La referencia del hecho es el `commerceOrder`, que es único: de ahí sale el `event_id` que
+    // hace el evento deduplicable del lado de Meta. Sin él, un reenvio cuenta la venta dos veces
+    // en el informe de la campaña.
+    expect(marca).toContain("commerceOrder: compra.commerceOrder");
     expect(marca).toContain("ctwaClid");
+    // Y el `fbc` del CLIC, no uno reconstruido con la hora del pago.
+    expect(marca).toContain("compra.fbc ??");
+  });
+
+  it("y ese evento va por el camino SIN cuenta, que no busca una organización", () => {
+    // En este punto no hay organización: la plata entró y la persona recién va a registrarse.
+    // Por el camino normal, el emisor buscaría la marca de una org que no existe, caería al
+    // default `tubot` y la venta no se mediría nunca.
+    const emision = trozo(billing, "private async emitPurchaseEvent(", "/** Valida un cupón", "emitPurchaseEvent");
+    expect(emision).toContain("informarCompraSinCuenta");
+    expect(emision).not.toContain("informarHitoCapiApi");
   });
 });
 

@@ -19,6 +19,7 @@ import {
   type WorkflowRetryJob,
 } from "@conversia/types";
 import { processCapiJob } from "./capi";
+import { esJobDelEmbudo, processFunnelCapiJob } from "./capi-funnel";
 import { MetaRateLimitError } from "./channel-auth";
 import { processClarivaWebhook, type ClarivaWebhookData } from "./clariva-webhook";
 import { processContactImport } from "./contact-import";
@@ -122,7 +123,12 @@ async function main() {
   );
   const capiWorker = new Worker<CapiJob>(
     QUEUE_NAMES.capi,
-    async (job) => processCapiJob(job.data),
+    // M1 — LOS EVENTOS DEL EMBUDO TOMAN OTRO CAMINO. Comparten la cola pero no el destino: los
+    // `funnel:*` van al conjunto de datos de la PLATAFORMA y nunca leen una credencial de tenant.
+    // Antes caían en `processCapiJob`, que resuelve el dataset y el token DE LA ORGANIZACIÓN DEL
+    // JOB — que en un evento del embudo es el cliente que acaba de registrarse. El evento se
+    // descartaba (lo normal) o se iba al conjunto de datos de ese cliente.
+    async (job) => (esJobDelEmbudo(job.data.source) ? processFunnelCapiJob(job.data) : processCapiJob(job.data)),
     { connection, concurrency: 2 },
   );
   // Imports CSV: concurrencia 1 para no saturar la BD con lotes paralelos.

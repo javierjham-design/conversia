@@ -31,6 +31,12 @@ import {
   type RecargaDeCohorte,
 } from "@conversia/agents";
 import { PREFIJO_ORDEN_RECARGA } from "@conversia/agents";
+import {
+  CLAVE_MARKETING_META,
+  parseConfigMarketingMeta,
+  puedeEnviarCapi,
+} from "@conversia/types";
+import { decryptSecret, encryptSecret, maskSecret } from "../common/crypto";
 import { leerSupuestosDeCosto } from "./supuestos-de-costo";
 import { enforcePlanLimit } from "../common/plan-limits";
 // R2 — lógica/schemas de agentes COMPARTIDOS con el controller del tenant (una sola fuente).
@@ -2650,6 +2656,132 @@ export class PlatformController {
   }
 
   /**
+   * M1 — MARKETING › META: el conjunto de datos de la PLATAFORMA.
+   *
+   * Acá el dueño carga el Pixel, el conjunto de datos, el token CAPI y el código de prueba. Es la
+   * única forma de que esto se configure: el token no puede vivir en el repo ni en una variable
+   * de entorno que haya que desplegar para cambiar.
+   *
+   * **El token NUNCA se devuelve.** Se guarda cifrado (AES-256-GCM, el mismo cifrado de las
+   * credenciales de integración) y la pantalla recibe solo una máscara y un booleano. Un endpoint
+   * de configuración que devuelve el secreto que acaba de guardar es la forma más fácil de que un
+   * token de Meta termine en el registro de un proxy o en la consola del navegador.
+   */
+  @Get("marketing/meta")
+  async leerMarketingMeta() {
+    const fila = await this.prisma.admin.platformSetting.findUnique({ where: { key: CLAVE_MARKETING_META } });
+    const c = parseConfigMarketingMeta(fila?.value);
+    const ultimo = await this.prisma.admin.platformSetting.findUnique({ where: { key: "marketing:meta:ultimo" } });
+    return {
+      pixelId: c.pixelId,
+      datasetId: c.datasetId,
+      testEventCode: c.testEventCode,
+      enabled: c.enabled,
+      dominiosInternos: c.dominiosInternos,
+      /** Solo una máscara: el token no sale de acá ni siquiera para quien lo cargó. */
+      token: c.tokenCipher ? maskSecret(this.safeDescifrarToken(c.tokenCipher) ?? "") : null,
+      tieneToken: !!c.tokenCipher,
+      /** ¿Está todo lo necesario para enviar? Dataset + token + interruptor. */
+      listoParaEnviar: puedeEnviarCapi(c),
+      /**
+       * El cortafuegos de entorno. Tiene que estar en ON **además** del interruptor: la pantalla
+       * lo muestra para que no se pierda media hora buscando por qué no sale nada.
+       */
+      envHabilitado: getEnv().FUNNEL_CAPI_ENABLED === true,
+      ultimoEnvio: ultimo ? this.safeJsonValor(ultimo.value) : null,
+    };
+  }
+
+  @Put("marketing/meta")
+  async guardarMarketingMeta(@Req() req: PlatformRequest, @Body() body: unknown) {
+    const parsed = z
+      .object({
+        pixelId: z.string().trim().max(40).optional(),
+        datasetId: z.string().trim().max(40).optional(),
+        testEventCode: z.string().trim().max(40).optional(),
+        enabled: z.boolean().optional(),
+        dominiosInternos: z.array(z.string().trim().max(120)).max(50).optional(),
+        /** El token en claro, SOLO al guardarlo. Vacío = se conserva el que ya estaba. */
+        token: z.string().trim().max(500).optional(),
+      })
+      .safeParse(body);
+    if (!parsed.success) throw new BadRequestException("Datos de medición inválidos.");
+    const d = parsed.data;
+    const fila = await this.prisma.admin.platformSetting.findUnique({ where: { key: CLAVE_MARKETING_META } });
+    const previo = parseConfigMarketingMeta(fila?.value);
+
+    // Para ENCENDER hace falta todo lo necesario: sin dataset o sin token, el interruptor en ON
+    // sería una promesa falsa (y la pantalla diría «midiendo» sin medir nada).
+    const tokenCipher = d.token ? encryptSecret(d.token) : previo.tokenCipher;
+    const datasetId = d.datasetId !== undefined ? d.datasetId || null : previo.datasetId;
+    const enabled = d.enabled ?? previo.enabled;
+    if (enabled && (!datasetId || !tokenCipher)) {
+      throw new BadRequestException("Para activar la medición hace falta el conjunto de datos y el token de CAPI.");
+    }
+
+    const siguiente = {
+      pixelId: d.pixelId !== undefined ? d.pixelId || null : previo.pixelId,
+      datasetId,
+      testEventCode: d.testEventCode !== undefined ? d.testEventCode || null : previo.testEventCode,
+      enabled,
+      tokenCipher,
+      dominiosInternos: d.dominiosInternos ?? previo.dominiosInternos,
+    };
+    await this.prisma.admin.platformSetting.upsert({
+      where: { key: CLAVE_MARKETING_META },
+      update: { value: JSON.stringify(siguiente) },
+      create: { key: CLAVE_MARKETING_META, value: JSON.stringify(siguiente) },
+    });
+    // El token NO entra en el asiento de auditoría, ni cifrado: un asiento se lee, se exporta y
+    // se copia a un ticket. Solo queda que CAMBIÓ, que es lo que hay que poder rastrear.
+    await this.audit(req, "platform.marketing.meta", "marketing", "meta", {
+      pixelId: siguiente.pixelId,
+      datasetId: siguiente.datasetId,
+      enabled: siguiente.enabled,
+      tokenCambiado: !!d.token,
+      dominiosInternos: siguiente.dominiosInternos.length,
+    }).catch(() => undefined);
+    return this.leerMarketingMeta();
+  }
+
+  /**
+   * M1 — «Enviar evento de prueba»: manda un `PageView` con el `test_event_code` y devuelve la
+   * respuesta de Meta TAL CUAL.
+   *
+   * Devolver la respuesta cruda es el punto: el 90 % de los problemas de CAPI son un mensaje de
+   * Meta («token sin permiso», «dataset inexistente») que, resumido a «no se pudo enviar», deja a
+   * cualquiera adivinando. Va por el token de la plataforma y nunca toca un tenant.
+   */
+  @Post("marketing/meta/probar")
+  async probarMarketingMeta() {
+    const fila = await this.prisma.admin.platformSetting.findUnique({ where: { key: CLAVE_MARKETING_META } });
+    const c = parseConfigMarketingMeta(fila?.value);
+    if (!c.datasetId || !c.tokenCipher) throw new BadRequestException("Carga primero el conjunto de datos y el token.");
+    const token = this.safeDescifrarToken(c.tokenCipher);
+    if (!token) throw new BadRequestException("El token guardado no se pudo descifrar. Vuelve a cargarlo.");
+    const evento = {
+      event_name: "PageView",
+      event_time: Math.floor(Date.now() / 1000),
+      action_source: "website",
+      event_id: `prueba-${Date.now()}`,
+      event_source_url: `${getEnv().WEB_URL_CONVERSIA ?? getEnv().WEB_URL}/`,
+      user_data: {},
+    };
+    const body: Record<string, unknown> = { data: [evento] };
+    // SIEMPRE con código de prueba: este botón no puede ensuciar el conjunto de datos real.
+    if (c.testEventCode) body.test_event_code = c.testEventCode;
+    else throw new BadRequestException("Carga el código de prueba de Events Manager: sin él, el evento entraría como real.");
+    try {
+      const url = `https://graph.facebook.com/${getEnv().META_GRAPH_VERSION}/${c.datasetId}/events?access_token=${encodeURIComponent(token)}`;
+      const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const json = await res.json().catch(() => ({}));
+      return { ok: res.ok, status: res.status, respuesta: json, enviado: evento };
+    } catch (err) {
+      return { ok: false, status: 0, respuesta: { error: { message: (err as Error).message.slice(0, 200) } }, enviado: evento };
+    }
+  }
+
+  /**
    * v3 (§7) — COHORTES: ¿se recupera la pauta de Meta?
    *
    * Es la pregunta que motivó el catálogo v3. Un cliente cuesta ~$45.000 de publicidad, y con el
@@ -2784,6 +2916,25 @@ export class PlatformController {
         ? recuperacionDeLaPauta({ gananciaPorPrimerPagoClp: ultimo.gananciaPorPrimerPagoClp, costoPorClienteClp: costo })
         : null;
     return { ...resumen, desde: corte.toISOString(), planDestacado: destacado, supuestos: s, pauta };
+  }
+
+  /** Descifra sin tumbar la respuesta: un token mal guardado es un problema de configuración. */
+  private safeDescifrarToken(cipher: string): string | null {
+    try {
+      const t = decryptSecret(cipher).trim();
+      return t.length > 0 ? t : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** JSON tolerante: lo guardado puede venir a medias y no vale tumbar la pantalla por eso. */
+  private safeJsonValor(v: string): unknown {
+    try {
+      return JSON.parse(v);
+    } catch {
+      return null;
+    }
   }
 
   private async readWalletWeights(brand = "tubot"): Promise<{ utility: number; authentication: number; marketing: number; service: number }> {

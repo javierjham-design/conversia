@@ -2388,6 +2388,15 @@ model PendingPurchase {
   // Se copia a la organización al registrar, así la venta no pierde el origen.
   ref               String?
   fbclid            String?
+  // M1 — el `fbc` YA ARMADO, con el timestamp del CLIC. Reconstruirlo del `fbclid` al confirmar
+  // el pago da un identificador con la hora equivocada: Meta lo acepta, la coincidencia baja y
+  // no hay ningún error que lo explique. `fbclid` se conserva como respaldo de las compras
+  // viejas y de los enlaces que llegan sin pasar por la cookie.
+  fbc               String?
+  // M1 — `event_id` del `InitiateCheckout` que disparó el navegador. Se guarda para que el
+  // `Purchase` del webhook pueda deduplicarse contra el evento del navegador si la página de
+  // retorno lo dispara.
+  browserEventId    String?   @map("browser_event_id")
   ctwaClid          String?   @map("ctwa_clid")
   utm               Json?
   provider          String    @default("flow")
@@ -2405,6 +2414,43 @@ model PendingPurchase {
   @@index([email])
   @@index([expiresAt])
   @@map("pending_purchases")
+}
+
+// M1 — DE DÓNDE VINO CADA REGISTRO: el anuncio, la campaña y el clic.
+//
+// Sin esto, un registro es un registro y nada más: no se puede saber qué campaña funciona ni
+// cuánto cuesta un cliente por rubro, que es justamente la decisión que la pauta necesita. Y es
+// información que se pierde para siempre en el primer clic — cuando la persona vuelve mañana, el
+// `fbclid` ya no está en la URL.
+//
+// SÍ lleva `organization_id` y SÍ entra en RLS: a diferencia de `pending_purchases`, esta fila
+// nace junto con la organización y le pertenece. El super admin la lee con el cliente admin.
+//
+// `clientIp` y `clientUserAgent` salen del REQUEST, nunca de lo que mande el cliente: son los dos
+// identificadores que más suben la calidad de coincidencia en Meta, y aceptarlos del navegador
+// permitiría a cualquiera atribuirse conversiones desde otra IP.
+model SignupAttribution {
+  id                String   @id @default(cuid())
+  organizationId    String   @map("organization_id")
+  userId            String?  @map("user_id")
+  /** El toque que la TRAJO. No se sobrescribe nunca: es lo que hay que acreditar. */
+  firstTouch        Json?    @map("first_touch")
+  /** El toque más reciente: qué la hizo volver. */
+  lastTouch         Json?    @map("last_touch")
+  /** `fb.1.<ms>.<fbclid>`, el formato que Meta exige. */
+  fbc               String?
+  fbp               String?
+  /** `ref` del bot vendedor, para atribuir la venta a la conversación de WhatsApp. */
+  ref               String?
+  clientIp          String?  @map("client_ip")
+  clientUserAgent   String?  @map("client_user_agent")
+  /** Rubro, que viaja a `content_category` y permite leer el costo por rubro en Meta. */
+  vertical          String?
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId])
+  @@index([ref])
+  @@map("signup_attributions")
 }
 
 // V2-8 — COLA DE EXCEPCIONES: la consola opera por EXCEPCIÓN (nadie revisa fichas sanas).

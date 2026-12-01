@@ -354,3 +354,75 @@ comprado.
 `plans.period_days`; reglas puras en `packages/agents/src/{creditos-vigencia,recarga-del-plan,cohortes}.ts`;
 compra sin cuenta en `pending_purchases` + `apps/api/src/public/compra-previa.ts`; migración de los
 clientes actuales en `packages/database/scripts/planes-v3-migrar.mjs`.
+## ADR-25 — La medición del embudo es un camino APARTE del CAPI de cada cliente
+
+**Fecha**: 2026-12-01 · **Estado**: aceptada (M1)
+
+**Contexto**: los eventos del embudo de Conversia (`funnel:*`) se encolaban en la MISMA cola que
+los eventos de Meta de cada tenant y los procesaba la misma función. Esa función resuelve el
+conjunto de datos y el token **de la organización del job** — y en un evento del embudo esa
+organización es el cliente que acaba de registrarse. Pasaba una de dos:
+
+- lo normal, que el cliente nuevo no tenga Meta configurado → el evento se **descartaba**, con un
+  «Meta no está configurado» en SU actividad, y nuestra campaña nunca recibía la conversión;
+- o, si el cliente sí tenía su propio CAPI, **el evento se iba a su conjunto de datos**: nuestra
+  adquisición entrenando la campaña publicitaria de otra persona.
+
+**Decisión**:
+
+- Los `funnel:*` van SIEMPRE al conjunto de datos de la PLATAFORMA, por una función propia
+  (`processFunnelCapiJob`) que no lee ninguna credencial de tenant. Hay una prueba de regresión
+  que lo exige a nivel de código fuente, y otra que exige que el ruteo de la cola siga mandando
+  los `funnel:*` por ahí: sin ella, el aislamiento no sirve de nada.
+- La configuración (Pixel, conjunto de datos, token cifrado, código de prueba, interruptor y
+  dominios internos) vive en `platform_settings` bajo `marketing:meta`, con pantalla propia en el
+  super admin. El token **nunca** se devuelve: la pantalla recibe una máscara.
+- La identidad de un evento del embudo es la del **dueño de la cuenta** (correo, teléfono del
+  registro y `external_id` = sha256 del userId). Antes `bot_activo` adjuntaba el `contactId` de la
+  conversación, que es el cliente final de nuestro cliente: le mandábamos a Meta el teléfono de un
+  tercero que nunca aceptó nada nuestro, y encima como si fuera el lead de nuestra campaña.
+
+**Consecuencias que no se ven en el código**:
+
+- **La decisión está partida en dos extremos.** El EMISOR (`decidirSenalDelEmbudo`) pregunta lo
+  que puede contestar sin salir a buscar nada —bandera de entorno, marca, sello, valor— y es quien
+  sella. El TRANSPORTE (`decidirEntregaDelEmbudo`) pregunta lo que pudo cambiar mientras el job
+  esperaba y lo único que el emisor no sabe: si la cuenta es interna. **El transporte no vuelve a
+  preguntar el sello**: el emisor lo escribe ANTES de encolar, así que cuando el job llega ya está
+  puesto, y consultarlo ahí daría «ya enviado» para todo — un apagón total de la medición, con los
+  dos interruptores en ON y sin un solo error en los registros. Hay un guardián por eso.
+- **El sello de un hito repetible lleva la referencia del hecho**, no solo su nombre
+  (`recarga:<commerceOrder>`). Sellado por nombre, la SEGUNDA recarga de un cliente nunca llegaría
+  y el valor de por vida que ve la campaña quedaría congelado en su primera compra. Y un hito
+  repetible SIN referencia no se emite: el `event_id` de respaldo saldría igual para todos y Meta
+  uniría hechos de personas distintas en uno.
+- **El valor de `Purchase` va SIN IVA.** Meta optimiza por el valor que recibe: con IVA aprende que
+  cada cliente vale 19 % más de lo que deja y sube la puja hasta que la campaña deja de ser
+  rentable, sin que nada se vea roto.
+- **Dos hitos ocurren SIN organización**: el borrador de `/crear` (`lead`) y la compra pagada antes
+  de registrarse (`compra_sin_cuenta`). Para esos la identidad viaja en el job y la marca va fija
+  en `conversia`. El `external_id` NO se arma con el correo: sería un identificador distinto del
+  sha del userId que llevarán sus eventos al registrarse, o sea dos personas para Meta donde hay
+  una.
+- **La referencia que se le manda a Meta nunca es una credencial.** En el lead va el **id** del
+  borrador, no su token: el token materializa una cuenta.
+- **El Pixel ID sale del API** (`GET /public/marketing-config`), no de un `NEXT_PUBLIC_`: el dueño
+  tiene que poder cambiar de conjunto de datos o apagar la medición sin un despliegue. El token de
+  CAPI no sale nunca del servidor.
+- **Hacen falta DOS interruptores en ON**: `FUNNEL_CAPI_ENABLED` (protege el despliegue) y el del
+  panel (le da al dueño un corte que no necesita un deploy). Mandar eventos a Meta es irreversible.
+- **El primer toque de atribución se guarda en memoria antes del consentimiento** y baja a la
+  cookie al aceptar. La atribución se pierde para siempre en el primer clic —el `fbclid` está en la
+  URL de aterrizaje y en ninguna otra—, y una variable del módulo no es almacenamiento.
+- **La IP y el user agent salen del request, nunca del cuerpo.** Son los dos datos que más suben la
+  calidad de coincidencia; aceptarlos del cliente sería dejar que cada quien elija con qué IP se
+  mide su propia conversión.
+- **`signup_attributions` SÍ lleva `organization_id` y SÍ entra en RLS** (a diferencia de
+  `pending_purchases`): la fila nace junto con la organización y le pertenece. Se escribe UNA vez;
+  esa regla vive en el código, no en los permisos, porque `sql/setup.sql` concede los cuatro verbos
+  a toda tabla de tenant y un candado que algo deshace es peor que no tenerlo.
+
+**Dónde está**: reglas puras en `packages/types/src/marketing-capi.ts`; emisores en
+`apps/api/src/common/funnel-capi.ts` y `apps/worker/src/funnel-capi.ts`; transporte en
+`apps/worker/src/capi-funnel.ts`; pantalla en `apps/conversia-web/src/app/admin/marketing/`;
+Pixel y atribución en `apps/conversia-web/src/{lib/pixel.ts,lib/atribucion.ts,components/MarketingPixel.tsx}`.

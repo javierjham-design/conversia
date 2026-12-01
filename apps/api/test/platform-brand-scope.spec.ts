@@ -51,6 +51,13 @@ const SIN_MARCA: Record<string, string> = {
   // datos de ningún tenant, es idempotente (jobId fijo) y el resultado les sirve a las dos
   // marcas: es el botón "Revisar de nuevo" de Alertas.
   "POST /platform/alerts/recheck": "barrido global idempotente, no toca datos de tenant",
+  // M1 — MEDICIÓN DE LA PLATAFORMA. No hay alcance por marca que decidir: el conjunto de datos
+  // de Meta es UNO y es nuestro (la campaña es de Conversia; TuBot no tiene). De hecho es lo
+  // contrario de una config por tenant — el defecto que M1 corrige era precisamente que los
+  // eventos del embudo terminaban en el dataset de un CLIENTE. Y el propio envío ya filtra por
+  // marca: `decidirSenalDelEmbudo` descarta todo lo que no sea `conversia`.
+  "PUT /platform/marketing/meta": "configuración de medición de la PLATAFORMA, no de un tenant",
+  "POST /platform/marketing/meta/probar": "manda un PageView de prueba al dataset de la plataforma",
 };
 
 interface Ruta {

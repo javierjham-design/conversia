@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import localFont from "next/font/local";
 import { PROD_API_FALLBACK } from "@/lib/api-base";
 import AvisoCookies from "@/components/AvisoCookies";
+import MarketingPixel from "@/components/MarketingPixel";
 
 // M3 — origen de la API (cross-origin) para preconectar y acelerar el primer fetch.
 const API_ORIGIN = (() => {
@@ -97,6 +98,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             mini-sitio de cada cliente y el super admin no tienen medición publicitaria, así
             que ahí preguntar sería pedir permiso para algo que no se hace. */}
         <AvisoCookies />
+        {/* M1 — el Pixel de Meta y la captura de atribución. Va en el layout raíz por la misma
+            razón que el aviso —hay que medir la portada, el generador, los precios y las páginas
+            de rubro, que no comparten layout— y se gatea solo: consulta la MISMA lista blanca y
+            no carga nada sin un "aceptado" explícito. En `/n/*`, en el panel y en `/admin` no
+            mide: ahí el visitante es el cliente final de nuestro cliente. */}
+        <MarketingPixel />
       </body>
     </html>
   );

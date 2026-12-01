@@ -21,6 +21,8 @@ import { requirePermission } from "../tenancy/permissions";
 import { requireContext } from "../tenancy/context";
 import { assignPublishedAgentToChannelsSafe } from "../agents/assign-agent-to-channels";
 import { listWabaPhoneNumbers, subscribeAndRegisterWhatsapp, verifyPhoneNumberOwnership } from "./whatsapp-onboard";
+import { QueueService } from "../queues";
+import { informarHitoCapiApi } from "../common/funnel-capi";
 import { ChannelStatusService } from "./channel-status.service";
 import { consultarNumero } from "./channel-status";
 
@@ -121,7 +123,26 @@ export class ChannelsController {
   constructor(
     private prisma: PrismaService,
     private estado: ChannelStatusService,
+    private queues: QueueService,
   ) {}
+
+  /**
+   * M1 — SEÑAL "WhatsApp conectado" hacia Meta Ads.
+   *
+   * Es el hito que separa «probó el generador» de «lo está usando con su número», y el que la
+   * campaña necesita para optimizar hacia gente que de verdad se instala.
+   *
+   * Se llama desde **todos** los caminos que dejan un WhatsApp funcionando (el canal creado a
+   * mano, el registro insertado, la coexistencia y el PATCH que repega el número), y es
+   * idempotente por organización: el hito se sella una vez y las llamadas de más no hacen nada.
+   * Llamarlo de más es gratis; olvidarlo en un camino pierde la señal en silencio, así que hay
+   * una prueba que exige que cada manejador que conecta un número lo llame.
+   */
+  private async avisarWhatsappConectado(organizationId: string): Promise<void> {
+    await informarHitoCapiApi(this.prisma, this.queues, organizationId, "whatsapp_conectado", {
+      extras: { eventSourceUrl: `${getEnv().WEB_URL_CONVERSIA ?? getEnv().WEB_URL}/canales` },
+    }).catch(() => undefined);
+  }
 
   /**
    * A1 — REPORTE DE CONEXIÓN del canal: número, nombre verificado, calidad, modo, quién
@@ -321,6 +342,7 @@ export class ChannelsController {
     // Si la org ya tiene un agente publicado y el canal quedó sin agente, se le asigna solo.
     // Gateado a marca conversia, idempotente y fail-soft (TuBot sale antes de tocar nada).
     await assignPublishedAgentToChannelsSafe(this.prisma, ctx.organizationId, { actorId: ctx.userId });
+    if (input.type === "WHATSAPP_CLOUD") await this.avisarWhatsappConectado(ctx.organizationId);
     return { ...created, warnings };
   }
 
@@ -581,6 +603,7 @@ export class ChannelsController {
     // publicado, pero el canal se guardaba con `defaultAgentId: null` y nadie respondía.
     // Idempotente: solo rellena los canales sin agente; nunca pisa el que eligió el cliente.
     await assignPublishedAgentToChannelsSafe(this.prisma, ctx.organizationId, { actorId: ctx.userId });
+    await this.avisarWhatsappConectado(ctx.organizationId);
     return saved;
   }
 
@@ -796,6 +819,7 @@ export class ChannelsController {
       // también nacía sin agente por defecto. Fuera de la tx y fail-soft: si falla, el canal
       // queda conectado igual y el cliente puede elegir el agente a mano en Canales.
       await assignPublishedAgentToChannelsSafe(this.prisma, ctx.organizationId, { actorId: ctx.userId });
+      await this.avisarWhatsappConectado(ctx.organizationId);
       return result;
     } catch (e) {
       // Fail-soft: deja constancia en la cola de operación y responde accionable (no 500).
@@ -938,6 +962,7 @@ export class ChannelsController {
       });
     });
 
+    if (current.type === "WHATSAPP_CLOUD") await this.avisarWhatsappConectado(ctx.organizationId);
     return { ...updated, warnings };
   }
 
@@ -977,6 +1002,7 @@ export class ChannelsController {
     const ok = result.steps.every((s) => s.ok);
     // Si quedó todo OK y el canal estaba en error, lo reactivamos.
     if (ok) await this.setChannelHealth(ctx.organizationId, id, "active");
+    if (ok) await this.avisarWhatsappConectado(ctx.organizationId);
     return { ok, ...result };
   }
 

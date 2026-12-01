@@ -2,6 +2,9 @@
 
 import { useState } from "react";
 import { apiBase } from "@/lib/api-base";
+import { COOKIE_ATRIBUCION, parsearAtribucion } from "@/lib/atribucion";
+import { leerCookie } from "@/lib/consentimiento";
+import { medirHito } from "@/lib/medicion-pagina";
 
 /**
  * PAGAR SIN TENER CUENTA — el formulario mínimo.
@@ -41,6 +44,9 @@ export function ComprarPlan({
     setError(null);
     setYendo(true);
     try {
+      // M1 — `InitiateCheckout` justo antes de irse a Flow. Es el último hito que ocurre en
+      // nuestro sitio: lo que pasa después lo confirma el webhook, ya sin navegador.
+      const medicion = medirHito("InitiateCheckout", { content_type: "plan", content_ids: [planCode] });
       const res = await fetch(`${apiBase()}/public/checkout`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -50,8 +56,8 @@ export function ComprarPlan({
           phone: phone.trim() || undefined,
           businessName: businessName.trim() || undefined,
           autoRecharge: { enabled: recarga },
-          // Atribución: de qué anuncio viene. Se lee de la URL y se manda tal cual; si no hay,
-          // no se inventa nada.
+          eventId: medicion.eventId,
+          // Atribución: de qué anuncio viene.
           ...leerAtribucion(),
         }),
       });
@@ -132,19 +138,36 @@ const campo: React.CSSProperties = {
  * Atribución del anuncio, leída de la URL. Si no hay nada, no se manda nada: un `utm` vacío en la
  * base es peor que ninguno, porque parece que la venta vino de una campaña.
  */
+/**
+ * De qué anuncio viene esta compra.
+ *
+ * Manda la COOKIE (`cv_attr`, M1) y la URL solo rellena lo que falte. El orden importa: casi
+ * nadie paga en la misma visita en que llegó del anuncio, y leyendo solo la URL la compra de la
+ * segunda visita aparecía como tráfico directo — la campaña que la trajo nunca se llevaba el
+ * crédito, y con eso se decide cuánto invertir.
+ *
+ * El `fbc` va ya armado, con el timestamp del CLIC. Reconstruirlo después del pago da un
+ * identificador con la hora equivocada: Meta lo acepta y la coincidencia baja, sin ningún error
+ * que lo explique.
+ */
 function leerAtribucion(): Record<string, unknown> {
   if (typeof window === "undefined") return {};
   const q = new URLSearchParams(window.location.search);
-  const utm: Record<string, string> = {};
+  const cookie = parsearAtribucion(leerCookie(COOKIE_ATRIBUCION));
+  const primero = cookie?.primero ?? {};
+  const ultimo = cookie?.ultimo ?? {};
+  const utm: Record<string, string> = { ...(primero.utm ?? {}), ...(ultimo.utm ?? {}) };
   for (const k of ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"]) {
     const v = q.get(k);
     if (v) utm[k] = v.slice(0, 200);
   }
+  const fbc = ultimo.fbc ?? primero.fbc ?? null;
   const fbclid = q.get("fbclid");
   const ctwaClid = q.get("ctwa_clid");
-  const ref = q.get("ref");
+  const ref = primero.ref ?? ultimo.ref ?? q.get("ref");
   return {
     ...(Object.keys(utm).length ? { utm } : {}),
+    ...(fbc ? { fbc: fbc.slice(0, 255) } : {}),
     ...(fbclid ? { fbclid: fbclid.slice(0, 255) } : {}),
     ...(ctwaClid ? { ctwaClid: ctwaClid.slice(0, 255) } : {}),
     ...(ref ? { ref: ref.slice(0, 120) } : {}),
