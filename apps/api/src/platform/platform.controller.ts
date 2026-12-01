@@ -20,7 +20,17 @@ import { MARGEN_MINIMO_PCT, calcularMargen, mesRango, recomendarCalibracion } fr
 import { getEnv, brandOf, billingReturnUrls } from "@conversia/config";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
-import { computeWhatsappCostUsd, explicarProblemaDelPack, problemaDelPack } from "@conversia/agents";
+import {
+  computeWhatsappCostUsd,
+  explicarProblemaDelPack,
+  problemaDelPack,
+  recuperacionDeLaPauta,
+  resumirCohortes,
+  type OrgDeCohorte,
+  type PagoDeCohorte,
+  type RecargaDeCohorte,
+} from "@conversia/agents";
+import { PREFIJO_ORDEN_RECARGA } from "@conversia/agents";
 import { leerSupuestosDeCosto } from "./supuestos-de-costo";
 import { enforcePlanLimit } from "../common/plan-limits";
 // R2 — lógica/schemas de agentes COMPARTIDOS con el controller del tenant (una sola fuente).
@@ -2637,6 +2647,143 @@ export class PlatformController {
     });
     const problema = problemaDelPack({ pack, otros: otros.map((p) => ({ ...p, priceClp: Number(p.priceClp) })), s });
     if (problema) throw new BadRequestException(explicarProblemaDelPack(problema, pack, s));
+  }
+
+  /**
+   * v3 (§7) — COHORTES: ¿se recupera la pauta de Meta?
+   *
+   * Es la pregunta que motivó el catálogo v3. Un cliente cuesta ~$45.000 de publicidad, y con el
+   * mensual de $24.990 el primer pago dejaba ~$15.900: la pauta se recuperaba al tercer mes, si
+   * el cliente llegaba hasta ahí. De estos números sale la regla de cuánto se puede gastar por
+   * cliente antes de parar una campaña (la «regla de los 14 días» del plan de anuncios).
+   *
+   * La cuenta NO está acá: vive pura en `resumirCohortes` de `@conversia/agents`, con los MISMOS
+   * supuestos que el test del catálogo y la pantalla de paquetes. Un informe que recalcula el
+   * margen por su cuenta le deja al dueño dos verdades sobre su propio margen.
+   *
+   * Las fuentes son las que de verdad registran el dinero:
+   *  - `payment_attempts` con `status: succeeded` — los cobros que entraron. Los que empiezan con
+   *    `rec-` son RECARGAS (el motor de suscripciones los excluye a propósito) y el resto son
+   *    pagos de plan.
+   *  - el PLAN de cada suscripción, para el período y los créditos: el fijo se cobra por mes de
+   *    servicio, así que sin el período el margen de un trimestral saldría $21.000 de más.
+   *  - `subscriptions` para la retención: un período que ya venció y volvió a cobrarse cuenta
+   *    como renovado; uno vencido sin cobro nuevo, como perdido; uno que aún no vence, no cuenta.
+   */
+  @Get("marketing/cohortes")
+  async cohortes(@Req() req: PlatformRequest, @Query("desde") desde?: string, @Query("costoPorCliente") costoPorCliente?: string) {
+    // La autorización la hace `PlatformGuard` a nivel de controlador, igual que el resto de los
+    // endpoints de esta consola: acá no se vuelve a pedir nada (hacerlo distinto en uno solo es
+    // como se terminan dos reglas de acceso que no coinciden).
+    const s = leerSupuestosDeCosto();
+    if (!s) throw new BadRequestException("No se pudieron leer los supuestos de costo del catálogo.");
+    const brand = this.reqBrand(req);
+    // Por defecto los últimos 12 meses: es el horizonte en el que una cohorte ya dice algo.
+    const corte = desde && /^\d{4}-\d{2}-\d{2}$/.test(desde) ? new Date(`${desde}T00:00:00.000Z`) : new Date(Date.now() - 365 * 86_400_000);
+
+    const intentos = await this.prisma.admin.paymentAttempt.findMany({
+      where: { status: "succeeded", createdAt: { gte: corte } },
+      select: { organizationId: true, subscriptionId: true, commerceOrder: true, amount: true, createdAt: true },
+      orderBy: { createdAt: "asc" },
+      take: 20_000,
+    });
+    const subIds = [...new Set(intentos.map((i) => i.subscriptionId).filter(Boolean))];
+    const subs = subIds.length
+      ? await this.prisma.admin.subscription.findMany({
+          where: { id: { in: subIds } },
+          select: { id: true, organizationId: true, planId: true },
+        })
+      : [];
+    const planIds = [...new Set(subs.map((x) => x.planId))];
+    const planes = planIds.length
+      ? await this.prisma.admin.plan.findMany({
+          where: { id: { in: planIds }, brand },
+          select: { id: true, code: true, name: true, periodDays: true, features: true, highlight: true },
+        })
+      : [];
+    const planPorId = new Map(planes.map((pl) => [pl.id, pl]));
+    const planPorSub = new Map(subs.map((x) => [x.id, planPorId.get(x.planId) ?? null]));
+    const destacado = planes.find((pl) => pl.highlight)?.code ?? null;
+
+    const mesDe = (d: Date) => d.toISOString().slice(0, 7);
+    const pagos: PagoDeCohorte[] = [];
+    const recargas: RecargaDeCohorte[] = [];
+    // «Primer pago» = el primero de esa organización en la ventana mirada. Los intentos vienen
+    // ordenados por fecha, así que el primero que se ve de cada org es el suyo.
+    const yaPago = new Set<string>();
+    for (const i of intentos) {
+      const esRecarga = i.commerceOrder.startsWith(PREFIJO_ORDEN_RECARGA);
+      const pl = planPorSub.get(i.subscriptionId) ?? null;
+      // Solo la marca pedida: un plan de otra marca no es de este informe.
+      if (!pl) continue;
+      const monto = Number(i.amount);
+      if (esRecarga) {
+        recargas.push({
+          mes: mesDe(i.createdAt),
+          organizationId: i.organizationId,
+          montoClp: monto,
+          // Los créditos de la recarga no están en el intento; se toman del catálogo del plan.
+          creditos: Number(((pl.features ?? {}) as Record<string, unknown>).aiCreditsIncluded) || 0,
+        });
+        continue;
+      }
+      pagos.push({
+        mes: mesDe(i.createdAt),
+        planCode: pl.code,
+        planName: pl.name,
+        periodDays: pl.periodDays,
+        creditosIncluidos: Number(((pl.features ?? {}) as Record<string, unknown>).aiCreditsIncluded) || 0,
+        montoClp: monto,
+        esRenovacion: yaPago.has(i.organizationId),
+      });
+      yaPago.add(i.organizationId);
+    }
+
+    // `Subscription` NO tiene relación `organization` en el schema (solo `organizationId`), así
+    // que las orgs de la marca se resuelven con el helper que ya usa esta consola y sus
+    // `settings` se leen aparte. Suponer la relación es el mismo tropiezo que ya costó una vuelta
+    // con `OrganizationUser.organization`.
+    const orgIdsDeLaMarca = await this.brandOrgIds(req);
+    const vivas = orgIdsDeLaMarca.length
+      ? await this.prisma.admin.subscription.findMany({
+          where: { organizationId: { in: orgIdsDeLaMarca } },
+          select: { organizationId: true, planId: true, status: true, periodEnd: true },
+          take: 20_000,
+        })
+      : [];
+    const settingsPorOrg = new Map(
+      (
+        await this.prisma.admin.organization.findMany({
+          where: { id: { in: [...new Set(vivas.map((x) => x.organizationId))] } },
+          select: { id: true, settings: true },
+        })
+      ).map((o) => [o.id, o.settings as Record<string, unknown> | null]),
+    );
+    const ahora = new Date();
+    const orgs: OrgDeCohorte[] = vivas.map((x) => {
+      const pl = planPorId.get(x.planId) ?? null;
+      const ar = (((settingsPorOrg.get(x.organizationId) ?? {}) ?? {}).autoRecharge ?? {}) as Record<string, unknown>;
+      const vencio = x.periodEnd != null && x.periodEnd.getTime() <= ahora.getTime();
+      return {
+        organizationId: x.organizationId,
+        planCode: x.status === "ACTIVE" || x.status === "TRIALING" ? (pl?.code ?? null) : null,
+        recargaAutomatica: ar.enabled === true,
+        // Renovó = su período venció y sigue ACTIVE (el motor le cobró y extendió). No venció
+        // todavía = `null`: contarlo como perdido hundiría la retención con clientes sanos.
+        renovo: vencio ? x.status === "ACTIVE" : null,
+      };
+    });
+
+    const resumen = resumirCohortes({ pagos, recargas, orgs, s, planDestacado: destacado });
+    // Si el dueño pasa cuánto le cuesta traer un cliente, el informe contesta la pregunta
+    // directamente en vez de dejarle la división a él.
+    const costo = Number(costoPorCliente);
+    const ultimo = resumen.meses[resumen.meses.length - 1];
+    const pauta =
+      Number.isFinite(costo) && costo > 0 && ultimo?.gananciaPorPrimerPagoClp != null
+        ? recuperacionDeLaPauta({ gananciaPorPrimerPagoClp: ultimo.gananciaPorPrimerPagoClp, costoPorClienteClp: costo })
+        : null;
+    return { ...resumen, desde: corte.toISOString(), planDestacado: destacado, supuestos: s, pauta };
   }
 
   private async readWalletWeights(brand = "tubot"): Promise<{ utility: number; authentication: number; marketing: number; service: number }> {

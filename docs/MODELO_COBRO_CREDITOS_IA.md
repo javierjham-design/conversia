@@ -516,3 +516,34 @@ detrás de un feature del plan (p. ej. `features.aiCreditsWallet`).
 TuBot intacto · ningún precio, peso ni umbral en el código · migración solo con dry-run
 primero y OK del dueño para aplicar en producción · el bot jamás queda mudo por saldo · nada
 de credenciales en texto plano · prohibido marcar verde lo que no se vio funcionar.
+
+---
+
+## Catálogo v3 (30-nov-2026) — ESTO REEMPLAZA LOS PRECIOS DE ESTE DOCUMENTO
+
+Los precios y el modelo descritos arriba (plan Base de $24.990 por 300 créditos + cuatro packs de
+volumen) **ya no están vigentes**. Desde el 30-nov-2026 el catálogo son tres planes prepagados con
+una recarga por plan, y los créditos del plan vencen con el período:
+
+| Plan | Precio | Créditos | Período | Su recarga de 400 | Margen |
+|---|---|---|---|---|---|
+| Mensual | $34.990 | 400 | 30 días | $34.990 | 418 % |
+| Bimestral | $69.990 | 800 | 60 días | $34.990 | 418 % |
+| **Trimestral** (destacado) | $74.990 | 1.200 | 90 días | **$24.990** | 297 % * |
+
+\* Bajo el piso de 300 %, con excepción declarada en el catálogo (`excepcionPiso`). El costo fijo
+se cuenta por MES de servicio: un trimestral carga tres.
+
+Lo que cambió respecto de lo de arriba:
+
+- **No hay packs de volumen.** Cada plan tiene UNA recarga de 400 créditos, y su precio depende del
+  plan. El servidor rechaza comprar la de otro plan.
+- **El cupo del plan VENCE** al terminar el período (antes rodaba dos meses). Lo COMPRADO sigue
+  durando 12 meses, y eso no cambió.
+- **El tope por defecto de la recarga automática son 2 recargas**, no 10.
+- **Se puede pagar sin tener cuenta** (`POST /public/checkout`): el registro va después, con un
+  token que vence a los 30 días.
+
+El razonamiento completo y las consecuencias están en el ADR-24 de `docs/DECISIONS.md`. Los precios
+vivos están siempre en `packages/database/seeds/creditos-catalogo.json`, que es la única fuente, y
+`apps/api/test/creditos-catalogo.spec.ts` los verifica contra el piso de ganancia.

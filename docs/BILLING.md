@@ -299,3 +299,44 @@ en planes V2 es **por conversación atendida**, no por mensaje. Convive con V1 s
 ## Decisión de pasarela (pendiente de confirmar)
 
 Alineado con la estrategia de Cláriva: **CLP para Chile, USD para el resto**. Para USD, Stripe es el más directo (requiere entidad/LLC o Merchant of Record como Paddle/Lemon Squeezy para evitarla). Para CLP local: Flow/Transbank Webpay. La abstracción `PaymentProvider` permite conectar cualquiera sin tocar el resto del sistema.
+
+---
+
+## Catálogo v3 (30-nov-2026) — períodos de 30/60/90 días y compra sin cuenta
+
+Tres cambios de este documento que conviene leer antes de tocar el cobro:
+
+**1. El período sale del PLAN, en días.** `plans.period_days` (30/60/90) es la única fuente de
+«cuánto dura lo que acabo de pagar», y de ahí salen cuatro cosas que antes se calculaban por
+separado: el `periodEnd` de la suscripción, el `validUntil` de la cuenta, el vencimiento del cupo
+de créditos y la fecha del próximo cobro. La función es `finDelPeriodo` (`billing/plan-prepago.ts`)
+y el motor recurrente extiende con `addDays(periodDays)`.
+
+La cadencia anual legada sigue midiéndose en MESES de calendario: ahí «un año» quiere decir la
+misma fecha del año siguiente, y 365 días correrían el cobro un día en cada bisiesto.
+
+> ⚠️ `setMonth()` trabaja en hora LOCAL: sumar meses sobre el cambio de horario de verano mueve el
+> instante una hora. El CI corre en UTC y no lo ve; en Chile pasaba dos veces al año. Las
+> duraciones se miden en milisegundos.
+
+**2. El precio SELLADO manda en los dos caminos.** `subAmount` (la API) y `buildEngineSub` (el
+worker) aplican la misma regla: el sello del grandfathering gana en la cadencia mensual, el precio
+vigente del plan en la anual. Antes `subAmount` lo ignoraba, así que a la misma organización el
+motor le cobraba su precio sellado y «Pagar ahora» de la pantalla le cobraba el nuevo.
+
+Al CAMBIAR de plan el sello NO se arrastra: el cliente elige el precio vigente del plan nuevo.
+
+**3. Pagar antes de tener cuenta.** `POST /public/checkout` crea una fila en `pending_purchases` y
+una sesión de pago cuyo `commerceOrder` lleva el prefijo `pre-`. El webhook lo reconoce por ese
+prefijo, marca la compra pagada y manda el enlace de registro — **no acredita nada**. La
+acreditación ocurre al registrarse, por el mismo camino que un pago normal.
+
+El token se consume con un `updateMany` condicional (`status: "PAID"`, `registeredOrgId: null`)
+dentro de la transacción del registro: es lo único que impide que dos registros simultáneos
+reclamen el mismo plan pagado.
+
+`pending_purchases` **no tiene `organization_id`** a propósito, igual que `draft_sessions`: la fila
+nace antes del tenant. La columna a la cuenta creada se llama `registered_org_id`.
+
+**Avisos nuevos**: `subscription.renewal_soon` (10 días antes de renovar, en el tick de 15 min) y
+`plan.price_change` (lo agenda `planes-v3-migrar.mjs`, lo manda el worker).
