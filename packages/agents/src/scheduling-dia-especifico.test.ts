@@ -323,3 +323,76 @@ describe("getAvailability — fecha LEJANA (más allá de 28 días): consultarla
     expect(out.horas.length).toBeGreaterThan(0);
   });
 });
+
+// CASO REAL (Marcelo Iván Muñoz Díaz, Digital-Dent, 1-dic-2026): pidió reagendar "el jueves 17 de
+// diciembre en la tarde". El modelo (gpt-4o-mini) NO pasó `franja:"tarde"`; getAvailability trajo el
+// día COMPLETO (18 de mañana + 11 de tarde) y el muestreo tomaba las 6 MÁS TEMPRANAS = toda la
+// mañana → el bot afirmó "no hay disponibilidad para la tarde" y el paciente se perdió, teniendo 11
+// horas de tarde libres. Guardianes: (1) un día puntual sin franja NO puede ocultar una franja
+// entera (reparte mañana/tarde); (2) la franja se INFIERE del texto como respaldo.
+describe("getAvailability — día puntual: el muestreo NO oculta una franja entera (caso Marcelo)", () => {
+  afterEach(() => vi.useRealTimers());
+  const hoy7nov = () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-07T12:00:00-03:00")); // hoy = sábado 7-nov-2026 (Chile, UTC-3)
+  };
+  // Día 2026-11-12 con mañana (09:15–10:30 Chile = 12:15–13:30 UTC) Y tarde (15:00–15:30 Chile = 18:00–18:30 UTC).
+  const DIA_12 = {
+    "2026-11-12": ["12:15", "12:30", "12:45", "13:00", "13:15", "13:30", "18:00", "18:15", "18:30"],
+  };
+  const horaDe = (id: string) => Number(id.slice(-4, -2)); // HH de Chile en el id hDDMM-HHMM
+  const pedir = async (lastUserText: string, extraInput: Record<string, unknown> = {}) =>
+    JSON.parse((await reg().execute("getAvailability", { professionalId: "p1", ...extraInput }, makeCtx(makeSched(DIA_12), lastUserText))).content);
+
+  it("pide un día puntual SIN franja → ofrece MAÑANA y TARDE (nunca solo las más tempranas)", async () => {
+    hoy7nov();
+    const out = await pedir("quiero una hora el 12 de noviembre");
+    expect(out.horas.length).toBeGreaterThan(0);
+    expect(out.horas.some((h: any) => horaDe(h.id) < 14)).toBe(true); // hay mañana
+    expect(out.horas.some((h: any) => horaDe(h.id) >= 14)).toBe(true); // Y hay TARDE (antes se perdía)
+    expect(out.nota).toMatch(/MAÑANA y de TARDE/);
+  });
+
+  it("si dice 'en la tarde' aunque el modelo NO pase `franja` → solo TARDE (se infiere del texto)", async () => {
+    hoy7nov();
+    const out = await pedir("quiero el 12 de noviembre en la tarde"); // sin franja en el input
+    expect(out.horas.length).toBeGreaterThan(0);
+    expect(out.horas.every((h: any) => horaDe(h.id) >= 14)).toBe(true); // TODAS de tarde
+    expect(out.nota).toMatch(/franja TARDE/);
+  });
+
+  it("si dice 'en la mañana' sin `franja` → solo MAÑANA (se infiere del texto)", async () => {
+    hoy7nov();
+    const out = await pedir("el 12 de noviembre en la mañana");
+    expect(out.horas.length).toBeGreaterThan(0);
+    expect(out.horas.every((h: any) => horaDe(h.id) < 14)).toBe(true); // TODAS de mañana
+  });
+
+  it("una frase ambigua (sin 'en la tarde'/'en la mañana') NO fuerza franja → reparte ambas", async () => {
+    hoy7nov();
+    const out = await pedir("quiero una hora el 12 de noviembre, lo que tengas");
+    // No hay frase de franja → se reparte: la tarde SIEMPRE queda visible (nunca se oculta).
+    expect(out.horas.some((h: any) => horaDe(h.id) >= 14)).toBe(true);
+    expect(out.horas.some((h: any) => horaDe(h.id) < 14)).toBe(true);
+  });
+
+  it("si el modelo SÍ pasa franja:'tarde' → sigue devolviendo solo tarde (no se rompe)", async () => {
+    hoy7nov();
+    const out = await pedir("el 12 de noviembre", { franja: "tarde" });
+    expect(out.horas.length).toBeGreaterThan(0);
+    expect(out.horas.every((h: any) => horaDe(h.id) >= 14)).toBe(true);
+  });
+
+  it("ABANICO multi-día SIN franja: cada día muestra mañana Y tarde (no solo mañana)", async () => {
+    hoy7nov();
+    // jue 12 y vie 13, cada uno con mañana (12:15/12:30 UTC) y tarde (18:00/18:15 UTC = 15:00/15:15 Chile).
+    const dos = {
+      "2026-11-12": ["12:15", "12:30", "18:00", "18:15"],
+      "2026-11-13": ["12:15", "12:30", "18:00", "18:15"],
+    };
+    const out = JSON.parse((await reg().execute("getAvailability", { professionalId: "p1" }, makeCtx(makeSched(dos), "quiero una hora el jueves o viernes"))).content);
+    expect(out.horas.length).toBeGreaterThan(0);
+    expect(out.horas.some((h: any) => horaDe(h.id) >= 14)).toBe(true); // la TARDE queda visible en el abanico
+    expect(out.horas.some((h: any) => horaDe(h.id) < 14)).toBe(true);
+  });
+});
