@@ -94,6 +94,17 @@ function precioDelCredito() {
     costoSupuesto: Number(cat.supuestos?.costoPorCreditoClp ?? 0),
     gananciaMinimaPct: Number(cat.supuestos?.gananciaMinimaPct ?? 300),
     codigos: conRecarga.map((p) => p.recarga.code),
+    /** Los tres planes con su periodo y su recarga: la factura depende del plan, no hay una sola. */
+    planes: conRecarga.map((p) => ({
+      code: p.code,
+      name: p.name,
+      priceClp: Number(p.priceClp),
+      creditos: Number(p.creditos),
+      periodoDias: Number(p.periodoDias ?? 30),
+      recarga: { creditos: Number(p.recarga.creditos), priceClp: Number(p.recarga.priceClp) },
+    })),
+    /** Recargas al mes que autoriza el tope POR DEFECTO. Pasarlo deja al bot en la gracia. */
+    recargasPorDefecto: Number(cat.recargaAutomatica?.recargasPorDefecto ?? 2),
   };
 }
 
@@ -329,7 +340,30 @@ async function comoSi(ids, desde, hasta, cat) {
     const costoCredito = costoPorCreditoClp({ costoIaUsd: costoUsd, creditos, clpPorUsd: CLP_POR_USD });
     const margen = margenSobreCostoPct({ precioCreditoClp: cat.precioCreditoClp, costoPorCreditoClp: costoCredito });
     const porConversacion = conversaciones.size > 0 ? Math.round((creditos / conversaciones.size) * 100) / 100 : 0;
-    const recargas = Math.ceil(Math.max(0, creditos - 300) / 420); // plan Base (300) + recargas
+    /* LA FACTURA REAL DE ESTE CONSUMO, PLAN POR PLAN.
+     *
+     * Hasta el 1-dic-2026 esta cuenta estaba escrita a mano con el catálogo viejo —plan Base
+     * $24.990 con 300 créditos incluidos y recargas de 420— y los tres números murieron con el
+     * catálogo v3. El informe seguía dando una cifra creíble calculada con un producto que ya no
+     * existe, que es la peor clase de dato equivocado: el que nadie sale a verificar.
+     *
+     * Se normaliza a 30 días para poder comparar los tres planes entre sí (un trimestral incluye
+     * 1.200 créditos pero por 90 días, o sea 400 al mes), y se avisa cuando las recargas que
+     * harían falta pasan el tope por defecto: ahí es donde el bot se queda en la gracia y el
+     * cliente tiene que subirlo a mano. Es el límite que hay que mirar antes de vender. */
+    const dias = Math.max(1, (hasta.getTime() - desde.getTime()) / 86_400_000);
+    const creditosPorMes = (creditos / dias) * 30;
+    const factura = (cat.planes ?? []).map((plan) => {
+      const mesesDelPeriodo = Math.max(1, plan.periodoDias / 30);
+      const incluidoPorMes = plan.creditos / mesesDelPeriodo;
+      const recargas = Math.ceil(Math.max(0, creditosPorMes - incluidoPorMes) / plan.recarga.creditos);
+      return {
+        plan,
+        recargas,
+        totalPorMes: Math.round(plan.priceClp / mesesDelPeriodo + recargas * plan.recarga.priceClp),
+        pasaElTope: recargas > cat.recargasPorDefecto,
+      };
+    });
     console.log(
       `   · ${org.name} (${org.slug}, ${org.brand})\n` +
         `       ${n(turnos.length)} respuestas · ${n(tokens)} tokens · ${n(conversaciones.size)} conversaciones\n` +
@@ -349,7 +383,17 @@ async function comoSi(ids, desde, hasta, cat) {
         `       costo real de IA: USD ${costoUsd.toFixed(4)} → $${n(Math.round(costoUsd * CLP_POR_USD))} CLP\n` +
         `       un crédito nos CUESTA $${costoCredito} (el catálogo supone $${cat.costoSupuesto}) y se vende a $${cat.precioCreditoClp}\n` +
         `       margen sobre el costo: ${margen == null ? "no medible (sin costo registrado)" : `${n(margen)}%`} (piso ${cat.gananciaMinimaPct}%)\n` +
-        `       facturación con los precios aprobados: plan Base $${n(24990)} + ${n(recargas)} recarga(s) = $${n(24990 * (1 + recargas))}`,
+        `       consumo normalizado: ${n(Math.round(creditosPorMes))} créditos al mes\n` +
+        `       qué le saldría al mes con cada plan del catálogo v3:\n${factura
+          .map(
+            (f) =>
+              `         ${f.plan.name} ($${n(f.plan.priceClp)} / ${n(f.plan.creditos)} cr / ${f.plan.periodoDias} días): ` +
+              `$${n(f.totalPorMes)} al mes (${n(f.recargas)} recarga(s) de ${n(f.plan.recarga.creditos)} a $${n(f.plan.recarga.priceClp)})` +
+              (f.pasaElTope
+                ? ` ⚠ pasa el tope por defecto de ${cat.recargasPorDefecto}: el bot se queda en la gracia hasta que lo suba`
+                : ""),
+          )
+          .join("\n")}`,
     );
     if (margen != null && margen < cat.gananciaMinimaPct) {
       problemas++;
