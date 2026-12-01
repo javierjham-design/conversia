@@ -675,3 +675,30 @@ ni cuánto cuesta uno por rubro. El detalle y las trampas, en el ADR-25.
 el token y el código de prueba en **Marketing › Meta**; poner `FUNNEL_CAPI_ENABLED=true` en `api` y
 `worker`; y adjuntar la vista de Events Manager › Probar eventos con los eventos marcados
 «Deduplicado» y la calidad de coincidencia (§9 del documento de marketing).
+## Convi y el catálogo v3
+
+Convi tenía el plan ESCRITO A MANO (`conversia_creditos_base`), un plan que el catálogo v3
+elimina. Al publicarse los planes nuevos habría contestado «no pude generar el pago» a todo el que
+pidiera pagar, y ninguna prueba se habría puesto roja. Lo mismo en `ofrecerRecarga`, que además
+ofrecía **todas** las recargas de la marca: en v3 cada plan tiene la suya y el servidor rechaza la
+de otro, así que dos de las tres eran ofertas imposibles — y la más barata es la del trimestral.
+
+- **`verPlanes`** (nueva, de lectura): los tres planes con su precio, sus créditos, sus días y la
+  recarga de cada uno, más cuál tiene el cliente. El prompt obliga a llamarla antes de hablar de
+  precios: decirlos de memoria es prometer un precio que no existe.
+- **`generarEnlaceDePago`** lee el catálogo del servidor. Con varios planes y sin que el cliente
+  diga cuál, **pregunta** en vez de elegir: entre el mensual y el trimestral hay $40.000 y dos
+  meses. Un código que no está en venta se rechaza nombrando los que sí.
+- **La recarga es la del plan del cliente**, resuelta por el servidor. La de otro plan se rechaza
+  diciendo cuál le toca.
+- **La recarga automática ya no le pide el tope al modelo.** Declarado obligatorio, el modelo
+  INVENTABA la cifra, y un tope inventado es un cobro autorizado a una tarjeta: ahora sale del
+  plan (dos recargas de su precio real), igual que en la pantalla. Y el texto que se confirma es
+  el del servidor, el mismo que se guarda: Convi tenía su propia redacción («tu pack de créditos
+  habitual»), que no decía ni los créditos ni el monto.
+- **`estadoDeCreditos` habla del período.** El cupo del plan vence cuando termina el período y no
+  rueda al siguiente, así que «te alcanza para 40 días» significa cosas opuestas en un plan de 30
+  y en uno de 90. Ahora viaja el período (día 34 de 90, si llega al fin) y el botón de recargar
+  aparece cuando NO llega, no por un número fijo de días.
+- **Guardián de fuente**: ningún archivo del asistente puede nombrar un código de plan ni un
+  precio del catálogo. Cazó los dos sitios que quedaban.
