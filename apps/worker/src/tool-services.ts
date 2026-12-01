@@ -576,7 +576,22 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
       // Solo para citas NUEVAS: evento de creación + workflow "Cita creada" + recordatorios. En un
       // UPDATE (p. ej. una confirmación) NO se re-dispara nada (antes se re-emitía por cada registro).
       if (result.created) {
-        await emitPlatformEvent(orgId, "appointment.created", { externalId: appt.id, start: appt.start, conversationId: t.conversationId });
+        // CON `contactId`, que es lo que le da IDENTIDAD al evento de conversión.
+        //
+        // Este evento es el que alimenta la regla `appointment.created → Schedule` de la medición
+        // del cliente (#685), y el worker de CAPI resuelve teléfono, correo y —sobre todo— el
+        // `ctwa_clid` del anuncio A PARTIR DEL CONTACTO. Sin el id, `user_data` sale VACÍO: Meta
+        // rechaza el evento, la reserva no cuenta como conversión y la campaña del cliente no
+        // aprende de la única cosa que de verdad le interesa medir.
+        //
+        // Las tres llamadas de abajo ya lo pasaban (`dispatchEvent`, los recordatorios): se había
+        // quedado solo esta, y era la que viajaba a Meta.
+        await emitPlatformEvent(orgId, "appointment.created", {
+          externalId: appt.id,
+          start: appt.start,
+          conversationId: t.conversationId,
+          contactId: t.contactId,
+        });
         await dispatchEvent({
           organizationId: orgId,
           type: "appointment_created",
