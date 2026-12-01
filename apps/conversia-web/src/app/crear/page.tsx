@@ -24,6 +24,9 @@ export default function Crear() {
   const [vertical, setVertical] = useState("");
   const [name, setName] = useState("");
   const [website, setWebsite] = useState("");
+  // M5 — correo OPCIONAL para no perder el asistente. Es lo unico que permite recuperar a quien
+  // lo arma y no se registra, que es la mayoria de los que llegan de un anuncio.
+  const [email, setEmail] = useState("");
   const [err, setErr] = useState<string | null>(null);
 
   // draft + simulador
@@ -81,6 +84,7 @@ export default function Crear() {
           vertical,
           businessName: name.trim(),
           website: website.trim() || undefined,
+          email: email.trim() || undefined,
           eventId: medicion.eventId,
           ...(medicion.attribution ? { attribution: { fbc: medicion.attribution.fbc, fbp: medicion.attribution.fbp } } : {}),
         }),
@@ -177,6 +181,22 @@ export default function Crear() {
             </label>
             <label style={{ fontSize: 13, color: "var(--ink-dim)", display: "block", marginTop: 12 }}>Tu web o Instagram (opcional)
               <input value={website} onChange={(e) => setWebsite(e.target.value)} placeholder="instagram.com/tunegocio" style={field} />
+            </label>
+            {/* M5 — el correo va al final y es OPCIONAL, con una razon de verdad para darlo. Si
+                fuera obligatorio, menos gente llegaria al simulador — y el simulador es lo que
+                convence. Sin el no hay forma de recuperar a quien cierra la pestana. */}
+            <label style={{ fontSize: 13, color: "var(--ink-dim)", display: "block", marginTop: 12 }}>Tu correo (opcional)
+              <input
+                type="email"
+                inputMode="email"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="tu@correo.cl"
+                style={field}
+                data-testid="crear-correo"
+              />
+              <span style={{ display: "block", fontSize: 12, marginTop: 4 }}>Te mando tu asistente para que no lo pierdas.</span>
             </label>
             {err ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
             <button className="btn-accent" onClick={createDraft} style={{ width: "100%", marginTop: 20, padding: "13px", fontSize: 15, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}>

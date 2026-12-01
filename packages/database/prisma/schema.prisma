@@ -391,6 +391,18 @@ model User {
   // Preferencias del usuario (p. ej. acento de UI de la paleta curada de F3). JSON
   // libre; lo escribe PATCH /me/preferences con validación zod.
   settings     Json               @default("{}")
+  /**
+   * M5 — token del enlace de BAJA de los correos del ciclo de vida.
+   *
+   * Es un token propio y no un JWT por tres razones: el enlace va en un correo y tiene que
+   * funcionar meses después (un JWT caduca), el worker que manda los correos no comparte la
+   * rutina de firma del API (duplicarla sería duplicar código de seguridad), y así la baja es
+   * REVOCABLE — regenerarlo invalida los enlaces viejos.
+   *
+   * Se crea la primera vez que hace falta, no al registrarse: la mayoría de las cuentas nunca
+   * recibe un correo no transaccional.
+   */
+  unsubscribeToken String?         @unique @map("unsubscribe_token")
   createdAt    DateTime           @default(now()) @map("created_at")
   updatedAt    DateTime           @updatedAt @map("updated_at")
   memberships  OrganizationUser[]
@@ -2347,6 +2359,16 @@ model DraftSession {
   config            Json     @default("{}") // config generada (prompt + datos para el simulador)
   messagesUsed      Int      @default(0) @map("messages_used") // tope del simulador (15)
   ipHash            String?  @map("ip_hash")
+  /**
+   * M5 — correo OPCIONAL que dejó en `/crear` («te mando tu asistente para que no lo pierdas»).
+   *
+   * Es lo único que permite recuperar a quien armó su bot y no se registró, que es la mayoría de
+   * los que entran por un anuncio. Opcional a propósito: pedirlo obligatorio en ese punto baja
+   * la cantidad de gente que llega a probar el simulador, que es lo que convence.
+   */
+  email             String?
+  /** Recordatorios ya enviados a ese correo (`2h`, `48h`). Evita repetir en cada pasada. */
+  recordatorios     Json     @default("[]")
   status            String   @default("draft") // draft | materialized
   materializedOrgId String?  @map("materialized_org_id") // set al crear la cuenta
   createdAt         DateTime @default(now()) @map("created_at")

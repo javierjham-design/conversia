@@ -595,6 +595,10 @@ export class PublicController {
         attribution: z
           .object({ fbc: z.string().trim().max(255).optional(), fbp: z.string().trim().max(255).optional() })
           .optional(),
+        // M5 — correo OPCIONAL: «te mando tu asistente para que no lo pierdas». Es lo único que
+        // permite recuperar a quien arma su bot y no se registra. Opcional a propósito: pedirlo
+        // antes de dejar probar el simulador baja la cantidad de gente que llega a convencerse.
+        email: z.string().trim().email().max(200).optional(),
       })
       .safeParse(body);
     if (!parsed.success) throw new BadRequestException("Elige un rubro y el nombre de tu negocio.");
@@ -614,7 +618,17 @@ export class PublicController {
     const token = randomBytes(18).toString("base64url");
     const expiresAt = new Date(Date.now() + 72 * 3600 * 1000);
     const draft = await this.prisma.admin.draftSession.create({
-      data: { token, vertical: config.vertical, businessName: parsed.data.businessName, website: parsed.data.website ?? null, ...(scrape ? { scrape: scrape as object } : {}), config: config as object, ipHash, expiresAt },
+      data: {
+        token,
+        vertical: config.vertical,
+        businessName: parsed.data.businessName,
+        website: parsed.data.website ?? null,
+        ...(scrape ? { scrape: scrape as object } : {}),
+        config: config as object,
+        ipHash,
+        expiresAt,
+        ...(parsed.data.email ? { email: parsed.data.email } : {}),
+      },
       select: { id: true },
     });
     // M1 — SEÑAL "Lead": armó su bot, que es el primer paso con intención real. Todavía no hay
@@ -643,6 +657,81 @@ export class PublicController {
       "Listo: tu asistente ya puede atender.",
     ];
     return { token, businessName: parsed.data.businessName, verticalName: config.verticalName, scraped: !!scrape, steps };
+  }
+
+  /**
+   * M5 — BAJA DE LOS CORREOS DEL CICLO, SIN SESIÓN.
+   *
+   * El enlace va en el pie de cada correo no transaccional, y tiene que funcionar donde la
+   * persona lo abra: en el teléfono, sin estar logueada, meses después. Un link de baja que pide
+   * contraseña no es un link de baja.
+   *
+   * **Un solo clic y queda hecho.** No hay pantalla de confirmación ni «¿seguro?»: quien aprieta
+   * «dar de baja» ya decidió, y poner un paso más es lo que hace que la gente marque «spam» en
+   * vez de insistir — y eso arrastra el dominio entero, incluidos los correos de cobro.
+   *
+   * Es `GET` a propósito, porque un enlace de correo no puede ser `POST`. Eso lo hace vulnerable
+   * a que un prefetch del cliente de correo lo dispare, y es un riesgo ACEPTADO: lo peor que pasa
+   * es que alguien quede dado de baja sin querer, y eso se revierte desde el panel. Al revés —un
+   * enlace que no funciona— se paga en reputación del dominio.
+   */
+  @Get("baja/:token")
+  async bajaDeCorreos(@Param("token") token: string, @Res() res: Response) {
+    const web = getEnv().WEB_URL_CONVERSIA ?? getEnv().WEB_URL;
+    let ok = false;
+    try {
+      // El formato se valida ANTES de ir a la base: 48 hexadecimales. Sin esto, cualquier cadena
+      // que llegue en la URL se convierte en una consulta.
+      const limpio = String(token ?? "").trim();
+      if (/^[0-9a-f]{48}$/.test(limpio)) {
+        // Se escribe en los ajustes DEL USUARIO, no de la organización: la baja es de la persona
+        // que recibe el correo. Dos socios de la misma cuenta pueden decidir distinto.
+        const u = await this.prisma.admin.user.findUnique({ where: { unsubscribeToken: limpio }, select: { id: true, settings: true } });
+        if (u) {
+          const previo = ((u.settings as Record<string, unknown> | null) ?? {}) as Record<string, unknown>;
+          await this.prisma.admin.user.update({
+            where: { id: u.id },
+            data: { settings: { ...previo, correosDelCiclo: false, correosDelCicloBajaEn: new Date().toISOString() } as object },
+          });
+          ok = true;
+        }
+      }
+    } catch {
+      // Un token que no existe y uno mal formado dan el MISMO resultado: un mensaje distinto por
+      // caso le diría a quien pruebe tokens al azar cuáles existen.
+      ok = false;
+    }
+    // La confirmación la muestra la web, que es donde está el diseño de la marca.
+    res.redirect(302, `${web}/baja?ok=${ok ? "1" : "0"}`);
+  }
+
+  /**
+   * M5 — BAJA de los recordatorios de UN BORRADOR.
+   *
+   * No hay usuario al que colgarle la preferencia: esa persona nunca creó cuenta. Lo que
+   * identifica a ese correo es el token del propio borrador, así que la baja se escribe en la
+   * fila: se marcan los dos hitos como enviados y el ciclo deja de mirarla.
+   *
+   * Es menos elegante que una preferencia de usuario y es lo correcto: lo que la persona pidió
+   * es «no me escribas más por este asistente», y eso es exactamente lo que hace.
+   */
+  @Get("baja-borrador/:token")
+  async bajaDelBorrador(@Param("token") token: string, @Res() res: Response) {
+    const web = getEnv().WEB_URL_CONVERSIA ?? getEnv().WEB_URL;
+    let ok = false;
+    try {
+      const limpio = String(token ?? "").trim();
+      // Los tokens del borrador son `base64url` de 18 bytes (24 caracteres).
+      if (/^[A-Za-z0-9_-]{20,40}$/.test(limpio)) {
+        const r = await this.prisma.admin.draftSession
+          .updateMany({ where: { token: limpio }, data: { recordatorios: ["2h", "48h"] as object } })
+          .catch(() => ({ count: 0 }));
+        ok = r.count === 1;
+      }
+    } catch {
+      ok = false;
+    }
+    res.redirect(302, `${web}/baja?ok=${ok ? "1" : "0"}`);
   }
 
   @Get("crear/:token")
