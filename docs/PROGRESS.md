@@ -780,3 +780,31 @@ El diagnóstico del dueño nombraba cinco cosas del embudo; cuatro eran defectos
   está sumando. Muestra los tres y marca el más conveniente, sin elegir por el cliente.
 
 **M3.6** (botón de cancelar) ya estaba hecho en la etapa P4.
+## M5 — los correos del ciclo de vida
+
+Alguien llega de un anuncio, crea su cuenta, arma su bot y se queda a mitad de camino — no porque
+el producto no sirva, sino porque conectar WhatsApp es el paso difícil y nadie le volvió a hablar.
+Estos siete correos son lo único que acompaña ese tramo.
+
+- **Cinco para las cuentas**: bienvenida, +24 h sin WhatsApp, su bot respondió, día 5 («te quedan
+  2») y prueba vencida. **Uno por vez y el más urgente primero**: alguien con 6 días sin conectar
+  cumple tres condiciones a la vez, y mandar los tres el mismo día es la forma más rápida de que
+  marque «spam» — y entonces se pierden también los que sí importaban.
+- **Dos para el generador abandonado** (2 h y 48 h), que es la fuga más grande y la que menos se
+  ve: esa persona ya entendió el producto en el simulador y se fue sin dejar cuenta. Para eso el
+  campo de correo OPCIONAL en `/crear` («te mando tu asistente para que no lo pierdas»): pedirlo
+  obligatorio bajaría la cantidad de gente que llega a convencerse.
+- **El texto habla del rubro**, con las palabras del catálogo (`INDUSTRIES[].vocab`): a una clínica
+  se le habla de pacientes y citas; a una barbería, de clientes y reservas. Un correo que le dice
+  «sus pacientes» a un barbero anuncia que esto no fue escrito para él.
+- **Link de baja en todo correo no transaccional**, y si falta el enlace **no se manda**: mandarlo
+  «esta vez» sin él es cómo se termina en una lista de bloqueo, y con el dominio se van también
+  los correos de cobro. El token es propio y no un JWT — no caduca (un enlace de baja vencido no
+  es un enlace de baja), no obliga a duplicar la rutina de firma en el worker, y es revocable.
+- **El sello va antes de mandar**: si el proceso muere entre medio preferimos perder un correo a
+  mandar el mismo dos veces. Lo primero no se nota; lo segundo hace que marquen «spam».
+
+Dos cosas que salieron de probar las mutaciones: que el «te quedan 2 días» no se mande DESPUÉS de
+haber avisado que la prueba venció (pasa si el ciclo estuvo caído unos días: dos correos seguidos
+que se contradicen), y que el tope superior del día 5 estaba sin cubrir porque otra guarda lo
+tapaba.

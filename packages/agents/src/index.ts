@@ -1,6 +1,7 @@
 export * from "./pricing.js";
 export * from "./credit-formula.js";
 export * from "./credit-estimate.js";
+export * from "./correos-ciclo.js";
 export * from "./credit-audit.js";
 export * from "./vigencia.js";
 export * from "./creditos-vigencia.js";
