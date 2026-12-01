@@ -78,12 +78,26 @@ describe("el canario diario", () => {
     expect(cmd![0]).toContain('DATABASE_URL=\\"\\$DATABASE_PUBLIC_URL\\"');
   });
 
-  it("construye `@conversia/agents` antes: la aritmética del cobro sale de su `dist`", () => {
+  it("construye los paquetes antes: la aritmética del cobro sale del `dist` de agents", () => {
     // Sin esto el script mide con un `dist` viejo —o no arranca— y el verde no significaría nada.
-    const i = FLUJO.indexOf("pnpm --filter @conversia/agents build");
+    //
+    // Y tiene que ser el build COMPLETO (turbo), no `--filter @conversia/agents`: ese compila
+    // agents SOLO, sin sus dependencias, y en un checkout limpio revienta con `TS7006 implicitly
+    // has an 'any' type` porque no resuelve sus tipos. En mi máquina pasaba porque los `dist` de
+    // los otros paquetes ya existían: lo destapó el primer disparo REAL del workflow.
+    // Las dos aserciones van contra LÍNEAS DE COMANDO (`- run:`), no contra el archivo: el
+    // comentario de arriba nombra el build filtrado para explicar por qué no sirve, y un
+    // `not.toContain` sobre el archivo entero se caía contra ese comentario. Cuarta vez en la
+    // sesión con la misma trampa — y esta, escribiendo justo el arreglo de esa trampa.
+    // El archivo esta en CRLF, asi que el final de linea se absorbe con \s*: en modo
+    // multilinea, $ no matchea antes del retorno de carro.
+    const i = FLUJO.search(/^[ 	]*- run: pnpm build\s*$/m);
     const j = FLUJO.indexOf("scripts/auditar-creditos.mjs");
-    expect(i).toBeGreaterThan(-1);
+    expect(i, "el canario tiene que construir el monorepo completo").toBeGreaterThan(-1);
     expect(i).toBeLessThan(j);
+    expect(FLUJO, "ningún paso puede construir agents SOLO").not.toMatch(
+      /^[ 	]*- run: pnpm --filter @conversia\/agents build/m,
+    );
   });
 
   it("si falta el token, FALLA avisando: nadie vigilando no puede verse verde", () => {
