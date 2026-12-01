@@ -209,7 +209,12 @@ async function main() {
   paso("3. Lo que se ofrece al público es el modelo nuevo");
   const planes = await api("/public/plans?brand=conversia");
   const codes = (Array.isArray(planes.json) ? planes.json : planes.json?.plans ?? []).map((p) => p.code);
-  check(codes.includes("conversia_creditos_base"), `planes públicos: ${codes.join(", ")}`);
+  // v3 — los TRES planes tienen que estar públicos. Con solo el mensual encendido, los
+  // anuncios prometen «3 meses por $74.990» y la página no lo ofrece.
+  const planesDePago = JSON.parse(readFileSync(join(REPO, "packages", "database", "seeds", "creditos-catalogo.json"), "utf-8")).planes
+    .filter((p) => p.priceClp > 0)
+    .map((p) => p.code);
+  for (const code of planesDePago) check(codes.includes(code), `plan público ${code} (lista: ${codes.join(", ")})`);
   check(!codes.includes("conversia_v2_base"), "el plan por conversación ya no se ofrece");
   const packs = await api("/public/conversation-packs?brand=conversia");
   const pcodes = (Array.isArray(packs.json) ? packs.json : []).map((p) => p.code);
@@ -218,10 +223,13 @@ async function main() {
   // $12,5–$19 por crédito contra los $59,5 aprobados: encender el modelo nuevo con ellos
   // vivos es regalar el 79% del precio justo a los clientes que más gastan. Lo encontró
   // este ensayo: el paso 3 listaba 6 packs públicos donde el catálogo tiene 1.
-  const delCatalogo = JSON.parse(readFileSync(join(REPO, "packages", "database", "seeds", "creditos-catalogo.json"), "utf-8")).packs.map(
-    (p) => p.code,
-  );
-  const creditos = pcodes.filter((c) => c.startsWith("conversia-cred-")).sort();
+  // v3 — las recargas viven dentro de cada plan y su código empieza con `conversia-rec-`.
+  // Los `conversia-cred-` son los cuatro packs de volumen eliminados: si alguno sigue público,
+  // este chequeo lo caza igual porque la lista esperada ya no los contiene.
+  const delCatalogo = JSON.parse(readFileSync(join(REPO, "packages", "database", "seeds", "creditos-catalogo.json"), "utf-8")).planes
+    .filter((p) => p.recarga)
+    .map((p) => p.recarga.code);
+  const creditos = pcodes.filter((c) => c.startsWith("conversia-rec-") || c.startsWith("conversia-cred-")).sort();
   check(
     creditos.join(",") === [...delCatalogo].sort().join(","),
     `los packs públicos de créditos son EXACTAMENTE los del catálogo (${delCatalogo.join(", ")})`,

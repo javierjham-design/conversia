@@ -5,8 +5,7 @@ import {
   BASE_RESPALDO,
   CREDITOS_POR_CONVERSACION_RESPALDO,
   PACKS_RESPALDO,
-  PACK_MAS_ELEGIDO,
-  PACK_MEJOR_PRECIO,
+  PLANES_RESPALDO,
   PRUEBA_RESPALDO_CREDITOS,
 } from "./precios-respaldo";
 
@@ -22,16 +21,59 @@ import {
  * precio nuevo al respaldo.
  */
 
+interface RecargaJson {
+  code: string;
+  name: string;
+  creditos: number;
+  priceClp: number;
+}
+
 const catalogo = JSON.parse(
   readFileSync(join(__dirname, "..", "..", "..", "..", "packages", "database", "seeds", "creditos-catalogo.json"), "utf-8"),
 ) as {
   supuestos: { creditosPorConversacion: number };
-  planes: Array<{ code: string; priceClp: number; creditos: number; esPlanBase?: boolean; trial?: boolean; regaloBienvenida?: number }>;
-  packs: Array<{ code: string; name: string; credits: number; priceClp: number; bonoPct: number; masElegido?: boolean; mejorPrecio?: boolean }>;
+  planes: Array<{
+    code: string;
+    name: string;
+    priceClp: number;
+    creditos: number;
+    periodoDias?: number;
+    esPlanBase?: boolean;
+    destacado?: boolean;
+    trial?: boolean;
+    regaloBienvenida?: number;
+    recarga?: RecargaJson;
+  }>;
+  packs: unknown[];
 };
 
-describe("el respaldo de la landing dice lo mismo que el catálogo", () => {
-  it("el plan Base: precio y créditos incluidos", () => {
+/** Los planes que se pagan, en orden de período: el mismo orden que muestra la web. */
+const dePago = catalogo.planes.filter((p) => p.priceClp > 0).sort((a, b) => (a.periodoDias ?? 0) - (b.periodoDias ?? 0));
+
+describe("el respaldo de la web dice lo mismo que el catálogo", () => {
+  it("los TRES planes: código, nombre, precio, créditos y período", () => {
+    expect(PLANES_RESPALDO.map((p) => [p.code, p.name, p.priceClp, p.creditos, p.periodDays])).toEqual(
+      dePago.map((p) => [p.code, p.name, p.priceClp, p.creditos, p.periodoDias]),
+    );
+  });
+
+  it("la recarga de cada plan: código, nombre, créditos y precio", () => {
+    // El precio de la recarga depende del plan ($34.990 el mensual y el bimestral, $24.990 el
+    // trimestral). Si el respaldo se desincroniza, la tarjeta del trimestral promete una
+    // recarga a un precio que no es el que se va a cobrar.
+    expect(PLANES_RESPALDO.map((p) => [p.recarga.code, p.recarga.name, p.recarga.credits, p.recarga.priceClp])).toEqual(
+      dePago.map((p) => [p.recarga!.code, p.recarga!.name, p.recarga!.creditos, p.recarga!.priceClp]),
+    );
+  });
+
+  it("el plan DESTACADO es el que marca el catálogo, y es uno solo", () => {
+    expect(PLANES_RESPALDO.filter((p) => p.highlight).map((p) => p.code)).toEqual(
+      catalogo.planes.filter((p) => p.destacado).map((p) => p.code),
+    );
+    expect(PLANES_RESPALDO.filter((p) => p.highlight)).toHaveLength(1);
+  });
+
+  it("el plan de ENTRADA: precio y créditos incluidos", () => {
     const base = catalogo.planes.find((p) => p.esPlanBase)!;
     expect(BASE_RESPALDO.priceClp).toBe(base.priceClp);
     expect(BASE_RESPALDO.creditos).toBe(base.creditos);
@@ -42,14 +84,25 @@ describe("el respaldo de la landing dice lo mismo que el catálogo", () => {
     expect(PRUEBA_RESPALDO_CREDITOS).toBe(trial.regaloBienvenida);
   });
 
-  it("los packs: mismos códigos, créditos, precios y bono, en el mismo orden", () => {
-    expect(PACKS_RESPALDO.map((p) => [p.code, p.credits, p.priceClp, p.bonoPct])).toEqual(
-      catalogo.packs.map((p) => [p.code, p.credits, p.priceClp, p.bonoPct]),
-    );
+  it("las recargas del respaldo son EXACTAMENTE las tres de los planes", () => {
+    expect(PACKS_RESPALDO.map((r) => r.code)).toEqual(dePago.map((p) => p.recarga!.code));
+    expect(PACKS_RESPALDO).toHaveLength(3);
   });
 
-  it("los nombres también (son los que lee el visitante)", () => {
-    expect(PACKS_RESPALDO.map((p) => p.name)).toEqual(catalogo.packs.map((p) => p.name));
+  it("no hay packs de volumen que respaldar: el catálogo está cerrado", () => {
+    // Si vuelve a haber packs en el catálogo, este respaldo se queda corto sin avisar y la
+    // landing muestra tres recargas donde el catálogo tiene siete productos.
+    expect(catalogo.packs).toEqual([]);
+  });
+
+  it("ninguna recarga anuncia un bono: las tres son de 400 créditos", () => {
+    // El bono comparaba packs de distinto tamaño. Con tres recargas iguales, lo único que
+    // cambia es el precio: un "+40%" acá mandaría al cliente a cambiar de plan creyendo que
+    // se lleva más créditos.
+    for (const r of PACKS_RESPALDO) {
+      expect(r).not.toHaveProperty("bonoPct");
+      expect(r.credits).toBe(400);
+    }
   });
 
   it("los créditos por conversación del estimador", () => {
@@ -58,22 +111,8 @@ describe("el respaldo de la landing dice lo mismo que el catálogo", () => {
     expect(CREDITOS_POR_CONVERSACION_RESPALDO).toBe(catalogo.supuestos.creditosPorConversacion);
   });
 
-  it("los packs destacados son los que marca el catálogo", () => {
-    expect(PACK_MAS_ELEGIDO).toBe(catalogo.packs.find((p) => p.masElegido)?.code);
-    expect(PACK_MEJOR_PRECIO).toBe(catalogo.packs.find((p) => p.mejorPrecio)?.code);
-  });
-
-  it("hay exactamente UN pack destacado de cada clase", () => {
-    // Dos "más elegido" es una página que no decide; ninguno es un destacado que se perdió
-    // en una edición del catálogo.
-    expect(catalogo.packs.filter((p) => p.masElegido)).toHaveLength(1);
-    expect(catalogo.packs.filter((p) => p.mejorPrecio)).toHaveLength(1);
-  });
-
-  it("el 'mejor precio por crédito' es de verdad el mejor", () => {
-    // Si no lo fuera, el cartel mandaría al cliente al pack equivocado.
-    const porPeso = catalogo.packs.map((p) => ({ code: p.code, v: p.credits / p.priceClp }));
-    const mejor = porPeso.reduce((a, b) => (b.v > a.v ? b : a));
-    expect(PACK_MEJOR_PRECIO).toBe(mejor.code);
+  it("un plan más largo trae más créditos, nunca menos", () => {
+    const creditos = PLANES_RESPALDO.map((p) => p.creditos);
+    expect(creditos).toEqual([...creditos].sort((a, b) => a - b));
   });
 });

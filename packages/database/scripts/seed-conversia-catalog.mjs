@@ -124,6 +124,10 @@ const CREDIT_PLANS = CRED.planes.map((p) => ({
   order: p.order,
   isPublic: false,
   active: false,
+  // v3 — el período sale del catálogo (30/60/90). La prueba no tiene `periodoDias`: se queda
+  // en el default de 30, que es lo que dura su regalo.
+  periodDays: p.periodoDias ?? 30,
+  highlight: p.destacado === true,
   limits: CREDIT_LIMITS,
   features: {
     v2SelfServe: true,
@@ -145,7 +149,33 @@ const CREDIT_PLANS = CRED.planes.map((p) => ({
 }));
 PLANS.push(...CREDIT_PLANS);
 
-const CREDIT_PACKS = CRED.packs.map((p) => ({ code: p.code, name: p.name, credits: p.credits, priceClp: p.priceClp, priceUsd: p.priceUsd, order: p.order }));
+// v3 (30-nov-2026) — LAS RECARGAS VIVEN DENTRO DE CADA PLAN, no en una lista aparte. Cada
+// plan tiene exactamente una recarga de 400 créditos a su propio precio ($34.990 el mensual y
+// el bimestral, $24.990 el trimestral), así que el catálogo no puede tener una recarga sin
+// plan ni un plan sin recarga. `CRED.packs` quedó vacío a propósito: los cuatro packs de
+// volumen se eliminaron, y el barrido de más abajo los apaga en la base por no estar acá.
+//
+// El orden de presentación sigue al período del plan, no al orden del plan: así las tres
+// recargas se muestran en la misma secuencia que los planes sin depender de que nadie
+// renumere los `order` del JSON a mano.
+const CREDIT_PACKS = CRED.planes
+  .filter((p) => p.recarga)
+  .sort((a, b) => (a.periodoDias ?? 0) - (b.periodoDias ?? 0))
+  .map((p, i) => ({
+    code: p.recarga.code,
+    name: p.recarga.name,
+    credits: p.recarga.creditos,
+    priceClp: p.recarga.priceClp,
+    priceUsd: p.recarga.priceUsd,
+    order: 30 + i,
+    planCode: p.code,
+  }));
+if (CREDIT_PACKS.length !== CRED.planes.filter((p) => p.priceClp > 0).length) {
+  throw new Error(
+    `El catálogo tiene ${CRED.planes.filter((p) => p.priceClp > 0).length} planes de pago y ${CREDIT_PACKS.length} recargas. ` +
+      "Cada plan de pago necesita SU recarga: sin ella, su cliente no tiene nada que comprar cuando se le acaban los créditos.",
+  );
+}
 
 // V2-0 — packs de CONVERSACIONES (type "conversation"), por marca conversia. Precios
 // corregidos por el cálculo a máximo uso (CONVERSIA_V2.md §2.1): ≥ ~$200/conv para no
@@ -172,7 +202,22 @@ async function main() {
     const isPublicFinal = vivo ? existente.isPublic : p.isPublic;
     await prisma.plan.upsert({
       where: { code: p.code },
-      update: { name: p.name, priceClp: p.priceClp, priceUsd: p.priceUsd, order: p.order, limits: p.limits, features: p.features, isPublic: isPublicFinal, brand: p.brand, active: activeFinal },
+      update: {
+        name: p.name,
+        priceClp: p.priceClp,
+        priceUsd: p.priceUsd,
+        order: p.order,
+        limits: p.limits,
+        features: p.features,
+        isPublic: isPublicFinal,
+        brand: p.brand,
+        active: activeFinal,
+        // Solo se escriben si ESTE plan los define. Un `?? 30` acá le borraría los 365 días a
+        // un plan anual legado —los rellena la migración— y el motor recurrente le empezaría a
+        // cobrar doce veces al año.
+        ...(p.periodDays === undefined ? {} : { periodDays: p.periodDays }),
+        ...(p.highlight === undefined ? {} : { highlight: p.highlight }),
+      },
       create: { ...p, active },
     });
   }
@@ -204,8 +249,8 @@ async function main() {
     const existente = await prisma.messagePackage.findUnique({ where: { code: p.code }, select: { active: true } }).catch(() => null);
     await prisma.messagePackage.upsert({
       where: { code: p.code },
-      update: { name: p.name, credits: p.credits, priceClp: p.priceClp, priceUsd: p.priceUsd, order: p.order, active: existente?.active === true, brand: "conversia", type: "credit" },
-      create: { code: p.code, name: p.name, credits: p.credits, priceClp: p.priceClp, priceUsd: p.priceUsd, order: p.order, active: false, brand: "conversia", type: "credit" },
+      update: { name: p.name, credits: p.credits, priceClp: p.priceClp, priceUsd: p.priceUsd, order: p.order, active: existente?.active === true, brand: "conversia", type: "credit", planCode: p.planCode },
+      create: { code: p.code, name: p.name, credits: p.credits, priceClp: p.priceClp, priceUsd: p.priceUsd, order: p.order, active: false, brand: "conversia", type: "credit", planCode: p.planCode },
     });
   }
   console.log(`✔ ${CREDIT_PACKS.length} packs de Créditos IA (INACTIVOS — opción B del §5, IVA incluido)`);

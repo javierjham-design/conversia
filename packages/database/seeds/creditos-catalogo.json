@@ -1,24 +1,16 @@
 {
-  "_doc": "CRE 2 — catálogo de Créditos IA. PRECIOS VIGENTES: plan Base y prueba del 28-oct-2026; packs con bono del 29-oct-2026 (docs/PROMPT_PACKS_FLOW_TARJETA_CREDITO.md §1). Precios CON IVA INCLUIDO. El criterio del precio es el VALOR PARA EL CLIENTE, calibrado para que una cuenta con el uso real de Digital-Dent en septiembre-2026 (30,8M tokens · 3.042 respuestas · 3.172 créditos) pague ~$200.000 al mes → plan Base ($24.990) + 7 recargas básicas ($24.990 c/u) = $199.920, o con el pack de $149.900 entre $175.000 y $200.000. La regla de ganancia mínima de 300% sigue vigente como PISO y la cumple todo, incluido el plan Base (313%). Lo verifica apps/api/test/creditos-catalogo.spec.ts; si se cambia un precio acá y deja de cumplir el piso, o el bono declarado deja de coincidir con el que dan el precio y los créditos, ese test se cae.",
+  "_doc": "CATÁLOGO v3 — PLANES PREPAGADOS (decisión del dueño, 30-nov-2026). PRECIOS CON IVA INCLUIDO. El catálogo son TRES planes y, para cada plan, SU PROPIA recarga de 400 créditos: Mensual $34.990 (400 créditos / 30 días, recarga $34.990), Bimestral $69.990 (800 / 60 días, recarga $34.990) y Trimestral $74.990 (1.200 / 90 días, recarga $24.990). El plan Base de $24.990 DESAPARECE: «$24.990» solo existe como precio de la recarga del trimestral. Los créditos de cada plan se entregan de una vez, con vigencia igual al período, y lo que sobra al final del período vence. NO hay packs de volumen y NO se agregan planes después (D2 del §8 de docs/PROMPT_PLANES_PREPAGO.md). El criterio del precio es recuperar la pauta de Meta dentro del primer mes: con un mensual de $24.990 no ocurre a ningún precio, así que el primer pago se separa del precio mensual con un trimestral prepagado por defecto. La regla de ganancia mínima de 300% sobre costo sigue siendo el PISO y la cumple todo menos el trimestral, que queda en 297% con una excepción declarada y aceptada por el dueño (§8 D1). Lo verifica apps/api/test/creditos-catalogo.spec.ts; si se cambia un precio acá y deja de cumplir el piso, o aparece un cuarto plan o un pack, ese test se cae.",
   "supuestos": {
     "costoPorCreditoClp": 2.1,
     "comisionFlowPct": 3.81,
     "costoFijoPorClienteClp": 3500,
+    "_costoFijo": "es por MES de servicio: en un plan se multiplica por los meses del período (periodoDias/30). Un trimestral carga tres meses de costo fijo, no uno — contarlo una sola vez hacía parecer que el trimestral deja 418% cuando deja 297%. Las recargas no cargan costo fijo: el cliente ya lo paga en su plan.",
     "ivaPct": 19,
     "_creditosPorConversacion": "MEDIDO (29-oct-2026), ya no supuesto: Digital-Dent en septiembre tuvo 3.042 respuestas con IA en 727 conversaciones y 3.172 créditos → 4,36 créditos por conversación. Se redondea a 4,5 HACIA ARRIBA (el costo conservador es el alto: el saldo dura algo más de lo prometido, nunca menos). Tiene que coincidir con CREDITOS_POR_CONVERSACION_POR_DEFECTO de packages/agents/src/credit-estimate.ts; hay un test que lo exige.",
     "creditosPorConversacion": 4.5,
     "gananciaMinimaPct": 300
   },
   "planes": [
-    {
-      "code": "conversia_creditos_base",
-      "name": "Base",
-      "priceClp": 24990,
-      "priceUsd": 25,
-      "order": 11,
-      "creditos": 300,
-      "esPlanBase": true
-    },
     {
       "code": "conversia_creditos_trial",
       "name": "Prueba",
@@ -28,55 +20,73 @@
       "creditos": 0,
       "regaloBienvenida": 200,
       "trial": true
+    },
+    {
+      "code": "conversia_creditos_base",
+      "name": "Mensual",
+      "priceClp": 34990,
+      "priceUsd": 37,
+      "order": 11,
+      "creditos": 400,
+      "periodoDias": 30,
+      "esPlanBase": true,
+      "recarga": {
+        "code": "conversia-rec-mensual",
+        "name": "Recarga 400 créditos · Mensual",
+        "creditos": 400,
+        "priceClp": 34990,
+        "priceUsd": 37
+      }
+    },
+    {
+      "code": "conversia_creditos_bimestral",
+      "name": "Bimestral",
+      "priceClp": 69990,
+      "priceUsd": 74,
+      "order": 12,
+      "creditos": 800,
+      "periodoDias": 60,
+      "recarga": {
+        "code": "conversia-rec-bimestral",
+        "name": "Recarga 400 créditos · Bimestral",
+        "creditos": 400,
+        "priceClp": 34990,
+        "priceUsd": 37
+      }
+    },
+    {
+      "code": "conversia_creditos_trimestral",
+      "name": "Trimestral",
+      "priceClp": 74990,
+      "priceUsd": 79,
+      "order": 13,
+      "creditos": 1200,
+      "periodoDias": 90,
+      "destacado": true,
+      "excepcionPiso": {
+        "minimoPct": 290,
+        "motivo": "decisión del dueño 30-nov-2026: precio redondo del plan de entrada; 297% con el fijo × 3 meses. Es el plan que hace que la pauta de Meta se recupere en el primer pago, y subirlo a $75.990 para llegar a 301% no cambia el margen de forma material pero sí rompe el precio redondo."
+      },
+      "recarga": {
+        "code": "conversia-rec-trimestral",
+        "name": "Recarga 400 créditos · Trimestral",
+        "creditos": 400,
+        "priceClp": 24990,
+        "priceUsd": 26
+      }
     }
   ],
-  "packs": [
-    {
-      "code": "conversia-cred-420",
-      "name": "Recarga 420 créditos",
-      "credits": 420,
-      "priceClp": 24990,
-      "priceUsd": 25,
-      "order": 30,
-      "bonoPct": 0,
-      "esRecargaBasica": true
-    },
-    {
-      "code": "conversia-cred-880",
-      "name": "Pack 880 créditos",
-      "credits": 880,
-      "priceClp": 49900,
-      "priceUsd": 52,
-      "order": 31,
-      "bonoPct": 5,
-      "masElegido": true
-    },
-    {
-      "code": "conversia-cred-1850",
-      "name": "Pack 1.850 créditos",
-      "credits": 1850,
-      "priceClp": 99900,
-      "priceUsd": 105,
-      "order": 32,
-      "bonoPct": 10
-    },
-    {
-      "code": "conversia-cred-2900",
-      "name": "Pack 2.900 créditos",
-      "credits": 2900,
-      "priceClp": 149900,
-      "priceUsd": 157,
-      "order": 33,
-      "bonoPct": 15,
-      "mejorPrecio": true
-    }
-  ],
+  "packs": [],
   "packsEliminados": {
-    "_doc": "Packs que NO se siembran. Los de 1.150/2.500/5.000/11.000/20.000 salieron en la primera calibración por no cumplir el 300%. Los de 1.000/3.000/6.000/8.500/16.000 son los del catálogo del 27-oct, que el dueño eliminó el 28-oct al pasar al criterio de valor porque su descuento por volumen (hasta 79%) premiaba justo al cliente que más cuesta. El 29-oct los packs VOLVIERON, pero con un bono CHICO (5/10/15%) en vez de un descuento grande: así un cliente del tamaño de Digital-Dent sigue pagando entre $175.000 y $200.000 al mes. Esta lista queda para que los tamaños viejos —los del descuento grande— no puedan reaparecer.",
+    "_doc": "Packs que NO se siembran. Los de 1.150/2.500/5.000/11.000/20.000 salieron en la primera calibración por no cumplir el 300%. Los de 1.000/3.000/6.000/8.500/16.000 son los del catálogo del 27-oct, que el dueño eliminó el 28-oct al pasar al criterio de valor porque su descuento por volumen (hasta 79%) premiaba justo al cliente que más cuesta. 30-NOV-2026: el dueño cerró el catálogo en tres planes con su recarga, así que los CUATRO packs del 29-oct (420/880/1.850/2.900) también se eliminan. No hay packs de volumen ni se agregan planes. Esta lista queda para que ningún tamaño viejo pueda reaparecer.",
     "creditos": [
+      420,
+      880,
       1000,
       1150,
+      1850,
       2500,
+      2900,
       3000,
       5000,
       6000,
@@ -87,12 +97,9 @@
     ]
   },
   "recargaAutomatica": {
-    "_doc": "Default del tope mensual de la recarga automática, editable por el cliente. Son 10 recargas: con el uso de Digital-Dent en septiembre hacían falta 7, así que el tope viejo (3 recargas) habría cortado el servicio a mitad de mes.",
-    "topeMensualClp": 249900,
-    "recargasEquivalentes": 10
-  },
-  "packsBono": {
-    "_doc": "El bono es el porcentaje de créditos EXTRA respecto de la recarga básica al mismo precio por crédito. No se guarda en la base: se calcula desde el precio y los créditos, así no puede mentir (un bono guardado a mano se desincroniza del precio en la primera edición). El campo `bonoPct` de cada pack es la INTENCIÓN del dueño, y un test exige que coincida con el bono que de verdad dan su precio y sus créditos.",
-    "toleranciaPuntos": 0.6
+    "_doc": "El tope ya NO es un número único en pesos: cada plan tiene su propia recarga a su propio precio, así que el tope se calcula al contratar como recargasPorDefecto × precio de la recarga del plan ($69.980 en mensual y bimestral, $49.980 en trimestral). El cliente lo puede subir hasta recargasMaximas. Bajó de 10 recargas por defecto a 2: diez recargas de golpe son hasta $349.900 al mes cobrados sin que nadie los mire, y el cliente que de verdad necesita siete las autoriza a mano.",
+    "recargasPorDefecto": 2,
+    "recargasMaximas": 10,
+    "umbralCreditos": 50
   }
 }

@@ -22,12 +22,37 @@ export type PlanPrepago = {
   priceClp: unknown;
   priceUsd: unknown;
   features: unknown;
+  /** v3 — días que dura el período (30/60/90). Ausente en los planes legados: valen 30. */
+  periodDays?: unknown;
 };
+
+/** Días del período de un plan. 30 si no lo declara, que es lo que valía todo hasta v3. */
+export function diasDelPeriodo(plan: PlanPrepago): number {
+  const n = Number(plan.periodDays);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 30;
+}
 
 /** Unidad en la que cobra el plan de prepago que está en venta. */
 export type UnidadPrepago = "conversation" | "credit";
 
-export const PLAN_CREDITOS = "conversia_creditos_base";
+/**
+ * Los TRES planes de Créditos IA del catálogo v3, EN ORDEN DE PERÍODO (30/60/90 días).
+ *
+ * El orden importa: es el que decide cuál se cotiza cuando hay que mostrar UN precio y el
+ * mensual está apagado. El catálogo quedó cerrado en estos tres (decisión del dueño del
+ * 30-nov-2026): no hay packs de volumen ni se agregan planes, y el test del catálogo lo exige.
+ */
+export const PLANES_CREDITOS = [
+  "conversia_creditos_base", // Mensual, 30 días — el plan de ENTRADA
+  "conversia_creditos_bimestral", // 60 días
+  "conversia_creditos_trimestral", // 90 días
+] as const;
+
+/**
+ * El plan de ENTRADA de Créditos IA: el mensual. Conserva el código `..._base` a propósito —
+ * hay suscripciones vivas apuntando a él y renombrarlo las dejaría sin plan.
+ */
+export const PLAN_CREDITOS = PLANES_CREDITOS[0];
 export const PLAN_CONVERSACIONES = "conversia_v2_base";
 
 type LectorDePlanes = {
@@ -46,10 +71,40 @@ type LectorDePlanes = {
 export async function planDePrepagoEnVenta(
   db: LectorDePlanes,
 ): Promise<{ plan: PlanPrepago; unit: UnidadPrepago } | null> {
-  const creditos = await db.plan.findUnique({ where: { code: PLAN_CREDITOS } }).catch(() => null);
-  if (creditos?.active === true) return { plan: creditos, unit: "credit" };
+  // v3 — se recorren los TRES planes de créditos en orden de período, no solo el mensual.
+  // Si el dueño enciende el trimestral y todavía no el mensual, «el plan en venta» es el
+  // trimestral: mirar un único código devolvía null y el simulador le decía al cliente que no
+  // había nada que contratar habiendo un plan a la venta.
+  for (const code of PLANES_CREDITOS) {
+    const p = await db.plan.findUnique({ where: { code } }).catch(() => null);
+    if (p?.active === true) return { plan: p, unit: "credit" };
+  }
   const conversaciones = await db.plan.findUnique({ where: { code: PLAN_CONVERSACIONES } }).catch(() => null);
   if (conversaciones?.active === true) return { plan: conversaciones, unit: "conversation" };
+  return null;
+}
+
+/**
+ * TODOS los planes de prepago en venta, ordenados por período.
+ *
+ * Es lo que necesita una página de precios o el bot vendedor: los tres planes para elegir, no
+ * «el» plan. `planDePrepagoEnVenta` sigue existiendo aparte porque el simulador y la migración
+ * necesitan exactamente uno —hay que cotizarle UN precio al cliente que migra— y un guardián
+ * del test de grandfathering exige que esos tres bloques lo resuelvan por ese helper.
+ */
+export async function planesDePrepagoEnVenta(
+  db: LectorDePlanes,
+): Promise<{ planes: PlanPrepago[]; unit: UnidadPrepago } | null> {
+  const creditos: PlanPrepago[] = [];
+  for (const code of PLANES_CREDITOS) {
+    const p = await db.plan.findUnique({ where: { code } }).catch(() => null);
+    if (p?.active === true) creditos.push(p);
+  }
+  if (creditos.length > 0) {
+    return { planes: creditos.sort((a, b) => diasDelPeriodo(a) - diasDelPeriodo(b)), unit: "credit" };
+  }
+  const conversaciones = await db.plan.findUnique({ where: { code: PLAN_CONVERSACIONES } }).catch(() => null);
+  if (conversaciones?.active === true) return { planes: [conversaciones], unit: "conversation" };
   return null;
 }
 

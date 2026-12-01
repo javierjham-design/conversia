@@ -42,16 +42,36 @@ export class PublicController {
       where: { isPublic: true, active: true, brand: b },
       orderBy: { order: "asc" },
     });
-    return plans.map((p) => ({
-      code: p.code,
-      name: p.name,
-      priceClp: Number(p.priceClp),
-      priceUsd: Number(p.priceUsd),
-      interval: p.interval,
-      order: p.order,
-      limits: (p.limits ?? {}) as Record<string, number>,
-      features: (p.features ?? {}) as Record<string, unknown>,
-    }));
+    // v3 — LA RECARGA DE CADA PLAN VIAJA DENTRO DEL PLAN. La página de precios tiene que poder
+    // decir «1.200 créditos para 3 meses, y si se te acaban antes la recarga de 400 te sale
+    // $24.990» en la misma tarjeta, y el precio de esa recarga depende del plan. Mandarla
+    // aparte obligaba a la web a cruzar dos listas por su cuenta, que es como una tarjeta
+    // termina mostrando el precio de la recarga de otro plan.
+    const recargas = await this.prisma.admin.messagePackage.findMany({
+      where: { active: true, brand: b, type: "credit", planCode: { in: plans.map((x) => x.code) } },
+      select: { code: true, name: true, credits: true, priceClp: true, priceUsd: true, planCode: true },
+    });
+    const recargaDelPlan = new Map(recargas.filter((r) => r.planCode).map((r) => [r.planCode as string, r]));
+    return plans.map((p) => {
+      const r = recargaDelPlan.get(p.code);
+      return {
+        code: p.code,
+        name: p.name,
+        priceClp: Number(p.priceClp),
+        priceUsd: Number(p.priceUsd),
+        interval: p.interval,
+        /** Días que dura el período: 30, 60 o 90. De acá sale «cuánto dura lo que pagué». */
+        periodDays: p.periodDays,
+        /** ¿Es el plan que la página destaca? Lo decide el dato, no la web. */
+        highlight: p.highlight,
+        order: p.order,
+        limits: (p.limits ?? {}) as Record<string, number>,
+        features: (p.features ?? {}) as Record<string, unknown>,
+        recarga: r
+          ? { code: r.code, name: r.name, credits: r.credits, priceClp: Number(r.priceClp), priceUsd: Number(r.priceUsd) }
+          : null,
+      };
+    });
   }
 
   /**
@@ -79,7 +99,17 @@ export class PublicController {
     // en una columna aparte se desincroniza del precio en la primera edición del super admin,
     // y entonces la página de precios promete un extra que el pack no da. La referencia es la
     // recarga básica, que en este listado es el pack más barato (`order` asc, precio asc).
-    const bonos = bonoDePacks(packs.map((p) => ({ credits: p.credits, priceClp: Number(p.priceClp) })));
+    // v3 (30-nov-2026) — EL BONO YA NO EXISTE EN CRÉDITOS, y dejarlo era peor que quitarlo.
+    // Los packs de volumen se eliminaron: lo que queda son las TRES recargas, todas de 400
+    // créditos, a distinto precio según el plan. `bonoDePacks` toma como referencia el primer
+    // pack de la lista (viene por `order`), y con las recargas el orden por `order` ya NO
+    // coincide con el de precio: la del trimestral es la última y la más barata. Así que le
+    // habría calculado al trimestral un «+40% de créditos extra» que no da — los 400 créditos
+    // son los mismos, lo que cambia es lo que cuestan. Una página de precios prometiendo un
+    // extra inexistente es exactamente lo que el bono calculado venía a evitar.
+    //
+    // En la unidad vieja (conversaciones) el bono sigue como estaba.
+    const bonos = unit === "credit" ? [] : bonoDePacks(packs.map((p) => ({ credits: p.credits, priceClp: Number(p.priceClp) })));
     return packs.map((p, i) => ({
       code: p.code,
       name: p.name,
@@ -88,8 +118,9 @@ export class PublicController {
       priceUsd: Number(p.priceUsd),
       order: p.order,
       unit,
-      /** Créditos extra respecto de la recarga básica, en %. 0 = sin bono que anunciar. */
-      bonoPct: unit === "credit" ? bonos[i] : 0,
+      /** v3 — a qué plan pertenece esta recarga. `null` en los packs legados. */
+      planCode: p.planCode ?? null,
+      ...(unit === "credit" ? {} : { bonoPct: bonos[i] }),
       creditosPorConversacion: CREDITOS_POR_CONVERSACION_POR_DEFECTO,
     }));
   }

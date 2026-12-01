@@ -1,4 +1,4 @@
-import { PREFIJO_ORDEN_RECARGA } from "@conversia/agents";
+import { PREFIJO_ORDEN_RECARGA, topeMensualPorDefecto } from "@conversia/agents";
 import type { SubscriptionProvider } from "./subscription-billing/provider";
 
 /**
@@ -246,8 +246,15 @@ export async function runAutoRecharge(
   const candidatos = await port.listCandidates();
   for (const c of candidatos) {
     const pack = c.cfg.packCode ? await port.packOf(c.cfg.packCode) : null;
+    // v3 — TOPE POR DEFECTO ATADO AL PRECIO DE LA RECARGA. Una config sin tope guardado llega
+    // acá con 0 (el puerto ya no inventa $249.900), y 0 significaría «nunca cobrar»: el bot se
+    // quedaría mudo en silencio, que es justo lo que no puede pasar. Así que si no hay tope
+    // propio se usan `RECARGAS_POR_DEFECTO` recargas del pack que de verdad se va a cobrar.
+    // Antes el número era fijo, y con cada plan teniendo su recarga a su precio los mismos
+    // $249.900 autorizaban nueve cobros en un plan y diez en otro.
+    const cfg = c.cfg.monthlyCapClp > 0 ? c.cfg : { ...c.cfg, monthlyCapClp: topeMensualPorDefecto(pack?.priceClp ?? 0) };
     const decision = decidirRecarga({
-      cfg: c.cfg,
+      cfg,
       saldo: await port.balanceOf(c.organizationId),
       precioClp: pack?.priceClp ?? 0,
       gastadoEsteMesClp: await port.spentThisMonth(c.organizationId, now),
@@ -287,7 +294,7 @@ export async function runAutoRecharge(
       // recargar a mano antes de quedarse sin bot.
       if (await port.firstTimeThisMonth(`cap:${c.organizationId}:${now.getUTCFullYear()}-${now.getUTCMonth()}`)) {
         await port
-          .notify(c.organizationId, "recharge_cap_reached", { monthlyCapClp: c.cfg.monthlyCapClp })
+          .notify(c.organizationId, "recharge_cap_reached", { monthlyCapClp: cfg.monthlyCapClp })
           .catch(() => undefined);
       }
       continue;

@@ -70,16 +70,30 @@ const num = (x) => (x == null ? 0 : typeof x === "object" && typeof x.toNumber =
 let problemas = 0;
 const avisos = [];
 
-/** Catálogo: el precio al que se vende un crédito sale de la recarga básica, no de acá. */
+/**
+ * Catálogo: el precio al que se vende un crédito sale de la recarga, no de acá.
+ *
+ * v3 (30-nov-2026) — YA NO HAY UN PRECIO ÚNICO POR CRÉDITO. Cada plan tiene su recarga de 400
+ * créditos a su propio precio ($34.990 el mensual y el bimestral, $24.990 el trimestral), así
+ * que «cuánto vale un crédito» depende del plan del cliente. La referencia que se informa es
+ * la del plan de ENTRADA (el mensual), y se devuelve además el rango para que el informe no dé
+ * a entender que hay un solo número cuando no lo hay.
+ */
 function precioDelCredito() {
   const cat = JSON.parse(readFileSync(join(here, "..", "seeds", "creditos-catalogo.json"), "utf-8"));
-  const recarga = cat.packs.find((p) => p.esRecargaBasica) ?? cat.packs[0];
+  const conRecarga = (cat.planes ?? []).filter((p) => p.recarga);
+  const entrada = conRecarga.find((p) => p.esPlanBase) ?? conRecarga[0];
+  const porCredito = (r) => Math.round((r.priceClp / r.creditos) * 100) / 100;
+  const precios = conRecarga.map((p) => porCredito(p.recarga));
   return {
-    precioCreditoClp: recarga ? Math.round((recarga.priceClp / recarga.credits) * 100) / 100 : 0,
-    recarga: recarga?.code ?? "(sin recarga en el catálogo)",
+    precioCreditoClp: entrada ? porCredito(entrada.recarga) : 0,
+    recarga: entrada?.recarga?.code ?? "(sin recarga en el catálogo)",
+    /** Rango real, porque el precio por crédito depende del plan. */
+    precioCreditoMinClp: precios.length ? Math.min(...precios) : 0,
+    precioCreditoMaxClp: precios.length ? Math.max(...precios) : 0,
     costoSupuesto: Number(cat.supuestos?.costoPorCreditoClp ?? 0),
     gananciaMinimaPct: Number(cat.supuestos?.gananciaMinimaPct ?? 300),
-    codigos: cat.packs.map((p) => p.code),
+    codigos: conRecarga.map((p) => p.recarga.code),
   };
 }
 

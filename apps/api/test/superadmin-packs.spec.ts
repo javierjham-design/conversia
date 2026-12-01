@@ -16,11 +16,32 @@ import { leerSupuestosDeCosto } from "../src/platform/supuestos-de-costo";
  * Lo que se prueba acá es lo que hace que "la misma cuenta que el test" sea literal: que el
  * endpoint lea los MISMOS supuestos del MISMO archivo, y que con ellos rechace lo que tiene
  * que rechazar.
+ *
+ * v3 (30-nov-2026) — LA REGLA DE ORDEN CAMBIÓ DE ALCANCE, y conviene entender por qué antes de
+ * tocarla. Decía que un pack más caro nunca puede rendir menos créditos por peso, porque si
+ * no al cliente le conviene comprar el chico varias veces. Eso supone que el cliente PUEDE
+ * elegir. Con el catálogo v3 cada plan tiene su propia recarga y solo puede comprar la suya:
+ * las tres son de 400 créditos y la del trimestral cuesta $24.990 contra $34.990, o sea que la
+ * más barata rinde más por peso A PROPÓSITO — es el argumento para elegir el trimestral.
+ * Aplicada entre planes, la regla rechazaba el catálogo que el dueño acaba de aprobar. Ahora
+ * compara solo dentro de la misma bolsa (`planCode`), y los packs legados —que sí son
+ * alternativas entre sí— siguen protegidos igual.
  */
+
+interface RecargaJson {
+  code: string;
+  name: string;
+  creditos: number;
+  priceClp: number;
+}
 
 const catalogo = JSON.parse(
   readFileSync(join(__dirname, "..", "..", "..", "packages", "database", "seeds", "creditos-catalogo.json"), "utf-8"),
-) as { supuestos: Record<string, number>; packs: Array<{ code: string; credits: number; priceClp: number }> };
+) as {
+  supuestos: Record<string, number>;
+  planes: Array<{ code: string; priceClp: number; recarga?: RecargaJson }>;
+  packs: Array<{ code: string; credits: number; priceClp: number }>;
+};
 
 describe("los supuestos que usa el endpoint son los del catálogo", () => {
   it("se leen del mismo archivo, campo por campo", () => {
@@ -44,47 +65,63 @@ describe("los supuestos que usa el endpoint son los del catálogo", () => {
 
 describe("qué deja guardar y qué no", () => {
   const s = leerSupuestosDeCosto() as SupuestosDeCosto;
-  const otros = catalogo.packs.map((p) => ({ code: p.code, credits: p.credits, priceClp: p.priceClp }));
 
-  it("los cuatro packs sembrados pasan la validación del endpoint", () => {
+  /** Las tres recargas del catálogo v3, cada una con el plan al que pertenece. */
+  const recargas = catalogo.planes
+    .filter((p) => p.recarga)
+    .map((p) => ({ code: p.recarga!.code, credits: p.recarga!.creditos, priceClp: p.recarga!.priceClp, planCode: p.code }));
+
+  it("hay tres recargas y ninguna pack suelto que validar", () => {
+    expect(recargas).toHaveLength(3);
+    expect(catalogo.packs).toEqual([]);
+  });
+
+  it("las TRES recargas sembradas pasan la validación del endpoint", () => {
     // Si no pasaran, el dueño no podría ni volver a guardar lo que ya está vendido.
-    for (const p of otros) {
-      expect(problemaDelPack({ pack: p, otros, s }), p.code).toBeNull();
+    for (const r of recargas) {
+      expect(problemaDelPack({ pack: r, otros: recargas, s }), r.code).toBeNull();
     }
   });
 
+  it("la recarga más barata rinde MÁS por peso, y eso ya no es «orden roto»", () => {
+    // Es la prueba de que el cambio de alcance era necesario y no una concesión: con la regla
+    // vieja, guardar cualquiera de las tres recargas fallaba.
+    const porPeso = recargas.map((r) => r.credits / r.priceClp);
+    expect(Math.max(...porPeso)).toBeGreaterThan(Math.min(...porPeso));
+    const trimestral = recargas.find((r) => r.planCode === "conversia_creditos_trimestral")!;
+    expect(trimestral.credits / trimestral.priceClp).toBe(Math.max(...porPeso));
+    expect(problemaDelPack({ pack: trimestral, otros: recargas, s })).toBeNull();
+  });
+
   it("un cero de más en los créditos se rechaza, con el precio mínimo en el mensaje", () => {
-    const pack = { code: "conversia-cred-880", credits: 8800, priceClp: 49_900 };
-    const problema = problemaDelPack({ pack, otros, s });
+    const pack = { ...recargas[0], credits: recargas[0].credits * 10 };
+    const problema = problemaDelPack({ pack, otros: recargas, s });
     expect(problema).toBe("bajo_el_piso");
     const msg = explicarProblemaDelPack(problema!, pack, s);
     expect(msg).toContain("precio mínimo");
     expect(msg).toContain(`${s.gananciaMinimaPct}%`);
   });
 
-  it("un pack grande que rinde menos por peso se rechaza (es una trampa para el cliente)", () => {
+  it("DENTRO de una bolsa, un pack grande que rinde menos por peso se sigue rechazando", () => {
+    // Los packs legados no tienen `planCode`: son alternativas entre sí y la trampa original
+    // sigue siendo una trampa. Esta es la prueba de que bajar el alcance no apagó la regla.
+    const otros = [{ code: "legado-420", credits: 420, priceClp: 24_990 }];
     const pack = { code: "nuevo", credits: 1900, priceClp: 199_900 };
     expect(problemaDelPack({ pack, otros, s })).toBe("orden_roto");
   });
-});
 
-describe("el código del pack admite los códigos que están vendidos de verdad", () => {
-  // El regex del endpoint pedía `^[a-z0-9_]+$` y TODOS los códigos reales llevan guión: la
-  // pantalla no podía crear ni renombrar un pack al formato que usa el catálogo, y el 400
-  // hablaba de guiones bajos, así que ni se entendía el motivo.
-  const regex = /^[a-z0-9_-]+$/;
-
-  it("acepta los códigos del catálogo", () => {
-    for (const p of catalogo.packs) expect(regex.test(p.code), p.code).toBe(true);
+  it("una recarga de OTRO plan no entra en la comparación de orden", () => {
+    // El mismo pack trampa, pero declarado como recarga de un plan: no se compara con los
+    // legados porque ningún comprador puede elegir entre los dos.
+    const otros = [{ code: "legado-420", credits: 420, priceClp: 24_990 }];
+    const pack = { code: "nuevo", credits: 1900, priceClp: 199_900, planCode: "conversia_creditos_trimestral" };
+    expect(problemaDelPack({ pack, otros, s })).toBeNull();
   });
 
-  it("acepta también el formato viejo con guión bajo", () => {
-    expect(regex.test("conversia_sobre_500")).toBe(true);
-  });
-
-  it("sigue rechazando mayúsculas, espacios y puntos", () => {
-    for (const malo of ["Conversia-Cred", "cred 420", "cred.420", "créd-420", ""]) {
-      expect(regex.test(malo), malo).toBe(false);
-    }
+  it("el piso se sigue aplicando aunque la fila esté sola en su bolsa", () => {
+    // Quitar la comparación de orden no puede abrir la puerta por el otro lado: una recarga
+    // sola en su plan sigue teniendo que dejar el 300%.
+    const pack = { code: "regalada", credits: 400, priceClp: 1_000, planCode: "conversia_creditos_base" };
+    expect(problemaDelPack({ pack, otros: [], s })).toBe("bajo_el_piso");
   });
 });

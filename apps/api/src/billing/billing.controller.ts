@@ -3,7 +3,7 @@ import type { Request } from "express";
 import { z } from "zod";
 import { getEnv, brandOf, billingReturnUrls } from "@conversia/config";
 import { leerMuestraConsumoCreditos, leerPromedioDelRubro, messageWalletQuota, raiseException, refillMessageWallet } from "@conversia/database";
-import { AUTO_RECARGA_DEFAULTS, CLP_PER_USD_REF, CREDITOS_POR_CONVERSACION_POR_DEFECTO, MAX_RECARGAS_MES, PREFIJO_ORDEN_RECARGA, bonoDePacks, estimarAlcance, explicarBase, frasePorSaldo, horizonteDeVencimiento } from "@conversia/agents";
+import { AUTO_RECARGA_DEFAULTS, CLP_PER_USD_REF, CREDITOS_POR_CONVERSACION_POR_DEFECTO, MAX_RECARGAS_MES, PREFIJO_ORDEN_RECARGA, bonoDePacks, estimarAlcance, explicarBase, frasePorSaldo, horizonteDeVencimiento, topeMensualPorDefecto } from "@conversia/agents";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
 import { informarHitoCapiApi } from "../common/funnel-capi";
@@ -1210,7 +1210,18 @@ export class BillingController {
     // tope son 10 recargas al mes. El umbral de 20 era "conversaciones". Los valores
     // vienen de `@conversia/agents` para no tenerlos escritos acá Y en el worker.
     const defThreshold = unit === "credit" ? AUTO_RECARGA_DEFAULTS.umbralCreditos : AUTO_RECARGA_DEFAULTS.conversaciones.umbral;
-    const defCap = unit === "credit" ? AUTO_RECARGA_DEFAULTS.topeMensualClp : AUTO_RECARGA_DEFAULTS.conversaciones.topeMensualClp;
+    // v3 — el tope por defecto son DOS recargas del pack que de verdad se va a cobrar, no una
+    // cifra fija. Con el catálogo v3 cada plan tiene su recarga a su precio ($34.990 el
+    // mensual y el bimestral, $24.990 el trimestral), así que los $249.900 de antes eran
+    // nueve recargas para uno y diez para otro: el mismo número en pesos autorizaba una
+    // cantidad distinta de cobros según el plan. Se mira el pack configurado y, si no hay, el
+    // primero de la lista — el mismo que `packCode` ofrece por defecto, para que el tope y el
+    // pack sugeridos no se contradigan.
+    const packSugerido = packs.find((p) => p.code === ar.packCode) ?? packs[0] ?? null;
+    const defCap =
+      unit === "credit"
+        ? topeMensualPorDefecto(Number(packSugerido?.priceClp ?? 0))
+        : AUTO_RECARGA_DEFAULTS.conversaciones.topeMensualClp;
     return {
       unit,
       enabled: ar.enabled === true,
@@ -1313,8 +1324,12 @@ export class BillingController {
       thresholdRemaining:
         d.thresholdRemaining ?? prevAr.thresholdRemaining ?? (unitPut === "credit" ? AUTO_RECARGA_DEFAULTS.umbralCreditos : AUTO_RECARGA_DEFAULTS.conversaciones.umbral),
       packCode: d.packCode ?? prevAr.packCode ?? null,
+      // v3 — mismo criterio que el GET: el default son dos recargas del pack configurado,
+      // cuyo precio ya se resolvió más arriba para validar el techo.
       monthlyCapClp:
-        d.monthlyCapClp ?? prevAr.monthlyCapClp ?? (unitPut === "credit" ? AUTO_RECARGA_DEFAULTS.topeMensualClp : AUTO_RECARGA_DEFAULTS.conversaciones.topeMensualClp),
+        d.monthlyCapClp ??
+        prevAr.monthlyCapClp ??
+        (unitPut === "credit" ? topeMensualPorDefecto(precioPackClp ?? 0) : AUTO_RECARGA_DEFAULTS.conversaciones.topeMensualClp),
       consentAt,
       ...(consentAt && !prevAr.consentAt ? { consentBy: ctx.userId } : prevAr.consentBy ? { consentBy: prevAr.consentBy } : {}),
     };

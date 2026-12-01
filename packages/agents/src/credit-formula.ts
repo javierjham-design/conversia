@@ -114,11 +114,35 @@ export const PREFIJO_ORDEN_RECARGA = "rec-";
 export const AUTO_RECARGA_DEFAULTS = {
   /** Dispara cuando quedan menos de estos créditos. */
   umbralCreditos: 50,
-  /** Tope de gasto al mes: 10 recargas de $24.990. */
-  topeMensualClp: 249_900,
   /** Para las cuentas que todavía cobran por conversación (unidad vieja). */
   conversaciones: { umbral: 20, topeMensualClp: 40_000 },
 } as const;
+
+/**
+ * RECARGAS AL MES QUE AUTORIZA EL TOPE POR DEFECTO.
+ *
+ * Bajó de 10 a 2 el 30-nov-2026, con el catálogo v3. El 10 venía de que el consumo real de
+ * Digital-Dent en septiembre necesitaba 7 recargas, y dejar el tope ahí evitaba cortarle el
+ * servicio a mitad de mes. Pero el tope por defecto no es para el cliente excepcional: son
+ * hasta $349.900 al mes cobrados a una tarjeta sin que nadie los mire, de fábrica, al cliente
+ * que no sabe que existe la pantalla. El que de verdad necesita siete las sube a mano —y
+ * ahora, además, el aviso de tope alcanzado se lo pide— y el techo sigue siendo
+ * `MAX_RECARGAS_MES`.
+ */
+export const RECARGAS_POR_DEFECTO = 2;
+
+/**
+ * Tope mensual POR DEFECTO, en pesos: `RECARGAS_POR_DEFECTO` recargas del plan del cliente.
+ *
+ * Dejó de ser un número fijo porque con el catálogo v3 cada plan tiene SU recarga a SU precio
+ * ($34.990 el mensual y el bimestral, $24.990 el trimestral). Un tope fijo de $249.900
+ * significaba nueve recargas para uno y diez para otro: el mismo número en pesos autoriza una
+ * cantidad distinta de cobros según el plan, que no es lo que el cliente entiende cuando
+ * acepta «dos recargas al mes».
+ */
+export function topeMensualPorDefecto(precioRecargaClp: number): number {
+  return RECARGAS_POR_DEFECTO * Math.max(0, Math.round(precioRecargaClp));
+}
 
 /**
  * TECHO del tope mensual: como máximo estas recargas del pack elegido, al mes.
@@ -129,9 +153,11 @@ export const AUTO_RECARGA_DEFAULTS = {
  * cobros automáticos a su tarjeta. El tope es una protección del cliente, así que no puede
  * depender de que el cliente escriba bien.
  *
- * Es el mismo 10 de la decisión del 28-oct (el consumo real de Digital-Dent en septiembre
- * necesita 7 recargas; con el tope viejo de 3 se le cortaba el servicio a mitad de mes).
- * Expresado en recargas y no en pesos para que siga valiendo con packs de otro precio.
+ * Es el 10 de la decisión del 28-oct (el consumo real de Digital-Dent en septiembre necesita
+ * 7 recargas; con el tope viejo de 3 se le cortaba el servicio a mitad de mes). Desde el
+ * catálogo v3 ya NO coincide con el default, que son `RECARGAS_POR_DEFECTO` (2): este es el
+ * máximo que el cliente puede autorizar, aquel es con cuánto empieza. Expresado en recargas y
+ * no en pesos para que siga valiendo con recargas de otro precio.
  */
 export const MAX_RECARGAS_MES = 10;
 

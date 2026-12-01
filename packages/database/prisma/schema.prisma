@@ -254,6 +254,15 @@ model Plan {
   priceUsdYearly Decimal? @map("price_usd_yearly") @db.Decimal(10, 2)
   priceClpYearly Decimal? @map("price_clp_yearly") @db.Decimal(12, 0)
   interval  String   @default("monthly") // default de cadencia (legacy; la real se elige al suscribir)
+  // v3 (30-nov-2026) — DURACIÓN del período del plan, en días: 30 (Mensual), 60 (Bimestral),
+  // 90 (Trimestral). Es la única fuente de «cuánto dura lo que acabo de pagar»: de acá salen el
+  // `periodEnd` de la suscripción, el vencimiento del cupo de créditos y el próximo cobro. Antes
+  // los 30 días estaban escritos a mano en tres lugares independientes, que es como se
+  // desincronizan. Los planes legados con `interval = "yearly"` quedan en 365.
+  periodDays Int     @default(30) @map("period_days")
+  // El plan que la página pública DESTACA. Es un dato, no una regla en el código: el dueño
+  // cambia cuál se destaca sin tocar la web ni desplegar.
+  highlight Boolean  @default(false)
   trialDays Int      @default(0) @map("trial_days")
   isPublic  Boolean  @default(true) @map("is_public")
   // Marca comercial del plan (F5): "tubot" (actual) o "conversia". El catálogo se filtra
@@ -2347,6 +2356,57 @@ model DraftSession {
   @@map("draft_sessions")
 }
 
+// v3 (30-nov-2026) — COMPRA PAGADA ANTES DE QUE EXISTA LA CUENTA (P4 del catálogo v3): el
+// visitante paga el plan desde /precios, o desde el enlace que le manda el bot vendedor por
+// WhatsApp, y crea la cuenta después con el token que le llega por correo.
+//
+// NO tiene `organization_id` A PROPÓSITO, igual que `draft_sessions` y `webauthn_credentials`:
+// la fila nace antes de que el tenant exista, así que no hay organización a la que aislar. La
+// columna que apunta a la cuenta ya creada se llama `registered_org_id` por eso mismo —
+// `sql/setup.sql` pone RLS sobre TODA tabla con `organization_id` y `verify-rls-coverage.ts`
+// lo exige en CI, pero una política de tenant acá rechazaría el propio checkout público: la
+// app se conecta como `conversia_app`, sin BYPASSRLS, y una fila sin organización no pasa el
+// WITH CHECK. La alternativa —una política que deje ver las filas sin organización— le
+// mostraría a cualquier tenant el correo y el teléfono de todo el que pagó y no se registró.
+//
+// El acceso es por `token` (32 bytes aleatorios) o por el webhook de la pasarela, nunca por
+// listado. `commerceOrder` es único: es lo que hace idempotente el webhook, que Flow reintenta.
+model PendingPurchase {
+  id                String    @id @default(cuid())
+  token             String    @unique
+  planCode          String    @map("plan_code")
+  amountClp         Int       @map("amount_clp")
+  email             String
+  phone             String?
+  businessName      String?   @map("business_name")
+  vertical          String?
+  // Consentimiento de la recarga automática tal como se le mostró. Se guarda el TEXTO, no
+  // solo el sí: la prueba de lo que aceptó es qué decía la casilla, y el texto cambia.
+  autoRecharge      Boolean   @default(false) @map("auto_recharge")
+  consentText       String?   @map("consent_text")
+  // Atribución (M1): de qué anuncio o conversación viene, para el evento Purchase por CAPI.
+  // Se copia a la organización al registrar, así la venta no pierde el origen.
+  ref               String?
+  fbclid            String?
+  ctwaClid          String?   @map("ctwa_clid")
+  utm               Json?
+  provider          String    @default("flow")
+  providerSessionId String?   @map("provider_session_id")
+  commerceOrder     String    @unique @map("commerce_order")
+  // PENDING | PAID | REGISTERED | EXPIRED | REFUND_REQUESTED
+  status            String    @default("PENDING")
+  paidAt            DateTime? @map("paid_at")
+  registeredOrgId   String?   @map("registered_org_id")
+  expiresAt         DateTime  @map("expires_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  @@index([status])
+  @@index([email])
+  @@index([expiresAt])
+  @@map("pending_purchases")
+}
+
 // V2-8 — COLA DE EXCEPCIONES: la consola opera por EXCEPCIÓN (nadie revisa fichas sanas).
 // La generan los módulos V2-1…V2-7 (qa_failed, saldo_gracia, recarga_fallida, numero_salud,
 // hsm_rechazada, coexistence_error, margen_negativo, abandono_alta, canario_degradado). Es
@@ -2441,8 +2501,16 @@ model MessagePackage {
   // V2-0 — tipo de pack: "message" (sobres de plantillas, legacy) o "conversation"
   // (packs de conversaciones del modelo V2). La UI/catálogo filtra por tipo según el plan.
   type     String  @default("message")
+  // v3 (30-nov-2026) — a qué PLAN pertenece esta recarga. Cada plan tiene SU recarga de 400
+  // créditos a SU precio ($34.990 el mensual y el bimestral, $24.990 el trimestral), así que
+  // una recarga solo la puede comprar —o recargar automáticamente— una org suscrita a ese
+  // plan. Sin esta columna el precio de la recarga sería único para todos y un cliente
+  // mensual compraría la del trimestral a $24.990. `null` en los packs legados, que no
+  // pertenecen a ningún plan.
+  planCode String? @map("plan_code")
 
   @@index([brand])
+  @@index([planCode])
   @@map("message_packages")
 }
 

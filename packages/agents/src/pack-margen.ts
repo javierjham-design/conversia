@@ -35,6 +35,22 @@ export function netoSinIva(precioConIva: number, ivaPct: number): number {
 }
 
 /**
+ * COSTO FIJO DE UN PERÍODO COMPLETO. El fijo por cliente es POR MES de servicio, así que un
+ * plan de 90 días carga tres, no uno.
+ *
+ * Sin esto, el trimestral de $74.990 parecía dejar 418% de ganancia —el mismo que el
+ * mensual— cuando deja 297%: se le estaba cobrando un mes de costo fijo por tres meses de
+ * servicio. Y es justo el plan que el dueño eligió destacar, o sea el que más se iba a vender
+ * con el margen mal medido.
+ *
+ * Solo aplica a PLANES. Una recarga no carga fijo: el cliente ya lo paga en su plan.
+ */
+export function costoFijoDelPeriodo(s: SupuestosDeCosto, periodDays: number): number {
+  const dias = Number.isFinite(periodDays) && periodDays > 0 ? periodDays : 30;
+  return s.costoFijoPorClienteClp * (dias / 30);
+}
+
+/**
  * Ganancia sobre el costo, en %: cuántas veces recuperamos lo que gastamos.
  *
  * Devuelve `-Infinity` si el costo sale 0 o negativo (un pack de 0 créditos a precio 0): no
@@ -67,6 +83,12 @@ export interface PackDelCatalogo {
   code: string;
   credits: number;
   priceClp: number;
+  /**
+   * v3 — plan al que pertenece esta recarga, si pertenece a uno. Decide CON QUIÉN se compara
+   * en la regla de orden: solo con los que el mismo comprador podría elegir en su lugar.
+   * `null`/ausente = los packs legados, que forman una sola bolsa entre ellos.
+   */
+  planCode?: string | null;
 }
 
 /**
@@ -83,17 +105,38 @@ export function problemaDelPack(input: {
   /** Los demás packs de la misma marca y unidad, tal como están hoy. */
   otros: PackDelCatalogo[];
   s: SupuestosDeCosto;
+  /**
+   * Piso alternativo, en %, cuando el catálogo declara una EXCEPCIÓN para esta fila
+   * (`excepcionPiso.minimoPct`, con su `motivo`). Sin excepción declarada rige
+   * `s.gananciaMinimaPct`: el piso no se baja sobre la marcha para que algo pase, se baja en
+   * el catálogo, con el motivo escrito y a la vista de quien lo lea después.
+   */
+  pisoPct?: number;
+  /** Días del período, si la fila es un PLAN: el costo fijo se cobra por mes de servicio. */
+  periodDays?: number;
 }): ProblemaDelPack {
   const { pack, s } = input;
   if (!(pack.priceClp > 0) || !(pack.credits > 0)) return "sin_datos";
-  if (gananciaSobreCostoPct({ precioClp: pack.priceClp, creditos: pack.credits, s }) < s.gananciaMinimaPct) {
+  const piso =
+    Number.isFinite(input.pisoPct) && (input.pisoPct as number) > 0 ? (input.pisoPct as number) : s.gananciaMinimaPct;
+  const costoFijoClp = input.periodDays === undefined ? 0 : costoFijoDelPeriodo(s, input.periodDays);
+  if (gananciaSobreCostoPct({ precioClp: pack.priceClp, creditos: pack.credits, costoFijoClp, s }) < piso) {
     return "bajo_el_piso";
   }
-  // El catálogo resultante, ordenado por precio: los créditos por peso tienen que ir
-  // creciendo (o al menos no bajar).
-  const catalogo = [...input.otros.filter((p) => p.code !== pack.code && p.priceClp > 0 && p.credits > 0), pack].sort(
-    (a, b) => a.priceClp - b.priceClp,
-  );
+  // v3 — LA REGLA DE ORDEN SOLO VALE ENTRE OPCIONES QUE EL MISMO COMPRADOR PUEDE ELEGIR.
+  //
+  // Su razón de ser es que al cliente no le convenga comprar el pack chico varias veces en
+  // lugar del grande. Eso exige que pueda elegir. Con el catálogo v3 cada plan tiene SU
+  // recarga y solo puede comprar la suya: las tres son de 400 créditos a $34.990, $34.990 y
+  // $24.990, así que la más barata rinde más por peso A PROPÓSITO — es el argumento para
+  // elegir el trimestral. Compararlas como si fueran alternativas rechazaba el catálogo que
+  // el dueño acaba de aprobar, y "arreglarlo" bajando la regla habría dejado sin protección a
+  // los packs legados, que sí son alternativas entre sí.
+  const mismaBolsa = (p: PackDelCatalogo) => (p.planCode ?? null) === (pack.planCode ?? null);
+  const catalogo = [
+    ...input.otros.filter((p) => p.code !== pack.code && p.priceClp > 0 && p.credits > 0 && mismaBolsa(p)),
+    pack,
+  ].sort((a, b) => a.priceClp - b.priceClp);
   for (let i = 1; i < catalogo.length; i++) {
     const anterior = catalogo[i - 1].credits / catalogo[i - 1].priceClp;
     const actual = catalogo[i].credits / catalogo[i].priceClp;

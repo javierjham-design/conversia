@@ -13,22 +13,90 @@
  *
  * NO se importa el catálogo directamente: es un JSON del paquete de base de datos y
  * arrastrarlo al bundle del navegador mete al cliente precios de planes que no le tocan.
- * Acá van solo los números que la landing muestra.
+ * Acá van solo los números que la web pública muestra.
+ *
+ * CATÁLOGO v3 (30-nov-2026): tres planes prepagados con su propia recarga de 400 créditos.
+ * Ya no hay packs de volumen.
  */
 
-/** Plan Base: lo que se muestra mientras no llegan los precios reales. */
-export const BASE_RESPALDO = { priceClp: 24_990, creditos: 300 } as const;
+/** Una recarga de 400 créditos, con el precio que le toca a su plan. */
+export interface RecargaRespaldo {
+  code: string;
+  name: string;
+  credits: number;
+  priceClp: number;
+}
+
+/** Un plan del catálogo v3, tal como lo muestra la web si la api no contesta. */
+export interface PlanRespaldo {
+  code: string;
+  name: string;
+  priceClp: number;
+  creditos: number;
+  periodDays: number;
+  highlight: boolean;
+  recarga: RecargaRespaldo;
+}
+
+/**
+ * Los TRES planes, en orden de período. El trimestral es el destacado: lo decide el dato
+ * (`highlight`), no la página, para que el dueño pueda cambiarlo sin desplegar.
+ */
+export const PLANES_RESPALDO: readonly PlanRespaldo[] = [
+  {
+    code: "conversia_creditos_base",
+    name: "Mensual",
+    priceClp: 34_990,
+    creditos: 400,
+    periodDays: 30,
+    highlight: false,
+    recarga: { code: "conversia-rec-mensual", name: "Recarga 400 créditos · Mensual", credits: 400, priceClp: 34_990 },
+  },
+  {
+    code: "conversia_creditos_bimestral",
+    name: "Bimestral",
+    priceClp: 69_990,
+    creditos: 800,
+    periodDays: 60,
+    highlight: false,
+    recarga: {
+      code: "conversia-rec-bimestral",
+      name: "Recarga 400 créditos · Bimestral",
+      credits: 400,
+      priceClp: 34_990,
+    },
+  },
+  {
+    code: "conversia_creditos_trimestral",
+    name: "Trimestral",
+    priceClp: 74_990,
+    creditos: 1200,
+    periodDays: 90,
+    highlight: true,
+    recarga: {
+      code: "conversia-rec-trimestral",
+      name: "Recarga 400 créditos · Trimestral",
+      credits: 400,
+      priceClp: 24_990,
+    },
+  },
+] as const;
+
+/**
+ * El plan de ENTRADA (el mensual). Conserva el código `..._base` porque hay suscripciones
+ * vivas apuntando ahí; lo que cambió es el precio y los créditos, no la llave.
+ */
+export const BASE_RESPALDO = { priceClp: 34_990, creditos: 400 } as const;
 
 /** Créditos de regalo de la prueba (los muestra la landing y una pregunta frecuente). */
 export const PRUEBA_RESPALDO_CREDITOS = 200;
 
-/** Packs de recarga, en el orden en que se muestran. `bonoPct` es lo que anuncia la UI. */
-export const PACKS_RESPALDO = [
-  { code: "conversia-cred-420", name: "Recarga 420 créditos", credits: 420, priceClp: 24_990, bonoPct: 0 },
-  { code: "conversia-cred-880", name: "Pack 880 créditos", credits: 880, priceClp: 49_900, bonoPct: 5 },
-  { code: "conversia-cred-1850", name: "Pack 1.850 créditos", credits: 1850, priceClp: 99_900, bonoPct: 10 },
-  { code: "conversia-cred-2900", name: "Pack 2.900 créditos", credits: 2900, priceClp: 149_900, bonoPct: 15 },
-] as const;
+/**
+ * Las recargas, en el orden en que se muestran. Reemplazan a los cuatro packs de volumen, que
+ * el dueño eliminó el 30-nov: todas son de 400 créditos y lo único que cambia es el precio
+ * según el plan, así que acá NO hay bono que anunciar — los 400 créditos son los mismos.
+ */
+export const PACKS_RESPALDO = PLANES_RESPALDO.map((p) => p.recarga);
 
 /**
  * Créditos por conversación del estimador. El servidor lo manda junto con los packs
@@ -37,9 +105,3 @@ export const PACKS_RESPALDO = [
  * adentro.
  */
 export const CREDITOS_POR_CONVERSACION_RESPALDO = 4.5;
-
-/** El pack que la UI destaca como "Más elegido". */
-export const PACK_MAS_ELEGIDO = "conversia-cred-880";
-
-/** El pack que la UI destaca como "Mejor precio por crédito". */
-export const PACK_MEJOR_PRECIO = "conversia-cred-2900";
