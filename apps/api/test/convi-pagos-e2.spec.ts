@@ -33,12 +33,14 @@ const ctxBase = (cobros?: SetupToolCtx["cobros"]): SetupToolCtx => ({
  * cada uno con SU recarga a su propio precio.
  *
  * Está acá porque es lo que rompía: este archivo tenía doblado un solo plan, y el código tenía
- * `conversia_creditos_base` escrito a mano — un plan que el catálogo v3 elimina. Al publicarse
- * los planes nuevos, Convi habría contestado «no pude generar el pago» a todo el que pidiera
- * pagar, y los tests habrían seguido verdes.
+ * `conversia_creditos_base` escrito a mano. Ese código SOBREVIVE en v3 —es el del Mensual—, así
+ * que el daño no era un error visible sino algo peor: Convi mandaba a pagar el MENSUAL a todo el
+ * que pidiera pagar, en silencio, ignorando el Bimestral y el Trimestral (que es el destacado).
+ * El cliente perdía la posibilidad de elegir y el negocio, la venta del plan largo. Con un solo
+ * plan en el doble, los tests seguían verdes.
  */
 const PLANES_V3 = [
-  { code: "conversia_creditos_mensual", name: "Mensual", priceClp: 34990, periodDays: 30, highlight: false, features: { conversationCreditsIncluded: 400 }, recarga: { code: "conversia-rec-mensual", name: "400 créditos", credits: 400, priceClp: 34990 } },
+  { code: "conversia_creditos_base", name: "Mensual", priceClp: 34990, periodDays: 30, highlight: false, features: { conversationCreditsIncluded: 400 }, recarga: { code: "conversia-rec-mensual", name: "400 créditos", credits: 400, priceClp: 34990 } },
   { code: "conversia_creditos_bimestral", name: "Bimestral", priceClp: 69990, periodDays: 60, highlight: false, features: { conversationCreditsIncluded: 800 }, recarga: { code: "conversia-rec-bimestral", name: "400 créditos", credits: 400, priceClp: 34990 } },
   { code: "conversia_creditos_trimestral", name: "Trimestral", priceClp: 74990, periodDays: 90, highlight: true, features: { conversationCreditsIncluded: 1200 }, recarga: { code: "conversia-rec-trimestral", name: "400 créditos", credits: 400, priceClp: 24990 } },
 ];
@@ -96,7 +98,7 @@ describe("el catálogo v3: hay TRES planes, no uno", () => {
   it("verPlanes los lee del catálogo, con su período y su recarga", async () => {
     const cobros = {
       plans: vi.fn(async () => PLANES_V3),
-      overview: vi.fn(async () => ({ plan: { code: "conversia_creditos_mensual" }, periodDays: 30, renovacionAutomatica: true })),
+      overview: vi.fn(async () => ({ plan: { code: "conversia_creditos_base" }, periodDays: 30, renovacionAutomatica: true })),
     } as unknown as SetupToolCtx["cobros"];
     const r = await runSetupTool(prismaFalso, ctxBase(cobros), "verPlanes", {});
     const p = JSON.parse(r!.content);
@@ -124,7 +126,7 @@ describe("generarEnlaceDePago entrega el enlace REAL, no una pantalla", () => {
     const cobros = conCatalogo({
       checkout: vi.fn(async () => ({ url: "https://pago.flow.cl/abc", amount: 34990, currency: "CLP", provider: "flow" })),
     });
-    const r = await runSetupTool(prismaFalso, ctxBase(cobros), "generarEnlaceDePago", { tipo: "plan", planCode: "conversia_creditos_mensual" });
+    const r = await runSetupTool(prismaFalso, ctxBase(cobros), "generarEnlaceDePago", { tipo: "plan", planCode: "conversia_creditos_base" });
     expect(r?.didWrite).toBe(true);
     const payload = JSON.parse(r!.content);
     expect(payload.url).toBe("https://pago.flow.cl/abc");
@@ -145,13 +147,15 @@ describe("generarEnlaceDePago entrega el enlace REAL, no una pantalla", () => {
   });
 
   it("un código de plan que NO está en venta se rechaza con los que sí", async () => {
-    // Era el defecto: había un `conversia_creditos_base` escrito a mano en el código, un plan
-    // que el catálogo v3 elimina. Mandar a pagar un plan inexistente es perder la venta.
+    // El modelo puede inventarse un código, o quedarse con uno que el dueño retiró del catálogo
+    // (`conversia_v2_base` es el de la unidad vieja). Mandar a pagar un plan que no existe es
+    // perder la venta sin que nadie se entere.
     const checkout = vi.fn();
     const cobros = conCatalogo({ checkout });
-    const r = await runSetupTool(prismaFalso, ctxBase(cobros), "generarEnlaceDePago", { tipo: "plan", planCode: "conversia_creditos_base" });
+    const r = await runSetupTool(prismaFalso, ctxBase(cobros), "generarEnlaceDePago", { tipo: "plan", planCode: "conversia_v2_base" });
     expect(r!.isError).toBe(true);
-    expect(r!.content).toContain("conversia_creditos_mensual");
+    // Y dice los que SÍ hay, para que el dueño no quede adivinando.
+    expect(r!.content).toContain("conversia_creditos_trimestral");
     expect(checkout).not.toHaveBeenCalled();
   });
 
@@ -159,7 +163,7 @@ describe("generarEnlaceDePago entrega el enlace REAL, no una pantalla", () => {
     const checkout = vi.fn(async () => ({ url: "https://pago.flow.cl/u", amount: 34990 }));
     const cobros = { plans: vi.fn(async () => [PLANES_V3[0]]), getAutoRecharge: vi.fn(), checkout } as unknown as SetupToolCtx["cobros"];
     await runSetupTool(prismaFalso, ctxBase(cobros), "generarEnlaceDePago", { tipo: "plan" });
-    expect(checkout).toHaveBeenCalledWith({ planCode: "conversia_creditos_mensual" });
+    expect(checkout).toHaveBeenCalledWith({ planCode: "conversia_creditos_base" });
   });
 
   it("un pack sin código usa LA RECARGA DE SU PLAN, no una cualquiera", async () => {
@@ -189,14 +193,14 @@ describe("generarEnlaceDePago entrega el enlace REAL, no una pantalla", () => {
 
   it("SIN proveedor configurado lo dice y lleva a Cobros, en vez de un botón que no lleva a nada", async () => {
     const cobros = conCatalogo({ checkout: vi.fn(async () => ({ amount: 34990 })) });
-    const r = await runSetupTool(prismaFalso, ctxBase(cobros), "generarEnlaceDePago", { tipo: "plan", planCode: "conversia_creditos_mensual" });
+    const r = await runSetupTool(prismaFalso, ctxBase(cobros), "generarEnlaceDePago", { tipo: "plan", planCode: "conversia_creditos_base" });
     expect(JSON.parse(r!.content).sinEnlace).toBe(true);
     expect(r!.actions?.[0]).toMatchObject({ kind: "interno", payload: "/cobros" });
   });
 
   it("si el proveedor falla, el error llega al dueño recortado y NO se inventa un enlace", async () => {
     const cobros = conCatalogo({ checkout: vi.fn(async () => { throw new Error("Flow: tarjeta rechazada"); }) });
-    const r = await runSetupTool(prismaFalso, ctxBase(cobros), "generarEnlaceDePago", { tipo: "plan", planCode: "conversia_creditos_mensual" });
+    const r = await runSetupTool(prismaFalso, ctxBase(cobros), "generarEnlaceDePago", { tipo: "plan", planCode: "conversia_creditos_base" });
     expect(r!.isError).toBe(true);
     expect(r!.content).toContain("tarjeta rechazada");
     expect(r!.actions ?? []).toEqual([]);
