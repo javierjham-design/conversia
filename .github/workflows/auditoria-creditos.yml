@@ -53,11 +53,18 @@ jobs:
           node-version: 20
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # El cliente de Prisma y `@conversia/agents` (de donde sale la MISMA aritmética que cobra:
-      # `creditsForTurn`, `auditarTurno`, `verificarMonedero`). Sin construir agents, el script
-      # importa un `dist` viejo o inexistente.
+      # El cliente de Prisma y los paquetes del monorepo. De `@conversia/agents` sale la MISMA
+      # aritmética que cobra (`creditsForTurn`, `auditarTurno`, `verificarMonedero`), y el script
+      # la importa desde su `dist`: sin construirlo mide con un `dist` viejo o no arranca.
+      #
+      # Se construye TODO con turbo, que es lo que hace el job `build` del CI y por lo tanto lo
+      # único probado en un checkout limpio. `pnpm --filter @conversia/agents build` —que es lo
+      # que había acá— compila agents SOLO, sin sus dependencias: en mi máquina pasó porque los
+      # `dist` de los otros paquetes ya existían, y en el primer disparo real reventó con 200
+      # errores `TS7006 implicitly has an 'any' type` porque no podía resolver sus tipos. El
+      # mismo falso verde por `dist` viejo que ya está escrito en el runbook.
       - run: pnpm --filter @conversia/database db:generate
-      - run: pnpm --filter @conversia/agents build
+      - run: pnpm build
 
       - name: Instalar el CLI de Railway
         run: npm i -g @railway/cli@5
