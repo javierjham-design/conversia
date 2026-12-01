@@ -27,7 +27,7 @@
  * `--dry-run` se acepta por costumbre, pero es el comportamiento por defecto: sin `--aplicar`
  * no se escribe nada.
  */
-import { getAdminPrisma, withTenant } from "@conversia/database";
+import { exigirAislamiento, getAdminPrisma, withTenant } from "@conversia/database";
 import { mapInboundType, mediaPlaceholder, type TipoDeMensaje } from "../src/message-type";
 
 const APLICAR = process.argv.includes("--aplicar");
@@ -79,6 +79,11 @@ async function repararOrg(organizationId: string, slug: string): Promise<Resumen
 }
 
 async function main() {
+  // CORTA si la conexión no aísla por tenant. Corrido con el superusuario en DATABASE_URL,
+  // `withTenant` queda decorativo: el 1-dic-2026 este mismo script informó «25 mensajes» en cada
+  // una de las 14 organizaciones —350— cuando en la base había 25, las mismas 25 catorce veces.
+  await exigirAislamiento("fix-media-types");
+
   console.log(APLICAR ? "=== APLICANDO ===" : "=== SIMULACIÓN (sin --aplicar no escribe nada) ===");
   const admin = getAdminPrisma();
   const orgs = await admin.organization.findMany({
