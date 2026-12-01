@@ -98,6 +98,35 @@ export interface SetupToolCtx {
     /** `GET /billing/me`: qué plan tiene hoy, su período y si renueva. */
     overview(): Promise<any>;
   };
+  /**
+   * E3.f — AVISAR AL DUEÑO. La misma cola de notificaciones que usa el panel.
+   *
+   * Es lo que convierte «no puedo, pídeselo al dueño» en «se lo pedí». Antes Convi contestaba lo
+   * primero y ahí terminaba todo: el operador no tenía forma de pedirlo y el dueño no se enteraba
+   * de que alguien lo necesitaba, así que la tarea quedaba muerta sin que nadie lo supiera.
+   */
+  avisar?: (job: { eventKey: string; userIds: string[]; data: Record<string, unknown> }) => Promise<void>;
+  /**
+   * E3.d — CONVERSACIONES. El MISMO controlador que atiende la Bandeja.
+   *
+   * `enviar` es el mismo `POST /conversations/:id/messages` que usa el panel: encola el saliente,
+   * publica el evento de tiempo real y deja el mensaje con el autor correcto. Una copia acá
+   * mandaría el texto por un camino que no pasa por la cola —el cliente no lo recibiría— o lo
+   * guardaría sin autor, y en la Bandeja aparecería como si lo hubiera escrito el bot.
+   */
+  conversaciones?: {
+    enviar(id: string, body: unknown): Promise<any>;
+    ficha(id: string): Promise<any>;
+  };
+  /** E3.g — CAJA. El mismo `GET /cash/day`, que cierra el día en la hora oficial de Chile. */
+  caja?: {
+    day(date?: string): Promise<any>;
+  };
+  /** E3.g — el resto del panel, siempre el MISMO controlador que la pantalla. */
+  usuarios?: { invite(body: unknown): Promise<any>; roles(): Promise<any> };
+  avisos?: { savePreferences(body: unknown): Promise<any>; test(): Promise<any>; preferences(): Promise<any> };
+  flujos?: { list(): Promise<any>; setActive(id: string, body: unknown): Promise<any> };
+  contactos?: { list(query: unknown): Promise<any>; bulk(body: unknown): Promise<any>; meta(): Promise<any> };
 }
 
 export interface SetupToolResult {
@@ -147,6 +176,65 @@ export function setupToolSpecs(): { read: AIToolSpec[]; write: AIToolSpec[] } {
         description:
           "Saldo de créditos del cliente, cuánto consume por día, para cuántos días le alcanza y si tiene recarga automática activa. Úsalo cuando pregunten por el saldo, por cuánto les queda, o antes de ofrecer una recarga: nunca des un número de memoria.",
         inputJsonSchema: { type: "object", properties: {} },
+      },
+      {
+        name: "verFlujos",
+        description:
+          "Los flujos automáticos del negocio: nombre, si están andando o detenidos, y cuántas veces corrieron. Úsalo antes de activar o pausar uno.",
+        inputJsonSchema: { type: "object", properties: {} },
+      },
+      {
+        name: "buscarContacto",
+        description:
+          "Busca un cliente por nombre o teléfono y devuelve lo que se sabe de él: teléfono, etapa, etiquetas y última actividad. Úsalo cuando pregunten por una persona concreta.",
+        inputJsonSchema: {
+          type: "object",
+          properties: { texto: { type: "string", description: "Nombre o teléfono, aunque sea parcial." } },
+          required: ["texto"],
+        },
+      },
+      {
+        name: "verUltimasPruebas",
+        description:
+          "Las últimas versiones de las instrucciones del asistente: número, estado (borrador o publicada), cuándo y qué cambió. Úsalo para contestar «qué cambió» o antes de restaurar una versión.",
+        inputJsonSchema: { type: "object", properties: {} },
+      },
+      {
+        name: "esperarPruebaReal",
+        description:
+          "Prepara la PRUEBA REAL: devuelve el número al que el dueño tiene que escribirle desde su propio teléfono y queda esperando. Llámala cuando el asistente ya esté publicado y el canal conectado. Si ya respondió alguna vez, lo dice de inmediato. Si todavía no, dile que escriba AHORA y que tú le avisas acá; vuelve a llamarla cuando te diga que ya escribió.",
+        inputJsonSchema: { type: "object", properties: {} },
+      },
+      {
+        name: "verConversacion",
+        description:
+          "El resumen de UNA conversación: quién es el cliente, en qué estado está, si el asistente está atendiendo, su próxima cita y sus últimos pagos. Es un resumen, no el hilo completo. Búscala por id o por teléfono.",
+        inputJsonSchema: {
+          type: "object",
+          properties: {
+            conversacionId: { type: "string" },
+            telefono: { type: "string", description: "Teléfono del cliente, si no tienes el id." },
+          },
+        },
+      },
+      {
+        name: "verCaja",
+        description:
+          "El resumen de la caja del día: cuánto entró, por qué medio y cuántos cobros. Úsalo cuando pregunten por la plata del día. Si piden otro día, pásalo como AAAA-MM-DD.",
+        inputJsonSchema: { type: "object", properties: { fecha: { type: "string", description: "AAAA-MM-DD. Por defecto, hoy." } } },
+      },
+      {
+        name: "pedirAutorizacion",
+        description:
+          "Le pide al dueño (y a los administradores) autorización para algo que quien te habla no puede hacer por su rol. Úsalo SIEMPRE en vez de contestar «no puedo» o «pídeselo al dueño»: le llega un aviso al panel y un correo con tu nombre, qué se necesita y por qué. Di después que ya lo pediste y qué pasa mientras tanto.",
+        inputJsonSchema: {
+          type: "object",
+          properties: {
+            accion: { type: "string", description: "Qué hay que autorizar, en palabras del dueño: «contratar el plan trimestral», «conectar el WhatsApp»." },
+            motivo: { type: "string", description: "Por qué hace falta ahora. Una frase." },
+          },
+          required: ["accion"],
+        },
       },
       {
         name: "verPlanes",
@@ -265,6 +353,135 @@ export function setupToolSpecs(): { read: AIToolSpec[]; write: AIToolSpec[] } {
           type: "object",
           properties: { canalId: { type: "string" }, pausar: { type: "boolean", description: "true pausa, false reanuda" } },
           required: ["pausar"],
+        },
+      },
+      {
+        name: "invitarUsuario",
+        description:
+          "Invita a alguien del equipo a entrar al panel, con el rol que corresponda. Le llega un correo. PIDE CONFIRMACIÓN: le da acceso a los datos de los clientes. Si no sabes qué roles hay, no los inventes: la herramienta los rechaza y te dice los válidos.",
+        inputJsonSchema: {
+          type: "object",
+          properties: {
+            email: { type: "string" },
+            nombre: { type: "string" },
+            rol: { type: "string", description: "Código del rol. Si no lo sabes, mándalo vacío y te digo los que hay." },
+          },
+          required: ["email"],
+        },
+      },
+      {
+        name: "activarOPausarFlujo",
+        description: "Pone a andar o detiene un flujo automático, buscándolo por nombre. Mira verFlujos antes.",
+        inputJsonSchema: {
+          type: "object",
+          properties: { flujo: { type: "string" }, activar: { type: "boolean", description: "true lo pone a andar, false lo detiene" } },
+          required: ["flujo", "activar"],
+        },
+      },
+      {
+        name: "etiquetarContacto",
+        description:
+          "Le pone (o le quita) una etiqueta a un cliente. La etiqueta tiene que existir: si no, te digo las que hay en vez de crear una nueva.",
+        inputJsonSchema: {
+          type: "object",
+          properties: {
+            contacto: { type: "string", description: "Nombre o teléfono del cliente." },
+            etiqueta: { type: "string" },
+            quitar: { type: "boolean", description: "true la quita; por defecto la pone." },
+          },
+          required: ["contacto", "etiqueta"],
+        },
+      },
+      {
+        name: "probarNotificacion",
+        description:
+          "Manda un aviso de prueba al propio usuario, para comprobar que las notificaciones del panel y del teléfono llegan. No le llega a nadie más.",
+        inputJsonSchema: { type: "object", properties: {} },
+      },
+      {
+        name: "configurarNotificaciones",
+        description:
+          "Enciende o apaga el horario silencioso de los avisos. Para la matriz completa de avisos por canal, lleva al dueño a Ajustes: son demasiadas combinaciones para elegirlas por chat.",
+        inputJsonSchema: {
+          type: "object",
+          properties: {
+            horarioSilencioso: { type: "boolean" },
+            desde: { type: "string", description: "HH:MM" },
+            hasta: { type: "string", description: "HH:MM" },
+          },
+          required: ["horarioSilencioso"],
+        },
+      },
+      {
+        name: "eliminarServicio",
+        description:
+          "Da de baja un servicio del negocio, buscándolo por nombre. PIDE CONFIRMACIÓN: el asistente deja de ofrecerlo. No borra las citas que ya existen.",
+        inputJsonSchema: { type: "object", properties: { servicio: { type: "string" } }, required: ["servicio"] },
+      },
+      {
+        name: "editarProfesional",
+        description:
+          "Cambia el nombre, la especialidad o el HORARIO de alguien del equipo, buscándolo por nombre. El horario reemplaza al que tenía: si solo quieres agregar un día, dime el horario completo. Un profesional sin horario no genera ninguna hora que el asistente pueda ofrecer.",
+        inputJsonSchema: {
+          type: "object",
+          properties: {
+            profesional: { type: "string", description: "Nombre de la persona a editar." },
+            nombre: { type: "string", description: "Nombre nuevo, si cambia." },
+            especialidad: { type: "string" },
+            tramos: {
+              type: "array",
+              description: "Horario completo: un tramo por día, como en crearProfesional.",
+              items: { type: "object", properties: { dia: { type: "string" }, desde: { type: "string" }, hasta: { type: "string" } } },
+            },
+          },
+          required: ["profesional"],
+        },
+      },
+      {
+        name: "eliminarProfesional",
+        description:
+          "Da de baja a alguien del equipo. PIDE CONFIRMACIÓN: el asistente deja de ofrecer sus horas. No borra las citas que ya tiene agendadas.",
+        inputJsonSchema: { type: "object", properties: { profesional: { type: "string" } }, required: ["profesional"] },
+      },
+      {
+        name: "editarAsistente",
+        description:
+          "Cambia el NOMBRE del asistente o REEMPLAZA sus instrucciones completas. Para agregar tono, reglas o preguntas frecuentes SIN borrar lo que ya hay, usa ajustarAsistente. Reemplazar las instrucciones PIDE CONFIRMACIÓN: borra lo que había. Después hay que publicar para que el cambio salga a atender.",
+        inputJsonSchema: {
+          type: "object",
+          properties: {
+            nombre: { type: "string", description: "Nombre nuevo del asistente." },
+            instrucciones: { type: "string", description: "Las instrucciones COMPLETAS, que reemplazan a las actuales." },
+          },
+        },
+      },
+      {
+        name: "despublicarAsistente",
+        description:
+          "Deja de publicar el asistente: el bot DEJA DE ATENDER y los mensajes pasan a la Bandeja para que los conteste una persona. PIDE CONFIRMACIÓN. Para pausarlo solo en un canal usa pausarOReanudarBot.",
+        inputJsonSchema: { type: "object", properties: {} },
+      },
+      {
+        name: "restaurarVersionDelAsistente",
+        description:
+          "Vuelve a una versión anterior de las instrucciones del asistente: la copia como borrador nuevo, sin tocar la que está atendiendo. Mira verUltimasPruebas o pregunta por el número de versión antes de llamarla.",
+        inputJsonSchema: {
+          type: "object",
+          properties: { version: { type: "number", description: "Número de la versión a recuperar." } },
+          required: ["version"],
+        },
+      },
+      {
+        name: "enviarMensaje",
+        description:
+          "Le escribe al cliente por el canal de la conversación, de parte del equipo. PIDE CONFIRMACIÓN con el texto exacto antes de enviar: un mensaje sale del número del negocio y no se puede borrar del teléfono del cliente. Úsalo solo si te lo piden; para que vuelva a atender el asistente, usa retomarBotEnConversacion.",
+        inputJsonSchema: {
+          type: "object",
+          properties: {
+            conversacionId: { type: "string" },
+            texto: { type: "string", description: "El mensaje tal cual se va a enviar." },
+          },
+          required: ["conversacionId", "texto"],
         },
       },
       {
@@ -888,6 +1105,207 @@ export async function runSetupTool(
     };
   }
 
+  if (name === "verFlujos") {
+    if (!ctx.flujos) return { content: "No puedo ver los flujos desde aca ahora mismo.", isError: true };
+    const r = await ctx.flujos.list().catch(() => null);
+    const lista: any[] = Array.isArray(r) ? r : (r?.items ?? r?.workflows ?? []);
+    return {
+      content: JSON.stringify({
+        flujos: lista.slice(0, 20).map((w: any) => ({ id: w.id, nombre: w.name, estado: w.status ?? (w.active ? "published" : "stopped"), corridas: w.runs ?? w.runCount ?? null })),
+      }),
+    };
+  }
+
+  if (name === "buscarContacto") {
+    if (!ctx.contactos) return { content: "No puedo buscar clientes desde aca ahora mismo.", isError: true };
+    const p = z.object({ texto: z.string().trim().min(2).max(80) }).safeParse(input ?? {});
+    if (!p.success) return { content: "Dime el nombre o el telefono del cliente.", isError: true };
+    // El MISMO `GET /contacts` del panel: respeta el permiso `contacts:read` y los filtros.
+    const r = await ctx.contactos.list({ q: p.data.texto, page: 1, pageSize: 5 }).catch(() => null);
+    const items: any[] = Array.isArray(r?.items) ? r.items : [];
+    if (items.length === 0) return { content: `No encontre a nadie que coincida con "${p.data.texto}".` };
+    return {
+      content: JSON.stringify({
+        clientes: items.map((c: any) => ({
+          id: c.id,
+          nombre: [c.firstName, c.lastName].filter(Boolean).join(" ") || c.profileName || "sin nombre",
+          telefono: c.phone ?? null,
+          etapa: c.statusCode ?? c.stage ?? null,
+          etiquetas: Array.isArray(c.tags) ? c.tags.map((t: any) => t.name ?? t) : [],
+          ultima: c.lastActivityAt ?? c.updatedAt ?? null,
+        })),
+      }),
+    };
+  }
+
+  if (name === "verUltimasPruebas") {
+    const agent = await agenteDelNegocio(prisma, ctx.organizationId);
+    if (!agent) return { content: "Todavia no tienes un asistente.", isError: true };
+    const versiones = await prisma
+      .withTenant(ctx.organizationId, (tx) =>
+        tx.agentVersion.findMany({
+          where: { agentId: agent.id },
+          orderBy: { version: "desc" },
+          take: 8,
+          select: { version: true, status: true, changelog: true, createdAt: true, publishedAt: true },
+        }),
+      )
+      .catch(() => []);
+    return {
+      content: JSON.stringify({
+        asistente: agent.name,
+        versiones: versiones.map((v) => ({
+          version: v.version,
+          estado: v.status === "PUBLISHED" ? "publicada" : "borrador",
+          cambio: v.changelog ?? null,
+          creada: v.createdAt,
+          publicada: v.publishedAt,
+        })),
+      }),
+    };
+  }
+
+  if (name === "esperarPruebaReal") {
+    // LA PRUEBA QUE VALE es que el bot le conteste a un mensaje DE VERDAD, desde el teléfono del
+    // dueño. `probarAsistente` corre en un sandbox (no crea mensajes) y `probarCanal` solo le
+    // pregunta a Meta por el número: las dos pueden salir bien con un asistente que en la vida
+    // real no contesta —sin agente asignado al canal, sin webhook, con la cuenta sin crédito—.
+    // Este es el paso que el checklist llama "Haz la prueba real", y se mide igual: existe un
+    // mensaje SALIENTE escrito por el AGENTE.
+    const estado = await prisma
+      .withTenant(ctx.organizationId, async (tx) => {
+        const respuesta = await tx.message.findFirst({
+          where: { direction: "OUTBOUND", authorType: "AGENT" },
+          orderBy: { createdAt: "desc" },
+          select: { createdAt: true, conversationId: true },
+        });
+        // Sin `orderBy`: este modelo no tiene fecha de creación. Con un solo número —el caso
+        // normal— da igual, y con varios cualquiera sirve para decirle a quién escribirle.
+        const numero = await tx.whatsappPhoneNumber.findFirst({
+          where: { status: "active" },
+          select: { displayPhone: true },
+        });
+        return { respuesta, numero: numero?.displayPhone ?? null };
+      })
+      .catch(() => null);
+    if (!estado) return { content: "No pude revisar el estado de la prueba.", isError: true };
+
+    if (estado.respuesta) {
+      return {
+        content: JSON.stringify({ yaRespondio: true, cuando: estado.respuesta.createdAt, conversacionId: estado.respuesta.conversationId }),
+        // Refresca el checklist: el paso "Haz la prueba real" queda marcado y el dueño lo ve.
+        // `celebrate` lleva el paso del checklist que se completó: es el que el panel marca.
+        actions: [{ type: "checklist_refresh" }, { type: "celebrate", step: "prueba" }],
+      };
+    }
+    if (!estado.numero) {
+      return {
+        content: JSON.stringify({ yaRespondio: false, sinNumero: true }),
+        actions: [{ type: "button", label: "Conectar WhatsApp", kind: "interno", payload: "/canales" }],
+      };
+    }
+    return {
+      content: JSON.stringify({ yaRespondio: false, numero: estado.numero, comoSeMide: "un mensaje saliente escrito por el asistente" }),
+      // El botón abre Canales listo para la prueba, igual que el de `estadoWhatsapp`.
+      actions: [{ type: "button", label: "Probar mi WhatsApp", kind: "whatsapp_test" }, { type: "checklist_refresh" }],
+    };
+  }
+
+  if (name === "verConversacion") {
+    const p = z
+      .object({ conversacionId: z.string().trim().max(60).optional(), telefono: z.string().trim().max(30).optional() })
+      .safeParse(input ?? {});
+    if (!p.success || (!p.data.conversacionId && !p.data.telefono)) {
+      return { content: "Dime el id de la conversacion o el telefono del cliente.", isError: true };
+    }
+    const conv = await prisma.withTenant(ctx.organizationId, async (tx) => {
+      if (p.data.conversacionId) {
+        return tx.conversation.findUnique({
+          where: { id: p.data.conversacionId },
+          select: { id: true, status: true, aiEnabled: true, lastMessageAt: true, lastMessagePreview: true, unreadCount: true, contact: { select: { firstName: true, lastName: true, profileName: true, phone: true } } },
+        });
+      }
+      // Por telefono: se normaliza a digitos porque el cliente lo dicta como quiere y en la base
+      // esta con el formato que llego de Meta.
+      const digitos = (p.data.telefono ?? "").replace(/[^\d]/g, "");
+      if (digitos.length < 6) return null;
+      return tx.conversation.findFirst({
+        where: { contact: { phone: { contains: digitos.slice(-8) } } },
+        orderBy: { lastMessageAt: "desc" },
+        select: { id: true, status: true, aiEnabled: true, lastMessageAt: true, lastMessagePreview: true, unreadCount: true, contact: { select: { firstName: true, lastName: true, profileName: true, phone: true } } },
+      });
+    }).catch(() => null);
+    if (!conv) return { content: "No encontre esa conversacion.", isError: true };
+    // La ficha del cliente (citas y pagos) sale del MISMO endpoint que la pinta en la Bandeja.
+    const ficha = ctx.conversaciones ? await ctx.conversaciones.ficha(conv.id).catch(() => null) : null;
+    return {
+      content: JSON.stringify({
+        id: conv.id,
+        cliente: nombreDeContacto(conv.contact),
+        telefono: conv.contact?.phone ?? null,
+        estado: conv.status,
+        asistenteActivo: conv.aiEnabled,
+        sinLeer: conv.unreadCount,
+        ultimo: conv.lastMessagePreview,
+        cuando: conv.lastMessageAt,
+        proximaCita: ficha?.next ?? null,
+        ultimosPagos: Array.isArray(ficha?.payments) ? ficha.payments.slice(0, 3) : [],
+      }),
+    };
+  }
+
+  if (name === "verCaja") {
+    if (!ctx.caja) return { content: "No puedo ver la caja desde aca ahora mismo.", isError: true };
+    const p = z.object({ fecha: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).safeParse(input ?? {});
+    if (!p.success) return { content: "La fecha va como AAAA-MM-DD.", isError: true };
+    const d = await ctx.caja.day(p.data.fecha).catch(() => null);
+    if (!d) return { content: "No pude leer la caja.", isError: true };
+    return { content: JSON.stringify(d), actions: [{ type: "button", label: "Ver la caja", kind: "interno", payload: "/caja" }] };
+  }
+
+  if (name === "pedirAutorizacion") {
+    const p = z
+      .object({ accion: z.string().trim().min(3).max(200), motivo: z.string().trim().max(400).optional() })
+      .safeParse(input ?? {});
+    if (!p.success) return { content: "Dime que autorizacion hace falta.", isError: true };
+    if (!ctx.avisar) return { content: "No puedo avisarle al dueno desde aca ahora mismo.", isError: true };
+
+    // Los dueños y administradores ACTIVOS de esta organización. Se resuelve acá y no en el
+    // worker porque el aviso va dirigido: mandarlo a toda la organización haría que el operador
+    // que pidió el permiso reciba su propia solicitud.
+    const destinatarios = await destinatariosQuePuedenAutorizar(prisma, ctx.organizationId, ctx.userId ?? null);
+    if (destinatarios.length === 0) {
+      // Sin nadie a quien pedirle, decirlo es mejor que prometer un aviso que no sale.
+      return {
+        content: "No encontre a quien pedirle la autorizacion en esta cuenta: no hay otro dueno ni administrador activo.",
+        isError: true,
+      };
+    }
+    const quien = await nombreDeQuienPide(prisma, ctx.organizationId, ctx.userId ?? null);
+    await ctx.avisar({
+      eventKey: "convi.authorization_request",
+      userIds: destinatarios,
+      data: { quien, accion: p.data.accion, motivo: p.data.motivo ?? "" },
+    });
+    await prisma.admin.auditLog
+      .create({
+        data: {
+          organizationId: ctx.organizationId,
+          actorType: "user",
+          actorId: ctx.userId ?? null,
+          action: "assistant.authorization_requested",
+          entityType: "organization",
+          entityId: ctx.organizationId,
+          after: { accion: p.data.accion, motivo: p.data.motivo ?? null, avisados: destinatarios.length } as object,
+        },
+      })
+      .catch(() => undefined);
+    return {
+      content: JSON.stringify({ pedido: true, accion: p.data.accion, avisados: destinatarios.length }),
+      didWrite: true,
+    };
+  }
+
   if (name === "verPlanes") {
     if (!ctx.cobros) return { content: "No puedo ver los planes desde aca ahora mismo.", isError: true };
     const lista = await ctx.cobros.plans().catch(() => null);
@@ -1002,6 +1420,40 @@ export async function runSetupTool(
     } catch (e) {
       return { content: `No pude generar el pago: ${(e as Error).message?.slice(0, 160)}`, isError: true };
     }
+  }
+
+  if (name === "enviarMensaje") {
+    const p = z
+      .object({ conversacionId: z.string().trim().min(6).max(60), texto: z.string().trim().min(1).max(1000) })
+      .safeParse(input ?? {});
+    if (!p.success) return { content: "Necesito la conversacion y el texto a enviar.", isError: true };
+    if (!ctx.conversaciones) return { content: "No puedo escribirle al cliente desde aca ahora mismo.", isError: true };
+
+    // Existe de verdad, y es de ESTA organizacion. Sin esto, un id inventado por el modelo
+    // llegaria al controlador y el error que vuelve no dice nada util.
+    const conv = await prisma
+      .withTenant(ctx.organizationId, (tx) =>
+        tx.conversation.findUnique({ where: { id: p.data.conversacionId }, select: { id: true, contact: { select: { firstName: true, lastName: true, profileName: true, phone: true } } } }),
+      )
+      .catch(() => null);
+    if (!conv) return { content: "No encontre esa conversacion.", isError: true };
+
+    // CONFIRMACION SIEMPRE. Un mensaje sale del numero del negocio, le llega al telefono de una
+    // persona y no se puede borrar de ahi. Y el texto que se confirma es el que se envia: el
+    // modelo no puede reescribirlo entre el "si" y el envio, porque lo que se ejecuta son los
+    // argumentos guardados en el SERVIDOR.
+    const quien = nombreDeContacto(conv.contact);
+    const c = await pedirConfirmacion({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId ?? "",
+      tool: "enviarMensaje",
+      args: { conversacionId: conv.id, texto: p.data.texto },
+      texto: `Enviarle a ${quien} este mensaje por WhatsApp:\n\n"${p.data.texto}"\n\nConfirmas?`,
+    });
+    return {
+      content: JSON.stringify({ esperandoConfirmacion: true, texto: c.texto }),
+      actions: [{ type: "confirm", id: c.id, texto: c.texto }],
+    };
   }
 
   if (name === "activarRecargaAutomatica") {
@@ -1640,6 +2092,297 @@ export async function runSetupTool(
     return { content: JSON.stringify({ leEscribi: mensaje, respondio: (out as { reply?: string }).reply ?? "" }) };
   }
 
+  if (name === "invitarUsuario") {
+    if (!ctx.usuarios) return { content: "No puedo invitar a nadie desde aca ahora mismo.", isError: true };
+    const p = z
+      .object({ email: z.string().trim().email().max(200), nombre: z.string().trim().max(120).optional(), rol: z.string().trim().max(40).optional() })
+      .safeParse(input ?? {});
+    if (!p.success) return { content: "Necesito un correo valido para invitar.", isError: true };
+
+    // El rol NO se inventa: se valida contra los que existen de verdad en esta organizacion. Un
+    // codigo inventado llegaria al endpoint y volveria "Rol desconocido", que al dueno no le
+    // dice que escribir.
+    const roles = await ctx.usuarios.roles().catch(() => null);
+    const codigos: string[] = Array.isArray(roles) ? roles.map((r: any) => r.code).filter(Boolean) : [];
+    if (!p.data.rol || (codigos.length > 0 && !codigos.includes(p.data.rol))) {
+      return {
+        content: JSON.stringify({ faltaElRol: true, roles: Array.isArray(roles) ? roles.map((r: any) => ({ codigo: r.code, nombre: r.name })) : [] }),
+      };
+    }
+    const c = await pedirConfirmacion({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId ?? "",
+      tool: "invitarUsuario",
+      args: { email: p.data.email, name: p.data.nombre, roleCode: p.data.rol },
+      // Se dice QUE puede ver: invitar da acceso a los datos de los clientes del negocio.
+      texto: `Invitar a ${p.data.email} con el rol "${p.data.rol}". Va a poder entrar al panel y ver los datos de tus clientes. Confirmas?`,
+    });
+    return { content: JSON.stringify({ esperandoConfirmacion: true, texto: c.texto }), actions: [{ type: "confirm", id: c.id, texto: c.texto }] };
+  }
+
+  if (name === "activarOPausarFlujo") {
+    if (!ctx.flujos) return { content: "No puedo tocar los flujos desde aca ahora mismo.", isError: true };
+    const p = z.object({ flujo: z.string().trim().min(2).max(80), activar: z.boolean() }).safeParse(input ?? {});
+    if (!p.success) return { content: "Dime que flujo y si lo activo o lo detengo.", isError: true };
+    const r = await ctx.flujos.list().catch(() => null);
+    const lista: any[] = Array.isArray(r) ? r : (r?.items ?? r?.workflows ?? []);
+    const q = p.data.flujo.toLowerCase();
+    const candidatos = lista.filter((w: any) => String(w.name ?? "").toLowerCase().includes(q));
+    if (candidatos.length === 0) return { content: `No encontre un flujo que coincida con "${p.data.flujo}".`, isError: true };
+    if (candidatos.length > 1) {
+      return { content: `Hay varios que coinciden: ${candidatos.map((w: any) => w.name).join(", ")}. Cual?`, isError: true };
+    }
+    await ctx.flujos.setActive(String(candidatos[0].id), { active: p.data.activar });
+    await audit(prisma, ctx, p.data.activar ? "assistant.workflow_resume" : "assistant.workflow_stop", "workflow", String(candidatos[0].id), { nombre: candidatos[0].name });
+    return {
+      content: p.data.activar ? `Listo: "${candidatos[0].name}" quedo andando.` : `Listo: "${candidatos[0].name}" quedo detenido.`,
+      didWrite: true,
+    };
+  }
+
+  if (name === "etiquetarContacto") {
+    if (!ctx.contactos) return { content: "No puedo etiquetar desde aca ahora mismo.", isError: true };
+    const p = z
+      .object({ contacto: z.string().trim().min(2).max(80), etiqueta: z.string().trim().min(1).max(60), quitar: z.boolean().optional() })
+      .safeParse(input ?? {});
+    if (!p.success) return { content: "Dime el cliente y la etiqueta.", isError: true };
+
+    // La ETIQUETA tiene que existir. Crear una al pasar llena el negocio de etiquetas casi
+    // iguales ("urgente", "Urgente", "urgentes") y despues ningun filtro sirve.
+    const meta = await ctx.contactos.meta().catch(() => null);
+    const etiquetas: any[] = Array.isArray(meta?.tags) ? meta.tags : [];
+    const q = p.data.etiqueta.toLowerCase();
+    const etq = etiquetas.find((t: any) => String(t.name ?? "").toLowerCase() === q) ?? etiquetas.find((t: any) => String(t.name ?? "").toLowerCase().includes(q));
+    if (!etq) {
+      return {
+        content: JSON.stringify({ etiquetaNoExiste: true, disponibles: etiquetas.map((t: any) => t.name).slice(0, 20) }),
+        isError: true,
+      };
+    }
+    const lista = await ctx.contactos.list({ q: p.data.contacto, page: 1, pageSize: 5 }).catch(() => null);
+    const items: any[] = Array.isArray(lista?.items) ? lista.items : [];
+    if (items.length === 0) return { content: `No encontre a nadie que coincida con "${p.data.contacto}".`, isError: true };
+    if (items.length > 1) {
+      return { content: `Hay varios clientes que coinciden: ${items.map((c: any) => [c.firstName, c.lastName].filter(Boolean).join(" ") || c.phone).join(", ")}. Cual?`, isError: true };
+    }
+    await ctx.contactos.bulk({ ids: [items[0].id], action: p.data.quitar ? "tag_remove" : "tag_add", tagId: etq.id });
+    return {
+      content: p.data.quitar ? `Listo: le quite la etiqueta "${etq.name}".` : `Listo: le puse la etiqueta "${etq.name}".`,
+      didWrite: true,
+    };
+  }
+
+  if (name === "probarNotificacion") {
+    if (!ctx.avisos) return { content: "No puedo mandar el aviso de prueba desde aca ahora mismo.", isError: true };
+    const r = await ctx.avisos.test().catch(() => null);
+    if (!r) return { content: "No pude mandar el aviso de prueba.", isError: true };
+    return {
+      content: JSON.stringify({
+        enviado: true,
+        aparatosConPush: r.webDevices ?? 0,
+        // Si no hay claves VAPID configuradas, el push NO sale: decirlo evita que el dueno
+        // crea que su telefono esta mal configurado.
+        pushConfigurado: r.vapidConfigured === true,
+      }),
+    };
+  }
+
+  if (name === "configurarNotificaciones") {
+    if (!ctx.avisos) return { content: "No puedo cambiar los avisos desde aca ahora mismo.", isError: true };
+    const hhmm = z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+    const p = z
+      .object({ horarioSilencioso: z.boolean(), desde: hhmm.optional(), hasta: hhmm.optional() })
+      .safeParse(input ?? {});
+    if (!p.success) return { content: "Las horas van como HH:MM, por ejemplo 22:00.", isError: true };
+    // Lo que no venga se conserva: apagar y encender el horario silencioso no puede borrar las
+    // horas que el dueno habia elegido.
+    const actual = await ctx.avisos.preferences().catch(() => null);
+    const previo = (actual?.quietHours ?? {}) as { start?: string; end?: string };
+    await ctx.avisos.savePreferences({
+      quietHours: {
+        enabled: p.data.horarioSilencioso,
+        start: p.data.desde ?? previo.start ?? "22:00",
+        end: p.data.hasta ?? previo.end ?? "08:00",
+      },
+    });
+    await audit(prisma, ctx, "assistant.config_notifications", "organization", ctx.organizationId, { horarioSilencioso: p.data.horarioSilencioso });
+    return {
+      content: p.data.horarioSilencioso
+        ? `Listo: no te van a llegar avisos entre las ${p.data.desde ?? previo.start ?? "22:00"} y las ${p.data.hasta ?? previo.end ?? "08:00"}.`
+        : "Listo: el horario silencioso queda apagado; los avisos llegan a cualquier hora.",
+      didWrite: true,
+    };
+  }
+
+  if (name === "eliminarServicio") {
+    const q = String((input as { servicio?: string } | null)?.servicio ?? "").trim();
+    if (!q) return { content: "Dime que servicio dar de baja.", isError: true };
+    const encontrado = await buscarUno(prisma, ctx.organizationId, "service", q);
+    if ("error" in encontrado) return encontrado.error;
+    const c = await pedirConfirmacion({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId ?? "",
+      tool: "eliminarServicio",
+      args: { id: encontrado.id, nombre: encontrado.name },
+      // Se dice que las citas quedan: es la duda que tiene cualquiera antes de apretar.
+      texto: `Dar de baja el servicio "${encontrado.name}". El asistente deja de ofrecerlo; las citas que ya estan agendadas NO se borran. Confirmas?`,
+    });
+    return { content: JSON.stringify({ esperandoConfirmacion: true, texto: c.texto }), actions: [{ type: "confirm", id: c.id, texto: c.texto }] };
+  }
+
+  if (name === "eliminarProfesional") {
+    const q = String((input as { profesional?: string } | null)?.profesional ?? "").trim();
+    if (!q) return { content: "Dime a quien dar de baja.", isError: true };
+    const encontrado = await buscarUno(prisma, ctx.organizationId, "professional", q);
+    if ("error" in encontrado) return encontrado.error;
+    const c = await pedirConfirmacion({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId ?? "",
+      tool: "eliminarProfesional",
+      args: { id: encontrado.id, nombre: encontrado.name },
+      texto: `Dar de baja a ${encontrado.name}. El asistente deja de ofrecer sus horas; las citas que ya tiene NO se borran. Confirmas?`,
+    });
+    return { content: JSON.stringify({ esperandoConfirmacion: true, texto: c.texto }), actions: [{ type: "confirm", id: c.id, texto: c.texto }] };
+  }
+
+  if (name === "editarProfesional") {
+    const p = z
+      .object({
+        profesional: z.string().trim().min(2).max(120),
+        nombre: z.string().trim().min(2).max(120).optional(),
+        especialidad: z.string().trim().max(120).optional(),
+        tramos: z.array(z.record(z.unknown())).max(40).optional(),
+      })
+      .safeParse(input ?? {});
+    if (!p.success) return { content: "Dime a quien editar y que cambiar.", isError: true };
+    const encontrado = await buscarUno(prisma, ctx.organizationId, "professional", p.data.profesional);
+    if ("error" in encontrado) return encontrado.error;
+
+    const datos: Record<string, unknown> = {};
+    if (p.data.nombre) datos.name = p.data.nombre;
+    if (p.data.especialidad !== undefined) datos.specialty = p.data.especialidad || null;
+    let horarioNuevo: { day: string; start: string; end: string }[] | null = null;
+    let descartados: string[] = [];
+    if (p.data.tramos) {
+      const { hours, descartados: d } = construirHorario(p.data.tramos as unknown as TramoEntrada[]);
+      descartados = d;
+      horarioNuevo = Object.entries(hours).flatMap(([dia, lista]) => lista.map((t) => ({ day: dia, start: t.from, end: t.to })));
+      // Un horario que no se entendio NO se guarda vacio: dejaria al profesional sin ninguna
+      // hora ofrecible y el checklist lo seguiria contando como pendiente, sin decir por que.
+      if (!horarioNuevo.length) {
+        return { content: `No entendi el horario${descartados.length ? ` (${descartados.join("; ")})` : ""}. Dimelo como "lunes a viernes de 9 a 18".`, isError: true };
+      }
+    }
+    if (!Object.keys(datos).length && !horarioNuevo) return { content: "Dime que quieres cambiarle.", isError: true };
+
+    await prisma.withTenant(ctx.organizationId, async (tx) => {
+      if (horarioNuevo) {
+        const actual = await tx.professional.findUnique({ where: { id: encontrado.id }, select: { meta: true } });
+        const meta = ((actual?.meta as Record<string, unknown> | null) ?? {}) as Record<string, unknown>;
+        datos.meta = { ...meta, workingHours: horarioNuevo } as object;
+      }
+      await tx.professional.update({ where: { id: encontrado.id }, data: datos });
+    });
+    await audit(prisma, ctx, "assistant.edit_professional", "professional", encontrado.id, { cambios: Object.keys(datos) });
+    return {
+      content: `Listo: actualice a ${p.data.nombre ?? encontrado.name}${horarioNuevo ? ` con ${horarioNuevo.length} tramo(s) de horario` : ""}.`,
+      didWrite: true,
+      actions: [{ type: "checklist_refresh" }],
+    };
+  }
+
+  if (name === "editarAsistente") {
+    const p = z
+      .object({ nombre: z.string().trim().min(2).max(60).optional(), instrucciones: z.string().trim().min(20).max(20000).optional() })
+      .safeParse(input ?? {});
+    if (!p.success || (!p.data.nombre && !p.data.instrucciones)) {
+      return { content: "Dime el nombre nuevo o las instrucciones completas.", isError: true };
+    }
+    const agent = await agenteDelNegocio(prisma, ctx.organizationId);
+    if (!agent) return { content: "Todavia no tienes un asistente. Lo creamos?", isError: true };
+
+    // Cambiar el NOMBRE es inocuo y se aplica de una. REEMPLAZAR las instrucciones borra lo que
+    // habia —el tono, las reglas, las preguntas frecuentes que se fueron armando— asi que pasa
+    // por confirmacion. Es la misma razon por la que `ajustarAsistente` existe aparte: ese
+    // ANEXA, y es el camino normal.
+    if (!p.data.instrucciones) {
+      await prisma.withTenant(ctx.organizationId, (tx) => tx.agent.update({ where: { id: agent.id }, data: { name: p.data.nombre! } }));
+      await audit(prisma, ctx, "assistant.rename_agent", "agent", agent.id, { nombre: p.data.nombre });
+      return { content: `Listo: ahora se llama "${p.data.nombre}".`, didWrite: true };
+    }
+    const c = await pedirConfirmacion({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId ?? "",
+      tool: "editarAsistente",
+      args: { agentId: agent.id, nombre: p.data.nombre, instrucciones: p.data.instrucciones },
+      texto:
+        `Reemplazar TODAS las instrucciones de "${agent.name}" por las nuevas. ` +
+        "Lo que tiene ahora se pierde (queda guardado como version anterior y se puede restaurar). Confirmas?",
+    });
+    return {
+      content: JSON.stringify({ esperandoConfirmacion: true, texto: c.texto }),
+      actions: [{ type: "confirm", id: c.id, texto: c.texto }],
+    };
+  }
+
+  if (name === "despublicarAsistente") {
+    const agent = await agenteDelNegocio(prisma, ctx.organizationId);
+    if (!agent) return { content: "Todavia no tienes un asistente.", isError: true };
+    const c = await pedirConfirmacion({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId ?? "",
+      tool: "despublicarAsistente",
+      args: { agentId: agent.id },
+      texto:
+        `Dejar de publicar "${agent.name}". A partir de ese momento el bot NO contesta: los mensajes ` +
+        "llegan a la Bandeja y los tiene que contestar una persona. Confirmas?",
+    });
+    return {
+      content: JSON.stringify({ esperandoConfirmacion: true, texto: c.texto }),
+      actions: [{ type: "confirm", id: c.id, texto: c.texto }],
+    };
+  }
+
+  if (name === "restaurarVersionDelAsistente") {
+    const p = z.object({ version: z.coerce.number().int().min(1).max(10000) }).safeParse(input ?? {});
+    if (!p.success) return { content: "Dime el numero de la version a recuperar.", isError: true };
+    const agent = await agenteDelNegocio(prisma, ctx.organizationId);
+    if (!agent) return { content: "Todavia no tienes un asistente.", isError: true };
+    const r = await prisma
+      .withTenant(ctx.organizationId, async (tx) => {
+        const vieja = await tx.agentVersion.findFirst({
+          where: { agentId: agent.id, version: p.data.version },
+          select: { systemPrompt: true, config: true, tools: true, version: true },
+        });
+        if (!vieja) return { noExiste: true as const };
+        const ultima = await tx.agentVersion.findFirst({ where: { agentId: agent.id }, orderBy: { version: "desc" }, select: { version: true } });
+        // Se COPIA como borrador nuevo; la publicada sigue atendiendo hasta que se publique.
+        // Restaurar no puede ser un cambio en vivo: el bot esta contestando clientes ahora.
+        await tx.agentVersion.create({
+          data: {
+            organizationId: ctx.organizationId,
+            agentId: agent.id,
+            version: (ultima?.version ?? vieja.version) + 1,
+            status: "DRAFT",
+            systemPrompt: vieja.systemPrompt,
+            config: vieja.config as object,
+            tools: vieja.tools as object,
+            changelog: `Restaurada de la version ${p.data.version} por el copiloto`,
+            createdById: ctx.userId ?? null,
+          },
+        });
+        return { nueva: (ultima?.version ?? vieja.version) + 1 };
+      })
+      .catch(() => null);
+    if (!r) return { content: "No pude restaurar esa version.", isError: true };
+    if ("noExiste" in r) return { content: `No encontre la version ${p.data.version}.`, isError: true };
+    await audit(prisma, ctx, "assistant.restore_version", "agent", agent.id, { desde: p.data.version, nueva: r.nueva });
+    return {
+      content: `Listo: copie la version ${p.data.version} como borrador ${r.nueva}. El asistente que esta atendiendo sigue igual hasta que lo publiquemos.`,
+      didWrite: true,
+    };
+  }
+
   if (name === "publicarAsistente") {
     const agent = await agenteDelNegocio(prisma, ctx.organizationId);
     if (!agent) return { content: "Todavía no tienes un asistente que publicar. ¿Lo creamos?", isError: true };
@@ -1789,6 +2532,62 @@ export function resumirCreditos(
     periodo: wallet?.periodo ?? null,
     recomendacion: wallet?.recomendacion ?? null,
   };
+}
+
+/**
+ * Busca UNO por nombre, y si hay varios PREGUNTA en vez de elegir.
+ *
+ * Elegir el primero es el error caro de este tipo de herramienta: dar de baja «Corte» cuando
+ * había «Corte de dama» y «Corte de caballero» deja al negocio sin un servicio que sí vendía, y
+ * nadie se entera hasta que un cliente lo pide.
+ */
+async function buscarUno(
+  prisma: PrismaService,
+  organizationId: string,
+  entidad: "service" | "professional",
+  q: string,
+): Promise<{ id: string; name: string } | { error: SetupToolResult }> {
+  const filas = await prisma
+    .withTenant(organizationId, (tx) =>
+      entidad === "service"
+        ? tx.service.findMany({ where: { name: { contains: q, mode: "insensitive" }, active: true }, select: { id: true, name: true }, take: 10 })
+        : tx.professional.findMany({ where: { name: { contains: q, mode: "insensitive" }, active: true }, select: { id: true, name: true }, take: 10 }),
+    )
+    .catch(() => []);
+  const comoSeLlama = entidad === "service" ? "un servicio" : "a nadie";
+  if (filas.length === 0) return { error: { content: `No encontre ${comoSeLlama} que coincida con "${q}".`, isError: true } };
+  if (filas.length > 1) {
+    return { error: { content: `Hay varios que coinciden con "${q}": ${filas.map((f) => f.name).join(", ")}. Cual exactamente?`, isError: true } };
+  }
+  return filas[0]!;
+}
+
+/**
+ * Quienes pueden autorizar: los dueños y administradores ACTIVOS, menos quien está pidiendo.
+ *
+ * Se excluye a sí mismo porque si no, el operador recibiría su propia solicitud —y, cuando quien
+ * pide ES el dueño, un aviso que no le sirve de nada—. Si no queda nadie, la herramienta lo dice
+ * en vez de prometer un aviso que no sale.
+ */
+async function destinatariosQuePuedenAutorizar(prisma: PrismaService, organizationId: string, yo: string | null): Promise<string[]> {
+  return prisma
+    .withTenant(organizationId, async (tx) => {
+      const roles = await tx.role.findMany({ where: { code: { in: ["owner", "admin"] } }, select: { id: true } });
+      if (roles.length === 0) return [];
+      const miembros = await tx.organizationUser.findMany({
+        where: { active: true, roleId: { in: roles.map((r) => r.id) } },
+        select: { userId: true },
+      });
+      return miembros.map((m) => m.userId).filter((id) => id && id !== yo);
+    })
+    .catch(() => []);
+}
+
+/** El nombre con que el dueño va a leer la solicitud. Sin nombre, su correo; sin nada, "alguien". */
+async function nombreDeQuienPide(prisma: PrismaService, organizationId: string, yo: string | null): Promise<string> {
+  if (!yo) return "Alguien de tu equipo";
+  const u = await prisma.admin.user.findUnique({ where: { id: yo }, select: { name: true, email: true } }).catch(() => null);
+  return (u?.name ?? "").trim() || (u?.email ?? "").trim() || "Alguien de tu equipo";
 }
 
 /** El unico canal de la org, si hay exactamente uno. Con varios, Convi pregunta cual. */

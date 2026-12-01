@@ -9,6 +9,13 @@ import { decidirEscalamiento, mensajeDeEscalamiento, MOTIVOS_DE_ESCALAMIENTO, SL
 import { sanearEnlacesPropios } from "./enlaces";
 import { BillingController } from "../billing/billing.controller";
 import { ChannelsController } from "../channels/channels.controller";
+import { QueueService } from "../queues";
+import { ConversationsController } from "../conversations/conversations.controller";
+import { CashController } from "../charging/cash.controller";
+import { UsersController } from "../users/users.controller";
+import { NotificationsController } from "../notifications/notifications.controller";
+import { WorkflowsController } from "../workflows/workflows.controller";
+import { ContactsController } from "../contacts/contacts.controller";
 import { runQaBattery } from "../agents/agent-qa";
 import { getSetupChecklist } from "../onboarding/setup-checklist";
 import { sanitizeActions } from "./actions";
@@ -71,6 +78,29 @@ export class AssistantService {
     @Optional() private cobros?: BillingController,
     /** E3.a - el MISMO controlador de canales que usa el panel. */
     @Optional() private canales?: ChannelsController,
+    /**
+     * E3.f - la cola de notificaciones, para pedirle una autorizacion al dueno.
+     *
+     * Opcional por la misma razon que las demas: los tests construyen el servicio sin levantar
+     * Redis. Sin ella, `pedirAutorizacion` lo DICE en vez de prometer un aviso que no sale.
+     */
+    @Optional() private queues?: QueueService,
+    /** E3.d - el MISMO controlador de la Bandeja. */
+    @Optional() private conversaciones?: ConversationsController,
+    /** E3.g - el MISMO controlador de la caja (cierra el dia en la hora oficial de Chile). */
+    @Optional() private cajaCtrl?: CashController,
+    /**
+     * E3.g - el resto del panel. SIEMPRE el controlador, no una copia de su logica.
+     *
+     * Es la regla 4 del encargo y no es burocracia: invitar a alguien tiene que pasar por el
+     * limite de usuarios del plan y por la verificacion del correo del dueno; etiquetar, por el
+     * evento `tag.added` que dispara los flujos. Una copia acá se saltaria las dos cosas, y el
+     * dueno no tendria forma de saberlo.
+     */
+    @Optional() private usuariosCtrl?: UsersController,
+    @Optional() private avisosCtrl?: NotificationsController,
+    @Optional() private flujosCtrl?: WorkflowsController,
+    @Optional() private contactosCtrl?: ContactsController,
   ) {}
 
   /**
@@ -110,6 +140,107 @@ export class AssistantService {
           reply: "Listo: la recarga automatica quedo activa. Te aviso cada vez que se recargue, y puedes apagarla cuando quieras.",
           actions: [{ type: "button", label: "Ver en Cobros", kind: "interno", payload: "/cobros" }],
         };
+      }
+
+      if (tool === "enviarMensaje") {
+        if (!this.conversaciones) return { ok: false, reply: "No pude enviarlo ahora mismo. Escribele desde la Bandeja, por favor.", actions: [] };
+        const conversacionId = String(input.conversacionId ?? "");
+        const texto = String(input.texto ?? "");
+        if (!conversacionId || !texto) return { ok: false, reply: "Esa confirmacion ya no corresponde a nada que pueda hacer.", actions: [] };
+        // El MISMO `POST /conversations/:id/messages` del panel: encola el saliente, publica el
+        // evento de tiempo real y deja el mensaje con su autor. Lo que se envia es el texto
+        // GUARDADO al pedir la confirmacion, no uno nuevo: entre el "si" y el envio no hay
+        // ninguna ronda de modelo que pueda reescribirlo.
+        await this.conversaciones.send(conversacionId, { text: texto });
+        await this.auditarConfirmada(ctx, tool, { conversacionId, texto, consentText: textoConfirmado, consentAt });
+        return {
+          ok: true,
+          reply: "Listo, le envie el mensaje. Si te responde, lo vas a ver en la Bandeja.",
+          actions: [{ type: "button", label: "Ver la conversacion", kind: "interno", payload: "/conversaciones" }],
+        };
+      }
+
+      if (tool === "invitarUsuario") {
+        if (!this.usuariosCtrl) return { ok: false, reply: "No pude invitarlo ahora mismo. Hazlo desde Ajustes, por favor.", actions: [] };
+        const email = String(input.email ?? "");
+        const roleCode = String(input.roleCode ?? "");
+        if (!email || !roleCode) return { ok: false, reply: "Esa confirmacion ya no corresponde a nada que pueda hacer.", actions: [] };
+        // El MISMO `POST /users` del panel: pasa por el limite de usuarios del plan, por la
+        // verificacion del correo del dueno y manda el correo de invitacion.
+        await this.usuariosCtrl.invite({ email, name: input.name ?? undefined, roleCode });
+        await this.auditarConfirmada(ctx, tool, { email, roleCode, consentText: textoConfirmado, consentAt });
+        return {
+          ok: true,
+          reply: `Listo: le mande la invitacion a ${email}. Cuando la acepte, va a poder entrar con el rol "${roleCode}".`,
+          actions: [{ type: "button", label: "Ver el equipo", kind: "interno", payload: "/ajustes" }],
+        };
+      }
+
+      if (tool === "eliminarServicio" || tool === "eliminarProfesional") {
+        const id = String(input.id ?? "");
+        const nombre = String(input.nombre ?? "");
+        if (!id) return { ok: false, reply: "Esa confirmacion ya no corresponde a nada que pueda hacer.", actions: [] };
+        const esServicio = tool === "eliminarServicio";
+        // BAJA LOGICA (`active: false`), igual que la pantalla. Borrar la fila dejaria las citas
+        // ya agendadas apuntando a un servicio inexistente, y el historial del negocio sin el
+        // nombre de lo que vendio.
+        await this.prisma.withTenant(ctx.organizationId, async (tx) => {
+          if (esServicio) await tx.service.update({ where: { id }, data: { active: false } });
+          else await tx.professional.update({ where: { id }, data: { active: false } });
+        });
+        await this.auditarConfirmada(ctx, tool, { id, nombre, consentText: textoConfirmado, consentAt });
+        return {
+          ok: true,
+          reply: esServicio
+            ? `Listo: "${nombre}" ya no se ofrece. Las citas que estaban agendadas siguen en pie.`
+            : `Listo: ${nombre} ya no aparece en las horas que ofrece el asistente. Sus citas agendadas siguen en pie.`,
+          actions: [{ type: "checklist_refresh" }],
+        };
+      }
+
+      if (tool === "editarAsistente" || tool === "despublicarAsistente") {
+        const agentId = String(input.agentId ?? "");
+        if (!agentId) return { ok: false, reply: "Esa confirmacion ya no corresponde a nada que pueda hacer.", actions: [] };
+        const esEdicion = tool === "editarAsistente";
+        await this.prisma.withTenant(ctx.organizationId, async (tx) => {
+          if (esEdicion) {
+            const nombre = typeof input.nombre === "string" ? input.nombre : null;
+            if (nombre) await tx.agent.update({ where: { id: agentId }, data: { name: nombre } });
+            const ultima = await tx.agentVersion.findFirst({ where: { agentId }, orderBy: { version: "desc" }, select: { version: true, config: true, tools: true } });
+            // Version NUEVA en borrador: la publicada sigue atendiendo hasta que se publique.
+            // Reescribir la viva seria cambiarle el bot a los clientes que estan escribiendo.
+            await tx.agentVersion.create({
+              data: {
+                organizationId: ctx.organizationId,
+                agentId,
+                version: (ultima?.version ?? 0) + 1,
+                status: "DRAFT",
+                systemPrompt: String(input.instrucciones ?? "").slice(0, 20000),
+                config: (ultima?.config ?? {}) as object,
+                tools: (ultima?.tools ?? []) as object,
+                changelog: "Instrucciones reemplazadas por el copiloto",
+                createdById: ctx.userId ?? null,
+              },
+            });
+            return;
+          }
+          // Despublicar: la version publicada vuelve a borrador y el agente queda inactivo. Es
+          // el mismo par de interruptores que usa la pantalla del asistente.
+          await tx.agentVersion.updateMany({ where: { agentId, status: "PUBLISHED" }, data: { status: "DRAFT" } });
+          await tx.agent.update({ where: { id: agentId }, data: { active: false } });
+        });
+        await this.auditarConfirmada(ctx, tool, { agentId, consentText: textoConfirmado, consentAt });
+        return esEdicion
+          ? {
+              ok: true,
+              reply: "Listo: deje las instrucciones nuevas como borrador. Dime cuando quieras que lo pruebe y lo publique, y recien ahi sale a atender.",
+              actions: [],
+            }
+          : {
+              ok: true,
+              reply: "Listo: el asistente dejo de atender. Los mensajes que lleguen van a quedar en la Bandeja para que los contesten ustedes.",
+              actions: [{ type: "button", label: "Ver la Bandeja", kind: "interno", payload: "/conversaciones" }],
+            };
       }
 
       if (tool === "reactivarSuscripcion") {
@@ -460,7 +591,55 @@ export class AssistantService {
       if (isSetupWriteTool(name) && !isWebOwner(ctx.role)) {
         return { content: "Esta acción solo la puede hacer el dueño o un administrador.", isError: true };
       }
-      const out = await runSetupTool(this.prisma, { organizationId: ctx.organizationId, userId: ctx.userId, route, estado: this.estadoDeCanales, cobros: this.cobros, canales: this.canales }, name, input);
+      const out = await runSetupTool(
+        this.prisma,
+        {
+          organizationId: ctx.organizationId,
+          userId: ctx.userId,
+          route,
+          estado: this.estadoDeCanales,
+          cobros: this.cobros,
+          canales: this.canales,
+          // E3.f — la MISMA cola de notificaciones del panel: el aviso de autorización sale por
+          // donde salen todos los demás (panel, correo, push) y respeta las preferencias del
+          // destinatario. Un correo suelto desde acá se saltaría todo eso.
+          conversaciones: this.conversaciones
+            ? { enviar: (id, body) => this.conversaciones!.send(id, body), ficha: (id) => this.conversaciones!.ficha(id) }
+            : undefined,
+          caja: this.cajaCtrl ? { day: (fecha) => this.cajaCtrl!.day(fecha) } : undefined,
+          usuarios: this.usuariosCtrl
+            ? { invite: (body) => Promise.resolve(this.usuariosCtrl!.invite(body)), roles: () => Promise.resolve(this.usuariosCtrl!.roles()) }
+            : undefined,
+          avisos: this.avisosCtrl
+            ? {
+                savePreferences: (body) => Promise.resolve(this.avisosCtrl!.savePreferences(body)),
+                test: () => this.avisosCtrl!.test(),
+                preferences: () => Promise.resolve(this.avisosCtrl!.getPreferences()),
+              }
+            : undefined,
+          flujos: this.flujosCtrl
+            ? { list: () => Promise.resolve(this.flujosCtrl!.list()), setActive: (id, body) => Promise.resolve(this.flujosCtrl!.setActive(id, body)) }
+            : undefined,
+          contactos: this.contactosCtrl
+            ? {
+                list: (query) => Promise.resolve(this.contactosCtrl!.list(query)),
+                bulk: (body) => this.contactosCtrl!.bulk(body),
+                meta: () => Promise.resolve(this.contactosCtrl!.meta()),
+              }
+            : undefined,
+          avisar: this.queues
+            ? (job) =>
+                this.queues!.notify({
+                  eventKey: job.eventKey,
+                  organizationId: ctx.organizationId,
+                  userIds: job.userIds,
+                  data: job.data as Record<string, string | number | null | undefined>,
+                })
+            : undefined,
+        },
+        name,
+        input,
+      );
       if (out) return out;
     }
     // ---- Escrituras (solo owner; el caller ya filtró specs, revalidamos por defensa) ----
@@ -549,7 +728,7 @@ CUENTA Y PAGOS (esto lo resuelves TU, no se escala):
 - Lo comprado aparte NO vence con el periodo: dura un ano. No los mezcles al explicar.
 - NUNCA digas "no puedo probar el asistente porque la vigencia vencio". Si la cuenta esta vencida, el camino es pagar: ofrece el pago. Si NO esta vencida, prueba y ya.
 - NUNCA escales por esto. "He informado tu caso al equipo" ante una cuenta vencida es mentira y ademas no resuelve nada. La UNICA excepcion es que estadoDeCuenta traiga un bloqueo con "loResuelveElEquipo": ahi el pago esta registrado y la suscripcion no quedo activa, es error NUESTRO, se lo dices con esas palabras y escalas.
-- Si quien te habla no es quien paga (no tiene permiso de cobros), no te rindas: ofrecele avisarle al dueno.
+- Si quien te habla no es quien paga (no tiene permiso de cobros), no te rindas: llama pedirAutorizacion con lo que hace falta y por que, y dile que ya se lo pediste al dueno y que le va a llegar un aviso al panel y un correo. "No puedo", "no tengo permiso" o "pideselo al dueno" a secas son respuestas prohibidas: dejan la tarea muerta sin que nadie se entere.
 - Tras cobrar o activar algo, REVALIDA con la herramienta antes de afirmar que quedo listo. La memoria del hilo es una pista, no la verdad.
 - "NO ME DEJA", "NO PUEDO", "NO AVANZA", "ME DA ERROR", "NO LOGRO CONECTAR", "NO ME DEJA GUARDAR": llama estadoDeCuenta ANTES de responder y antes de revisar el canal. Un bloqueo de la CUENTA corta la operacion completa, llega antes de cualquier revision del canal y NO se ve en la pantalla: el dueno solo ve que no avanza. Si "puedeCrear" es false, dile exactamente que lo esta bloqueando usando "bloqueos" y RESUELVELO con la herramienta que corresponda (ver CUENTA Y PAGOS). Si "puedeCrear" es true, el problema es otro y sigue con estadoCanales o estadoWhatsapp.
 - EXCEPCION: un mensaje DEL NAVEGADOR no es un bloqueo de la cuenta. "Tu navegador bloqueo la ventana", "la ventana emergente se cerro", "no me pide permiso del microfono": eso se resuelve en el navegador y NO se llama a estadoDeCuenta. Responde lo ESPECIFICO del navegador y no mezcles cuenta, plan ni tarjeta — comprobado el 30-nov-2026: ante una ventana bloqueada el asistente contesto "falta registrar una tarjeta", que es falso, e invito a pagar. Inventar la causa de un error es peor que decir que no se sabe.

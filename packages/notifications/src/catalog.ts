@@ -317,6 +317,29 @@ export const NOTIF_EVENTS: NotifEventDef[] = [
     link: "/facturacion",
   },
   {
+    /**
+     * E3.f — ALGUIEN DEL EQUIPO PIDE UNA AUTORIZACIÓN DESDE CONVI.
+     *
+     * Existe porque antes Convi contestaba «no puedo, pídeselo al dueño» y ahí terminaba todo: el
+     * operador no tenía forma de pedirlo y el dueño no se enteraba de que alguien lo necesitaba.
+     * La tarea quedaba muerta sin que nadie lo supiera.
+     *
+     * `info` y no `critical`: `critical` es lo único que entra en la escalera de WhatsApp, y esa
+     * exige una conversación abierta (`job.conversationId`) que una autorización no tiene — ahí
+     * no haría nada. Lo que asegura que llegue son los canales por defecto: panel y correo.
+     */
+    key: "convi.authorization_request",
+    title: "{quien} te pide autorización",
+    body: "{quien} necesita tu autorización para {accion}. {motivo}",
+    audience: ["owner", "tenant_admins"],
+    urgency: "info",
+    channels: ["in_app", "web_push", "email", "whatsapp"],
+    defaultChannels: ["in_app", "email"],
+    // `/settings/users`, que `linkParaMarca` traduce a `/ajustes` en Conversia. Una ruta que no
+    // está en ese mapa cae a `/inicio`, y el dueño llega al panel sin saber qué tenía que mirar.
+    link: "/settings/users",
+  },
+  {
     key: "subscription.renewal_soon",
     title: "Tu plan se renueva pronto",
     body:
