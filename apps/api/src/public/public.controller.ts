@@ -468,6 +468,13 @@ export class PublicController {
       .findFirst({ where: { organizationId: org.id, key: `${org.id}/branding/logo` }, select: { id: true } })
       .catch(() => null);
 
+    // Pixel del negocio (opcional). Es dato PÚBLICO —cualquier sitio que use un Pixel lo lleva
+    // en su HTML— y es lo ÚNICO de la medición que sale por acá: el token del conjunto de datos
+    // jamás deja el servidor, y el dataset del servidor tampoco se publica.
+    const medicion = await admin.metaEventMapping
+      .findUnique({ where: { organizationId: org.id }, select: { pixelId: true } })
+      .catch(() => null);
+
     return {
       slug,
       name: org.name,
@@ -485,6 +492,7 @@ export class PublicController {
         phone: ms.whatsapp ? null : general.contactPhone ? String(general.contactPhone) : null,
       },
       accent: general.accent ? String(general.accent) : null,
+      pixelId: medicion?.pixelId ?? null,
     };
   }
 

@@ -5,6 +5,7 @@ import { Check, LogOut, Moon, Sun } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { EncabezadoSeccion } from "@/components/EncabezadoSeccion";
 import { BusinessSettings } from "@/components/BusinessSettings";
+import { MedicionSettings } from "@/components/MedicionSettings";
 import { NotificationsSettings } from "@/components/NotificationsSettings";
 import { PasskeysSettings } from "@/components/PasskeysSettings";
 import { api, logout } from "@/lib/api";
@@ -127,6 +128,12 @@ export default function Ajustes() {
             manda a esta pantalla. La apariencia y el perfil personal van después. */}
         <section id="negocio">
           <BusinessSettings />
+        </section>
+
+        {/* Medición: va pegada a los datos del negocio porque es parte de «cómo me encuentran»,
+            no de la apariencia ni del perfil personal. */}
+        <section id="medicion" style={{ marginTop: 16, marginBottom: 16 }}>
+          <MedicionSettings />
         </section>
 
         <div className="card" id="apariencia" style={{ padding: 20, marginBottom: 16 }}>

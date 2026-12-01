@@ -32,7 +32,16 @@ const leadMappingSchema = z.object({
 });
 
 const eventMappingSchema = z.object({
+  /** Pixel del navegador para el mini-sitio. Solo digitos: viaja a un `<script>` de Meta. */
+  pixelId: z
+    .string()
+    .regex(/^[0-9]{8,24}$/, "El Pixel son solo numeros (entre 8 y 24)")
+    .nullable()
+    .optional(),
   datasetId: z.string().nullable().optional(),
+  /** token del dataset GENERAL (write-only: se cifra y JAMAS se devuelve);
+   *  string = rotar, null = quitar, undefined = mantener */
+  datasetToken: z.string().nullable().optional(),
   /** dataset EXCLUSIVO del CRM (embudo lead.*); null = usa datasetId */
   crmDatasetId: z.string().nullable().optional(),
   /** token del dataset del CRM (write-only: se cifra y JAMÁS se devuelve);
@@ -514,8 +523,10 @@ export class MetaController {
       const row = await tx.metaEventMapping.findUnique({ where: { organizationId: ctx.organizationId } });
       if (!row) {
         return {
+          pixelId: null,
           datasetId: null,
           crmDatasetId: null,
+          hasDatasetToken: false,
           hasCrmDatasetToken: false,
           testEventCode: null,
           active: false,
@@ -527,8 +538,12 @@ export class MetaController {
         };
       }
       // El token JAMÁS vuelve al navegador — solo el hecho de que existe.
-      const { crmDatasetCredentialId, ...rest } = row;
-      return { ...rest, hasCrmDatasetToken: Boolean(crmDatasetCredentialId) };
+      const { crmDatasetCredentialId, datasetCredentialId, ...rest } = row;
+      return {
+        ...rest,
+        hasDatasetToken: Boolean(datasetCredentialId),
+        hasCrmDatasetToken: Boolean(crmDatasetCredentialId),
+      };
     });
   }
 
@@ -539,7 +554,21 @@ export class MetaController {
     return this.prisma.withTenant(ctx.organizationId, async (tx) => {
       // Token del dataset del CRM: cifrado en integration_credentials.
       // undefined = mantener el actual; string = rotar; null = quitar.
-      const credPatch: { crmDatasetCredentialId?: string | null } = {};
+      const credPatch: { crmDatasetCredentialId?: string | null; datasetCredentialId?: string | null } = {};
+      // Token del dataset GENERAL (el que carga el cliente de Conversia desde Ajustes).
+      if (typeof input.datasetToken === "string" && input.datasetToken.trim()) {
+        const credential = await tx.integrationCredential.create({
+          data: {
+            organizationId: ctx.organizationId,
+            provider: "meta",
+            label: "Token del conjunto de datos (Conversions API)",
+            ciphertext: encryptSecret(input.datasetToken.trim()),
+          },
+        });
+        credPatch.datasetCredentialId = credential.id;
+      } else if (input.datasetToken === null) {
+        credPatch.datasetCredentialId = null;
+      }
       if (typeof input.crmDatasetToken === "string" && input.crmDatasetToken.trim()) {
         const credential = await tx.integrationCredential.create({
           data: {
@@ -556,6 +585,7 @@ export class MetaController {
       const row = await tx.metaEventMapping.upsert({
         where: { organizationId: ctx.organizationId },
         update: {
+          pixelId: input.pixelId ?? null,
           datasetId: input.datasetId ?? null,
           crmDatasetId: input.crmDatasetId ?? null,
           testEventCode: input.testEventCode ?? null,
@@ -565,16 +595,22 @@ export class MetaController {
         },
         create: {
           organizationId: ctx.organizationId,
+          pixelId: input.pixelId ?? null,
           datasetId: input.datasetId ?? null,
           crmDatasetId: input.crmDatasetId ?? null,
           testEventCode: input.testEventCode ?? null,
           rules: input.rules,
           active: input.active,
           crmDatasetCredentialId: credPatch.crmDatasetCredentialId ?? null,
+          datasetCredentialId: credPatch.datasetCredentialId ?? null,
         },
       });
-      const { crmDatasetCredentialId, ...rest } = row;
-      return { ...rest, hasCrmDatasetToken: Boolean(crmDatasetCredentialId) };
+      const { crmDatasetCredentialId, datasetCredentialId, ...rest } = row;
+      return {
+        ...rest,
+        hasDatasetToken: Boolean(datasetCredentialId),
+        hasCrmDatasetToken: Boolean(crmDatasetCredentialId),
+      };
     });
   }
 
