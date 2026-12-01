@@ -90,8 +90,9 @@ export interface SetupToolCtx {
      *
      * Convi lo necesita porque desde el catálogo v3 ya no hay «el plan»: hay tres, con períodos
      * de 30, 60 y 90 días y una recarga distinta cada uno. Antes había un código escrito a mano
-     * acá (`conversia_creditos_base`), que el catálogo v3 ELIMINA: al publicarse los planes
-     * nuevos, Convi habría contestado «no pude generar el pago» a todo el que pidiera pagar.
+     * acá (`conversia_creditos_base`). Ese código SOBREVIVE en v3 —es el del Mensual—, y eso lo
+     * hacía peor que un error: Convi mandaba a pagar el Mensual a todo el que pidiera pagar, en
+     * silencio, ignorando el Bimestral y el Trimestral. El cliente no llegaba a elegir.
      */
     plans(): Promise<any>;
     /** `GET /billing/me`: qué plan tiene hoy, su período y si renueva. */
@@ -1354,10 +1355,10 @@ export async function runSetupTool(
 
     // v3 — EL PLAN SALE DEL CATALOGO, NO DE UN CODIGO ESCRITO ACA.
     //
-    // Antes habia un `conversia_creditos_base` fijo en este archivo. El catalogo v3 lo elimina y
-    // pone TRES planes (30, 60 y 90 dias) con una recarga distinta cada uno: con el codigo viejo,
-    // al publicarse los planes nuevos Convi habria contestado «no pude generar el pago» a todo el
-    // que pidiera pagar, y nadie lo habria notado hasta perder la venta.
+    // Antes habia un `conversia_creditos_base` fijo en este archivo. El catalogo v3 pone TRES
+    // planes (30, 60 y 90 dias) y ese codigo SIGUE EXISTIENDO: es el del Mensual. Por eso el
+    // defecto no se veia — Convi mandaba a pagar el Mensual a todo el que pidiera pagar, en
+    // silencio, y nadie llegaba a ver el Bimestral ni el Trimestral, que es el destacado.
     if (p.data.tipo === "plan") {
       const catalogo = await ctx.cobros.plans().catch(() => null);
       const planes = Array.isArray(catalogo) ? catalogo : [];
