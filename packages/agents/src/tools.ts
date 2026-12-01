@@ -300,7 +300,10 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
         fromDate: isoDate.optional(),
         toDate: isoDate.optional(),
         diasSemana: z
-          .array(z.enum(["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]))
+          // El modelo suele mandar el día CON tilde ("miércoles", "sábado") y el enum estricto lo
+          // rechazaba → gastaba una llamada en un error de validación. Normalizamos (minúsculas y
+          // sin tildes) antes del enum para aceptar ambas formas.
+          .array(z.preprocess((v) => (typeof v === "string" ? v.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "") : v), z.enum(["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"])))
           .optional()
           .describe("Si el paciente nombra DÍAS DE LA SEMANA (ej. 'jueves o viernes'), pásalos AQUÍ como lista (['jueves','viernes']) EN VEZ de calcular tú la fecha: el sistema resuelve las fechas reales correctas. No calcules fromDate para días de semana."),
         franja: z.enum(["manana", "tarde"]).optional().describe("Filtro horario: manana = 09:00–13:59, tarde = desde las 14:00. Úsalo SIEMPRE que el paciente pida mañana/tarde."),
@@ -490,7 +493,21 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
         // FRANJA (hora de Chile): sin este filtro, el tope de opciones dejaba solo las horas más
         // tempranas y el modelo concluía "no hay tarde" aunque sí había.
         const hourChile = (iso: string) => parseInt(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Santiago", hour: "2-digit", hour12: false }).format(new Date(iso)), 10);
-        const enFranja = (iso: string) => !input.franja || (input.franja === "manana" ? hourChile(iso) < 14 : hourChile(iso) >= 14);
+        // FRANJA EFECTIVA: el modelo a veces OLVIDA pasar `franja` aunque el paciente pidió
+        // explícitamente "en la tarde"/"en la mañana" (caso real Marcelo, 17-dic: pidió tarde, el
+        // modelo NO mandó franja → el día traía mañana+tarde y el muestreo ocultó la tarde → el
+        // bot dijo "no hay tarde" y se perdió al paciente). Se infiere del texto como respaldo
+        // determinista; CONSERVADOR: NO toma el "mañana" de "para mañana" (= día siguiente), solo
+        // frases claras de franja ("en/por/de la mañana/tarde").
+        const txtFranja = (ctx.lastUserText ?? "").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+        const franjaEf: "manana" | "tarde" | undefined =
+          input.franja ??
+          (/\b(?:por|en|de)\s+la\s+tarde\b/.test(txtFranja)
+            ? "tarde"
+            : /\b(?:por|en|de)\s+la\s+manana\b|\bde\s+manana\b/.test(txtFranja)
+              ? "manana"
+              : undefined);
+        const enFranja = (iso: string) => !franjaEf || (franjaEf === "manana" ? hourChile(iso) < 14 : hourChile(iso) >= 14);
         // HORA LÍMITE pedida por el paciente ("después de las 18", "más tarde de las 10", "antes de las
         // 12"): la FRANJA (mañana<14/tarde>=14) es demasiado gruesa para esto y el modelo la pasa mal
         // (caso Sandra: pidió "más tarde de las 10" y el bot le dijo "solo las 09:15" habiendo muchas
@@ -549,7 +566,7 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
           slots = all.filter((s) => s.start.slice(0, 10) === diaPedido && enTramo(s.start));
           if (!slots.length) {
             const mismoDia = all.filter((s) => s.start.slice(0, 10) === diaPedido);
-            if (mismoDia.length) { slots = mismoDia; franjaRelajadaEnDia = hasHora || Boolean(input.franja); }
+            if (mismoDia.length) { slots = mismoDia; franjaRelajadaEnDia = hasHora || Boolean(franjaEf); }
           }
           if (!slots.length) {
             // ESE día NO tiene horas: ofrecer las más cercanas CON cupo, DICIÉNDOLO (no saltar mudo).
@@ -564,7 +581,7 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
             slots = all.filter((s) => enTramo(s.start) && enDia(s.start));
             ensanchado = slots.length > 0;
           }
-          if (!slots.length && (hasHora || input.franja)) {
+          if (!slots.length && (hasHora || franjaEf)) {
             // 2) soltar el tramo horario (franja/hora), mantener el día pedido.
             slots = all.filter((s) => enDia(s.start));
             tramoRelajado = slots.length > 0;
@@ -584,7 +601,7 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
           // no hay disponibilidad y derivar a una persona.
           return {
             sinCupos: true,
-            rangoConsultado: { desde: from, hasta: wide, ...(input.franja ? { franja: input.franja } : {}) },
+            rangoConsultado: { desde: from, hasta: wide, ...(franjaEf ? { franja: franjaEf } : {}) },
             nota: pinnedProfId
               ? `No hay NINGUNA hora disponible con el profesional del paciente entre ${from} y ${wide}. Como está REAGENDANDO y su profesional no tiene horas, discúlpate con calidez y usa derivarReagendamiento (libera su hora actual y deriva al equipo para reagendarlo con su mismo profesional). NO le ofrezcas otro profesional.`
               : `No hay NINGUNA hora disponible entre ${from} y ${wide} (ya revisé todo el rango, horarios y días). Discúlpate con calidez y deriva a una persona con transferToHuman para coordinar.`,
@@ -600,20 +617,46 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
         // de un día puntual), mostramos las 6 primeras de ese día.
         const dayOf = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
         const distinctDays = new Set(slots.map((s) => dayOf(s.start)));
+        // Si el paciente NO acotó franja/hora, el muestreo NO puede ocultar una franja entera (CAUSA
+        // RAÍZ caso Marcelo: el modelo olvidó `franja:"tarde"`, el día traía mañana+tarde y se ofrecían
+        // solo las primeras = mañana → el bot afirmó "no hay tarde" y se perdió al paciente). Cuando no
+        // hay filtro de tramo, repartimos mañana/tarde tanto en un día puntual como en el abanico.
+        const tramoActivo = Boolean(franjaEf) || hasHora;
         let chosen: typeof slots;
         if (distinctDays.size > 1) {
-          const perDay = new Map<string, number>();
-          chosen = [];
+          // ABANICO POR DÍA (hasta 2 por día, 8 en total): el paciente ve varias FECHAS. Antes
+          // tomábamos las 6 más cercanas y se apelotonaban en 1-2 días (caso David). Si un día tiene
+          // mañana Y tarde y no se pidió franja, tomamos 1 de cada una para no esconder la tarde.
+          const porDia = new Map<string, typeof slots>();
           for (const s of slots) {
             const d = dayOf(s.start);
-            const n = perDay.get(d) ?? 0;
-            if (n >= 2) continue;
-            perDay.set(d, n + 1);
-            chosen.push(s);
+            const arr = porDia.get(d);
+            if (arr) arr.push(s);
+            else porDia.set(d, [s]);
+          }
+          chosen = [];
+          for (const daySlots of porDia.values()) {
+            const m = daySlots.find((s) => hourChile(s.start) < 14);
+            const t = daySlots.find((s) => hourChile(s.start) >= 14);
+            const pick = !tramoActivo && m && t ? [m, t] : daySlots.slice(0, 2);
+            for (const s of pick) {
+              if (chosen.length >= 8) break;
+              chosen.push(s);
+            }
             if (chosen.length >= 8) break;
           }
+          chosen.sort((a, b) => a.start.localeCompare(b.start));
         } else {
-          chosen = slots.slice(0, 6);
+          // UN SOLO DÍA: si tiene horas en la MAÑANA y en la TARDE y no se pidió franja, REPARTIMOS
+          // (no solo las 6 más tempranas, que eran todas de mañana). Así el modelo SIEMPRE ve la tarde.
+          const manana = slots.filter((s) => hourChile(s.start) < 14);
+          const tarde = slots.filter((s) => hourChile(s.start) >= 14);
+          if (!tramoActivo && manana.length && tarde.length) {
+            const nM = Math.min(3, manana.length);
+            chosen = [...manana.slice(0, nM), ...tarde.slice(0, 6 - nM)].sort((a, b) => a.start.localeCompare(b.start));
+          } else {
+            chosen = slots.slice(0, 6);
+          }
         }
         const top = chosen.map((s) => ({ start: s.start, end: s.end, professionalId: s.professionalId, clinicId: s.clinicId, serviceId: s.serviceId }));
         const byId = putSlots(cacheKey(ctx), top);
@@ -630,6 +673,11 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
         // entusiasmo. PROHIBIDO decir "solo tengo las 09:15" o "no hay disponibilidad" si esta lista
         // trae horas — nombra todas las que trae. Tu objetivo es ayudar a reservar, nunca cerrar puertas.
         notas.push("Estas son horas REALES disponibles: ofrécelas TODAS al paciente de forma positiva. NUNCA digas 'solo tengo una' ni 'no hay disponibilidad' si esta lista tiene horas; nombra las que aparecen.");
+        // DOBLE FRANJA: si la lista incluye mañana Y tarde, decírselo explícitamente para que el
+        // modelo no afirme que falta una franja (nunca más "no hay tarde" teniendo tarde en la lista).
+        if (chosen.some((s) => hourChile(s.start) < 14) && chosen.some((s) => hourChile(s.start) >= 14)) {
+          notas.push("Estas horas incluyen opciones de MAÑANA y de TARDE: ofrece AMBAS franjas; NUNCA digas que no hay en una de ellas.");
+        }
         // FRESCURA (caso Víctor, 2-nov): las horas NO quedan reservadas al ofrecerlas; se las puede
         // llevar otra persona mientras el paciente decide. Si el paciente se demora o pregunta otra
         // cosa entremedio, el modelo re-ofrecía de MEMORIA una hora ya vencida y luego, al confirmar,
@@ -659,9 +707,9 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
           notas.push("No había cupos en los días que pediste; estas son las próximas horas REALES disponibles (de OTROS días): di la FECHA y HORA exactas de cada una y ofrécelas.");
         } else if (tramoRelajado) {
           notas.push("No había cupos exactamente en el horario que pidió, así que estas son las próximas horas REALES disponibles (otro horario u otros días): di la FECHA y HORA exactas de cada una y ofrécelas con una alternativa positiva.");
-        } else if (input.franja && !hasHora) {
+        } else if (franjaEf && !hasHora) {
           notas.push(
-            input.franja === "manana"
+            franjaEf === "manana"
               ? "TODOS estos horarios SON de la franja MAÑANA según la política de la clínica (09:00–13:59): ofrécelos como horarios de mañana aunque alguno te parezca tarde (ej. 13:15 ES mañana)."
               : "TODOS estos horarios SON de la franja TARDE según la política de la clínica (desde las 14:00): ofrécelos como horarios de tarde.",
           );
