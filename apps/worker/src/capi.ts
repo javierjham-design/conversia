@@ -15,13 +15,29 @@ async function resolveIdentity(job: CapiJob): Promise<CapiIdentity> {
   };
   if (!job.contactId) return identity;
   const contact = await withTenant(job.organizationId, (tx) =>
-    tx.contact.findUnique({ where: { id: job.contactId! }, select: { phone: true, email: true, attributes: true } }),
+    tx.contact.findUnique({
+      where: { id: job.contactId! },
+      select: { phone: true, email: true, attributes: true, ctwaClid: true },
+    }),
   ).catch(() => null);
   if (!contact) return identity;
   identity.phone = identity.phone ?? contact.phone;
   identity.email = contact.email;
   const metaLead = (contact.attributes as Record<string, any> | null)?.metaLead;
   identity.leadgenId = identity.leadgenId ?? (metaLead?.leadgenId ? String(metaLead.leadgenId) : null);
+  // EL IDENTIFICADOR DEL CLIC, que es lo único que ata la conversión al anuncio.
+  //
+  // Lo guarda `contact-capture.ts` en `Contact.ctwaClid` cuando el primer mensaje de WhatsApp
+  // trae el `referral` de un anuncio Click-to-WhatsApp. Pero los eventos automáticos
+  // (`emitPlatformEvent` → cola CAPI) no lo llevan en el job —no lo tienen a mano—, y acá no se
+  // leía: salían con el teléfono hasheado y nada más. Meta puede casar un teléfono con una
+  // persona, pero NO con el clic que la trajo, así que la conversión no se atribuía a ninguna
+  // campaña y el anuncio nunca aprendía de ella. Para eso justamente se conecta el conjunto de
+  // datos: para que la campaña del cliente optimice.
+  //
+  // El del job manda (el emisor puede tener uno más fresco, p.ej. el `referral` de ESTE
+  // mensaje); el del contacto es el respaldo y dura toda la vida del contacto.
+  identity.ctwaClid = identity.ctwaClid ?? contact.ctwaClid;
   return identity;
 }
 
