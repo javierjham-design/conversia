@@ -1,5 +1,6 @@
 import IORedis from "ioredis";
-import { AUTO_RECARGA_DEFAULTS } from "@conversia/agents";
+import { AUTO_RECARGA_DEFAULTS, CREDIT_POLICY_SEED, elegirRecarga } from "@conversia/agents";
+import { readCreditPolicy } from "./ai-credits";
 import { getEnv, brandOf } from "@conversia/config";
 import { getAdminPrisma, raiseException, withTenant } from "@conversia/database";
 import { enqueueNotification } from "./notifications/queue";
@@ -101,14 +102,28 @@ export function createDbAutoRechargePort(): AutoRechargePort {
       }).catch(() => Number.POSITIVE_INFINITY); // ante un error de BD, "saldo suficiente": no se cobra
     },
 
-    async packOf(code) {
-      const p = await admin.messagePackage
-        .findUnique({ where: { code }, select: { code: true, credits: true, priceClp: true, active: true, type: true } })
+    async recargaDe(organizationId) {
+      // v3 — se resuelve desde el PLAN con la MISMA función pura que usa la API
+      // (`elegirRecarga` de @conversia/agents). Un espejo copiado a mano acá es como el tope de
+      // recargas terminó valiendo una cosa en la pantalla y otra en el cobro.
+      const sub = await admin.subscription
+        .findFirst({
+          where: { organizationId, status: { in: ["ACTIVE", "TRIALING"] } },
+          orderBy: { createdAt: "desc" },
+          select: { planId: true },
+        })
         .catch(() => null);
-      // Un pack inactivo o de otra unidad no se cobra: sería venderle algo que ya no existe
-      // o saldo que su bot no puede gastar.
-      if (!p || !p.active || p.type !== "credit") return null;
-      return { code: p.code, credits: p.credits, priceClp: p.priceClp };
+      if (!sub?.planId) return null;
+      const plan = await admin.plan.findUnique({ where: { id: sub.planId }, select: { code: true } }).catch(() => null);
+      if (!plan?.code) return null;
+      const filas = await admin.messagePackage
+        .findMany({
+          where: { brand: "conversia", type: "credit", active: true, planCode: { not: null } },
+          select: { code: true, name: true, credits: true, priceClp: true, priceUsd: true, planCode: true, active: true, type: true },
+        })
+        .catch(() => []);
+      const r = elegirRecarga(plan.code, filas as never);
+      return r ? { code: r.code, credits: r.credits, priceClp: r.priceClp } : null;
     },
 
     async spentThisMonth(organizationId, now) {
@@ -224,7 +239,14 @@ export function createDbAutoRechargePort(): AutoRechargePort {
           : kind === "recharge_failed"
             ? "credits.auto_recharge_failed"
             : "credits.auto_recharge_cap";
-      await enqueueNotification({ eventKey, organizationId, data });
+      // v3 — el aviso de TOPE lleva la gracia, para que no se lea como «se te apagó el bot».
+      // Sale de la política vigente (que el dueño puede cambiar sin desplegar), no de un número
+      // escrito en la plantilla.
+      const extra =
+        eventKey === "credits.auto_recharge_cap"
+          ? { gracia: await readCreditPolicy().then((p) => p.graceCredits).catch(() => CREDIT_POLICY_SEED.graceCredits) }
+          : {};
+      await enqueueNotification({ eventKey, organizationId, data: { ...data, ...extra } });
     },
 
     async raiseOps(organizationId, input) {

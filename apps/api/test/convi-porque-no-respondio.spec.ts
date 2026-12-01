@@ -1,13 +1,19 @@
 import { describe, it, expect } from "vitest";
-import { porQueNoRespondio, VENTANA_HORAS, type EntradaDelDiagnostico } from "../src/assistant/diagnostico-conversacion";
+import { esBloqueoDePagoDeMeta, porQueNoRespondio, VENTANA_HORAS, type EntradaDelDiagnostico } from "../src/assistant/diagnostico-conversacion";
 
 /**
  * E3.d — «¿por qué no respondió el bot?» es la pregunta que más llega, y hasta ahora la
  * respuesta de Convi era adivinar.
  *
- * Hay SEIS causas que para el dueño se ven idénticas (el cliente escribió y nadie contestó) y
+ * Hay SIETE causas que para el dueño se ven idénticas (el cliente escribió y nadie contestó) y
  * cada una se arregla distinto: una pagando, otra asignando un asistente, otra mandando una
  * plantilla… y una no se arregla, porque es lo correcto.
+ *
+ * La séptima se agregó con el catálogo v3 y es la más engañosa de todas: cuando la cuenta de
+ * WhatsApp del cliente se queda sin medio de pago en Meta, Meta corta SOLO las plantillas. El
+ * bot sigue contestando normal mientras el cliente escriba, y dejan de salir los recordatorios
+ * y las confirmaciones. Visto desde afuera, «el bot dejó de confirmar las citas» — y se pierde
+ * el día revisando el asistente, los flujos y la agenda cuando falta una tarjeta en Meta.
  */
 
 const AHORA = new Date("2026-11-12T12:00:00Z");
@@ -75,6 +81,76 @@ describe("las seis causas, una por una", () => {
 
   it("y el caso en que SÍ respondió", () => {
     expect(porQueNoRespondio(sana).causa).toBe("respondio");
+  });
+});
+
+describe("la séptima causa: sin medio de pago en META (no en Conversia)", () => {
+  it("el 131042 se nombra por lo que es, no como «un rechazo de Meta»", () => {
+    const d = porQueNoRespondio({
+      ...sana,
+      errorDelProveedor: "(#131042) Business eligibility payment issue",
+      ultimoSalienteEn: null,
+    });
+    expect(d.causa).toBe("sin_medio_de_pago_en_meta");
+    expect(d.herramienta).toBe("explicarPagoEnMeta");
+  });
+
+  it("dice que el bot NO está caído: es lo que confunde", () => {
+    // Si el mensaje no aclara esto, el dueño revisa el asistente y los flujos durante horas.
+    const d = porQueNoRespondio({ ...sana, errorDelProveedor: "131042", ultimoSalienteEn: null });
+    expect(d.que).toMatch(/sigue contestando/i);
+    expect(d.que).toMatch(/recordatorios|confirmaciones/i);
+  });
+
+  it("dice DÓNDE se arregla, y que no lo podemos pagar nosotros", () => {
+    const d = porQueNoRespondio({ ...sana, errorDelProveedor: "131042", ultimoSalienteEn: null });
+    expect(d.comoSeArregla).toMatch(/Meta Business/i);
+    expect(d.comoSeArregla).toMatch(/Facturaci/i);
+    expect(d.comoSeArregla).toMatch(/Conversia no los incluye/i);
+  });
+
+  it("va ANTES del error genérico de proveedor", () => {
+    // Con el orden al revés, este caso caería en `error_del_proveedor` y el dueño leería
+    // «Business eligibility payment issue» sin saber qué hacer con eso.
+    const pago = porQueNoRespondio({ ...sana, errorDelProveedor: "131042", ultimoSalienteEn: null });
+    const otro = porQueNoRespondio({ ...sana, errorDelProveedor: "131047: ventana cerrada", ultimoSalienteEn: null });
+    expect(pago.causa).toBe("sin_medio_de_pago_en_meta");
+    expect(otro.causa).toBe("error_del_proveedor");
+  });
+
+  it("pero NO se adelanta a la cuenta vencida ni a la falta de créditos", () => {
+    // Si la cuenta de Conversia está vencida, el bot está detenido en TODO: mandarlo a poner
+    // una tarjeta en Meta sería desinformarlo con un dato cierto.
+    expect(porQueNoRespondio({ ...sana, cuentaVigente: false, errorDelProveedor: "131042" }).causa).toBe("cuenta_vencida");
+    expect(porQueNoRespondio({ ...sana, creditos: 0, errorDelProveedor: "131042" }).causa).toBe("sin_creditos");
+  });
+
+  it("el detector reconoce lo que Meta devuelve de verdad", () => {
+    for (const e of [
+      "(#131042) Business eligibility payment issue",
+      "131042",
+      "Payment method is missing for this business",
+      "billing is not enabled for this WABA",
+      "No payment method on file",
+    ]) {
+      expect(esBloqueoDePagoDeMeta(e), e).toBe(true);
+    }
+  });
+
+  it("y NO confunde otros errores con un problema de pago", () => {
+    // Un falso positivo manda al dueño a revisar su tarjeta en Meta por un problema que no
+    // tiene nada que ver, y mientras tanto el verdadero sigue ahí.
+    for (const e of [
+      null,
+      undefined,
+      "",
+      "131047: Re-engagement message outside the 24 hour window",
+      "131026: Message undeliverable",
+      "Template not approved",
+      "Rate limit hit",
+    ]) {
+      expect(esBloqueoDePagoDeMeta(e), String(e)).toBe(false);
+    }
   });
 });
 

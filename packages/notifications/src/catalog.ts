@@ -391,11 +391,23 @@ export const NOTIF_EVENTS: NotifEventDef[] = [
     link: "/cobros",
   },
   {
-    // Tope mensual alcanzado: no se cobra más. Se avisa una vez por mes.
+    /**
+     * Tope mensual alcanzado: no se cobra más. Se avisa una vez por mes.
+     *
+     * v3 — dice que el bot SIGUE ATENDIENDO con la gracia. Lo primero que piensa un cliente al
+     * leer «no cobramos más» es que se le apagó el bot, y el tope por defecto bajó de 10
+     * recargas a 2, así que este aviso va a llegarle a mucha más gente que antes. La regla del
+     * encargo es explícita: aviso, gracia, y nunca un corte silencioso.
+     *
+     * `{gracia}` lo manda el worker desde la política de créditos, no escrito acá: el dueño
+     * puede cambiar la gracia desde el Super Admin sin desplegar, y un número a mano en este
+     * texto quedaría prometiendo otra cosa.
+     */
     key: "credits.auto_recharge_cap",
     title: "Alcanzaste tu tope de recarga automática",
     body:
       "Tu recarga automática llegó al tope mensual que fijaste (${monthlyCapClp}), así que no cobramos más. " +
+      "Mientras tanto tu asistente sigue atendiendo con {gracia} créditos de cortesía. " +
       "Si necesitas seguir, puedes subir el tope o recargar a mano en Cobros.",
     audience: ["owner", "tenant_admins"],
     urgency: "critical",

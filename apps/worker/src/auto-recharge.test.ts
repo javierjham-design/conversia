@@ -25,6 +25,8 @@ import { FakeSubscriptionProvider } from "./subscription-billing/provider";
 const CFG_OK: AutoRechargeConfig = {
   enabled: true,
   thresholdRemaining: 50,
+  // v3 — a propósito un código VIEJO: el puerto resuelve la recarga desde el PLAN, así que
+  // este campo ya no manda. Si alguien volviera a leerlo, los dos tests de abajo lo cazan.
   packCode: "conversia-cred-420",
   monthlyCapClp: 249_900,
   consentAt: "2026-10-28T00:00:00.000Z",
@@ -71,9 +73,14 @@ describe("§6 — la decisión: ¿se cobra o no?", () => {
     expect(decidirRecarga({ ...base, tieneTarjeta: false })).toBe("sin_tarjeta");
   });
 
-  it("sin pack configurado (o pack inexistente) no se cobra", () => {
-    expect(decidirRecarga({ ...base, cfg: { ...CFG_OK, packCode: null } })).toBe("sin_pack");
+  it("sin recarga para su plan no se cobra", () => {
+    // v3 — la recarga sale del PLAN, no del `packCode` guardado: una cuenta sin plan (en la
+    // prueba) o cuyo plan no tiene recarga sembrada llega acá con precio 0. Que haya o no un
+    // código guardado dejó de importar, porque ese campo ya no es la fuente.
     expect(decidirRecarga({ ...base, precioClp: 0 })).toBe("sin_pack");
+    expect(decidirRecarga({ ...base, precioClp: -1 })).toBe("sin_pack");
+    // Y con precio válido se cobra AUNQUE no haya código guardado: el plan ya lo dice.
+    expect(decidirRecarga({ ...base, cfg: { ...CFG_OK, packCode: null } })).toBe("cobrar");
   });
 
   it("con saldo por encima del umbral no se cobra", () => {
@@ -188,7 +195,7 @@ function makePort(over: Partial<AutoRechargePort> & { saldo?: number; gastado?: 
   const port: AutoRechargePort = {
     listCandidates: async () => [candidato],
     balanceOf: async () => over.saldo ?? 10,
-    packOf: async (code) => (code === "conversia-cred-420" ? { code, credits: 420, priceClp: 24_990 } : null),
+    recargaDe: async () => ({ code: "conversia-rec-trimestral", credits: 400, priceClp: 24_990 }),
     spentThisMonth: async () => over.gastado ?? 0,
     hasPendingRecharge: async () => over.enVuelo ?? false,
     compraReciente: async () => over.compraReciente ?? false,
@@ -227,7 +234,8 @@ describe("§6 — pasada completa", () => {
     expect(attempts[0].status).toBe("pending");
     expect(attempts[0].amount).toBe(24_990);
     expect(avisos.map((a) => a.kind)).toEqual(["recharge_started"]);
-    expect(avisos[0].data).toMatchObject({ credits: 420, amountClp: 24_990 });
+    // 400 créditos, no 420: es la recarga del PLAN del cliente, no la del código guardado.
+    expect(avisos[0].data).toMatchObject({ credits: 400, amountClp: 24_990 });
   });
 
   it("el cobro lleva la metadata que el webhook necesita para acreditar el pack", async () => {
@@ -238,7 +246,7 @@ describe("§6 — pasada completa", () => {
     await runAutoRecharge(port, async () => provider, new Date(), URLS);
     expect(provider.charges[0].metadata).toEqual({
       organizationId: "org1",
-      planCode: "pkg:conversia-cred-420",
+      planCode: "pkg:conversia-rec-trimestral",
       expectedAmount: "24990",
       autoRecharge: "1",
     });
@@ -315,8 +323,8 @@ describe("§6 — pasada completa", () => {
     expect(avisos).toEqual([]);
   });
 
-  it("un pack inactivo o de otra unidad no se cobra", async () => {
-    const { port, attempts } = makePort({ packOf: async () => null });
+  it("una cuenta sin recarga para su plan no se cobra", async () => {
+    const { port, attempts } = makePort({ recargaDe: async () => null });
     const r = await runAutoRecharge(port, async () => provider, new Date(), URLS);
     expect(r.cobradas).toBe(0);
     expect(attempts).toEqual([]);

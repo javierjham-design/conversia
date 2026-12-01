@@ -1,5 +1,5 @@
 import type { AIToolSpec, AssistantAction } from "@conversia/types";
-import { ESTADOS_DE_SUSCRIPCION_VIVA, evaluarVigencia, fetchWebPageText } from "@conversia/agents";
+import { ESTADOS_DE_SUSCRIPCION_VIVA, evaluarVigencia, fetchWebPageText, ritmoDelPeriodo } from "@conversia/agents";
 import type { PrismaService } from "../prisma.service";
 import { envolverContenidoAjeno } from "./adjuntos";
 import { z } from "zod";
@@ -974,9 +974,11 @@ export async function runSetupTool(
       const sub = await tx.subscription.findFirst({
         where: { status: { in: ESTADOS_DE_SUSCRIPCION_VIVA as unknown as string[] } as never },
         orderBy: { createdAt: "desc" },
-        select: { status: true, periodEnd: true, planId: true },
+        select: { status: true, periodStart: true, periodEnd: true, planId: true, cancelAtPeriodEnd: true },
       });
-      const plan = sub ? await tx.plan.findUnique({ where: { id: sub.planId }, select: { code: true, name: true, brand: true, priceClp: true, active: true } }) : null;
+      const plan = sub
+        ? await tx.plan.findUnique({ where: { id: sub.planId }, select: { code: true, name: true, brand: true, priceClp: true, active: true, periodDays: true } })
+        : null;
       return { org, sub, plan };
     });
 
@@ -998,8 +1000,44 @@ export async function runSetupTool(
         resumen: diag.resumen,
         bloqueos: diag.bloqueos,
         avisos: diag.avisos,
-        plan: datos.plan ? { nombre: datos.plan.name, precioClp: datos.plan.priceClp === null ? null : Number(datos.plan.priceClp) } : null,
+        plan: datos.plan
+          ? {
+              nombre: datos.plan.name,
+              precioClp: datos.plan.priceClp === null ? null : Number(datos.plan.priceClp),
+              /** v3 — 30, 60 o 90: cuánto dura lo que el cliente ya pagó. */
+              diasDelPeriodo: datos.plan.periodDays ?? null,
+            }
+          : null,
         planPagadoHasta: datos.sub?.periodEnd?.toISOString() ?? null,
+        /**
+         * v3 — EL PERÍODO, EL SALDO Y EL RITMO, para que Convi no tenga que deducirlos.
+         *
+         * Antes decía «te quedan N créditos» y se quedaba ahí. Con períodos de 30, 60 y 90 días
+         * ese número no significa lo mismo: 400 créditos en un mensual alcanzan de sobra y en
+         * un trimestral se quedan a un tercio del camino. Si Convi no recibe el período, va a
+         * tranquilizar a un cliente que está en problemas — o al revés.
+         *
+         * Y la RENOVACIÓN y la RECARGA automáticas van con nombre distinto a propósito: son dos
+         * cosas que el cliente confunde (una vuelve a cobrar el plan, la otra compra créditos si
+         * se agotan antes), y Convi es quien se lo explica.
+         */
+        periodo: ritmoDelPeriodo({
+          inicio: datos.sub?.periodStart ?? null,
+          fin: datos.sub?.periodEnd ?? null,
+          ahora: new Date(),
+          saldo: (await saldoDeCreditos(ctx)) ?? 0,
+          porDia: null,
+        }),
+        renovacionAutomatica: datos.sub ? datos.sub.cancelAtPeriodEnd !== true : null,
+        recargaAutomatica: (() => {
+          const ar = ((datos.org?.settings as Record<string, unknown> | null)?.autoRecharge ?? {}) as Record<string, unknown>;
+          if (ar.enabled !== true) return { activa: false, topeMensualClp: null, umbral: null };
+          return {
+            activa: true,
+            topeMensualClp: Number.isFinite(Number(ar.monthlyCapClp)) ? Number(ar.monthlyCapClp) : null,
+            umbral: Number.isFinite(Number(ar.thresholdRemaining)) ? Number(ar.thresholdRemaining) : null,
+          };
+        })(),
       }),
       /**
        * E2.b — ya NO devuelve `actions: []`.

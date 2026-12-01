@@ -16,6 +16,8 @@ const state = {
   planFeatures: { conversationDebitsWallet: true } as Record<string, unknown> | null,
   tienePlan: true,
   creditBaseActive: false,
+  /** v3 — otros planes de créditos activos además del mensual (bimestral/trimestral). */
+  otrosCreditosActivos: 0,
   planes: {} as Record<string, { id: string; active: boolean; features: Record<string, unknown> } | null>,
   fallarBase: false,
 };
@@ -24,6 +26,12 @@ vi.mock("@conversia/database", () => ({
   getAdminPrisma: () => ({
     subscription: { findFirst: async () => (state.tienePlan ? { planId: "p1" } : null) },
     plan: {
+      // v3 — `packUnitForBrand` cuenta los TRES planes de créditos en vez de mirar solo el
+      // mensual: el dueño puede encender el trimestral primero.
+      count: async () => {
+        if (state.fallarBase) throw new Error("BD caída");
+        return (state.creditBaseActive ? 1 : 0) + state.otrosCreditosActivos;
+      },
       findUnique: async ({ where }: any) => {
         if (state.fallarBase) throw new Error("BD caída");
         if (where.code === "conversia_creditos_base") return { active: state.creditBaseActive };
@@ -42,6 +50,7 @@ beforeEach(() => {
   state.planFeatures = { conversationDebitsWallet: true };
   state.tienePlan = true;
   state.creditBaseActive = false;
+  state.otrosCreditosActivos = 0;
   state.planes = {};
   state.fallarBase = false;
 });
@@ -75,6 +84,29 @@ describe("CRE 2 — qué muestra la web pública", () => {
   it("con el catálogo de créditos ENCENDIDO, publica créditos", async () => {
     state.creditBaseActive = true;
     expect(await packUnitForBrand("conversia")).toBe("credit");
+  });
+
+  it("basta con que UNO de los tres planes esté encendido", async () => {
+    // v3 — el dueño puede encender el Trimestral primero (es el destacado) y el Mensual
+    // después. Mirando solo `conversia_creditos_base`, la web pública habría seguido
+    // publicando el catálogo de conversaciones: precios de un modelo que ya no se vende.
+    state.creditBaseActive = false;
+    state.otrosCreditosActivos = 1;
+    expect(await packUnitForBrand("conversia")).toBe("credit");
+  });
+
+  it("con los tres apagados sigue siendo conversaciones", async () => {
+    state.creditBaseActive = false;
+    state.otrosCreditosActivos = 0;
+    expect(await packUnitForBrand("conversia")).toBe("conversation");
+  });
+
+  it("si la base se cae, el default seguro: conversaciones", async () => {
+    // Es lo que está vendido y cobrando hoy. Publicar créditos por un error de lectura sería
+    // anunciar precios de un catálogo que quizá no está activo.
+    state.creditBaseActive = true;
+    state.fallarBase = true;
+    expect(await packUnitForBrand("conversia")).toBe("conversation");
   });
 
   it("TuBot nunca entra en esto", async () => {
