@@ -954,6 +954,12 @@ export class PlatformController {
           })
           .partial()
           .optional(),
+        /**
+         * Aplicar el modelo aunque sea más caro y el cliente no lo haya aceptado. Igual que
+         * el `force` del cambio por agente: la decisión sigue siendo del dueño, pero tiene
+         * que ser explícita y queda auditada como forzada.
+         */
+        forceModel: z.boolean().optional(),
       })
       .safeParse(body);
     if (!parsed.success) throw new BadRequestException("Datos inválidos");
@@ -967,7 +973,54 @@ export class PlatformController {
     if (parsed.data.limits !== undefined) settings.limits = parsed.data.limits;
     if (parsed.data.paymentProvider !== undefined) settings.paymentProvider = parsed.data.paymentProvider || null;
     if (parsed.data.billables !== undefined) settings.billables = parsed.data.billables;
-    if (parsed.data.ai !== undefined) settings.ai = { ...(settings.ai ?? {}), ...parsed.data.ai };
+    // CRE 1 (§4) — EL MODELO DE TODA LA PLATAFORMA DEL CLIENTE PASA POR EL MISMO AVISO.
+    //
+    // El cambio POR AGENTE ya exigía que el cliente aceptara un modelo más caro: con Créditos
+    // IA, la misma respuesta cuesta 1 crédito con el estándar y 12 con gpt-4o, así que
+    // activarlo a sus espaldas le vacía el saldo sin que entienda por qué. Pero este camino
+    // —el selector «Modelo de IA del cliente · aplica a TODA su plataforma», que es el martillo
+    // GRANDE— lo aplicaba al instante a todos los agentes sin override, sin aviso, sin
+    // aceptación y sin dejar en la auditoría qué modelo se puso: el payload registraba nombre,
+    // vigencia, kill switch y límites, y del modelo, nada.
+    //
+    // Medido sobre el consumo real del cliente más grande (1-dic-2026): pasar de gpt-4o-mini a
+    // gpt-4o multiplica su consumo por 2,2 y su cuenta mensual pasa de ~$200.000 a ~$400.000,
+    // con el tope de 2 recargas dejándolo en la gracia a los pocos días. No es plata que
+    // perdamos nosotros —cada crédito se cobra—, es la regla del dueño saltada por la puerta
+    // más ancha de las dos.
+    //
+    // Bajar a un modelo más barato se aplica al instante, igual que antes; en los planes que
+    // cobran por conversación el aviso sería falso y `decideModelChange` ya lo sabe.
+    let modeloForzado: { from: string; to: string } | null = null;
+    if (parsed.data.ai !== undefined) {
+      const pedido = parsed.data.ai.model ?? null;
+      const actual =
+        (typeof (settings.ai ?? {}).model === "string" ? ((settings.ai as Record<string, unknown>).model as string) : null) ??
+        (await defaultAgentModel());
+      const policy = await readAiModelPolicy();
+      const accion = decideModelChange({
+        current: actual,
+        requested: pedido,
+        chargesCredits: await planChargesAiCredits(id),
+        force: parsed.data.forceModel,
+        creditsOf: (m) => weightOfModel(m, policy).credits,
+      });
+      if (accion === "pedir_aceptacion") {
+        // Se RECHAZA en vez de abrir un segundo camino de aceptación: el que ya existe es por
+        // agente, le muestra al cliente el impacto en SU saldo y queda registrado. Un pendiente
+        // a nivel de organización sería una segunda forma de pedir lo mismo, con su propia
+        // pantalla y su propia manera de quedar a medias.
+        const impacto = await buildImpact(id, actual, pedido!);
+        throw new BadRequestException(
+          `El modelo ${pedido} le cuesta ${impacto.to.creditsPerReply} crédito(s) por respuesta en vez de ` +
+            `${impacto.from.creditsPerReply}: con su saldo pasaría de ~${impacto.from.conversations} a ` +
+            `~${impacto.to.conversations} conversaciones. El cliente tiene que aceptarlo — pedilo por agente ` +
+            "(que le manda el aviso con el impacto) o reenviá esto con forceModel: true si lo asumís vos.",
+        );
+      }
+      if (accion === "forzar" && pedido) modeloForzado = { from: actual, to: pedido };
+      settings.ai = { ...(settings.ai ?? {}), ...parsed.data.ai };
+    }
     // Interruptor de plantillas de WhatsApp: vive en settings.messaging.templatesEnabled.
     const prevTemplatesEnabled = (settings.messaging as any)?.templatesEnabled === true;
     if (parsed.data.templatesEnabled !== undefined) {
@@ -982,7 +1035,19 @@ export class PlatformController {
       validUntil: settings.validUntil ?? null,
       aiKillSwitch: settings.aiKillSwitch ?? false,
       limits: settings.limits ?? {},
+      // El modelo, EXPLÍCITO. Es lo que multiplica el consumo del cliente y era justo lo que
+      // no quedaba registrado: «config» no dice cuál se puso ni cuál había antes.
+      ...(parsed.data.ai !== undefined ? { ai: parsed.data.ai } : {}),
     });
+    // Y si se forzó por encima del aviso, con su propia acción: un cambio que el cliente no
+    // aceptó tiene que poder encontrarse buscando, no leyendo todos los «config».
+    if (modeloForzado) {
+      await this.audit(req, "platform.org.model_forced", "organization", id, {
+        from: modeloForzado.from,
+        to: modeloForzado.to,
+        motivo: "forceModel: el cliente no aceptó el modelo más caro",
+      });
+    }
     // Auditoría EXPLÍCITA del switch de plantillas (quién lo encendió/apagó y cuándo).
     if (parsed.data.templatesEnabled !== undefined && parsed.data.templatesEnabled !== prevTemplatesEnabled) {
       await this.audit(req, parsed.data.templatesEnabled ? "platform.org.templates_on" : "platform.org.templates_off", "organization", id, {
