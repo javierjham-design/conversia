@@ -127,6 +127,9 @@ const CREDIT_PLANS = CRED.planes.map((p) => ({
   // v3 — el período sale del catálogo (30/60/90). La prueba no tiene `periodoDias`: se queda
   // en el default de 30, que es lo que dura su regalo.
   periodDays: p.periodoDias ?? 30,
+  // M3.2 — el PLAZO de la prueba (7 días), del catálogo y no escrito en el worker. Los planes
+  // de pago llevan 0: no son una prueba y un plazo ahí les apagaría el bot al cliente que paga.
+  trialDays: p.diasDePrueba ?? 0,
   highlight: p.destacado === true,
   limits: CREDIT_LIMITS,
   features: {

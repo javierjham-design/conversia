@@ -19,7 +19,8 @@
       "order": 10,
       "creditos": 0,
       "regaloBienvenida": 200,
-      "trial": true
+      "trial": true,
+      "diasDePrueba": 7
     },
     {
       "code": "conversia_creditos_base",

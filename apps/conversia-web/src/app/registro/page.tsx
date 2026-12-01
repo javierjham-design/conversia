@@ -3,10 +3,28 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, setSession, type SesionDelServidor } from "@/lib/api";
 import { medirHito } from "@/lib/medicion-pagina";
+// El texto del consentimiento es el MISMO que guarda el servidor. Una copia redactada aca y
+// otra alla significaria mostrar una cosa y guardar otra, y ante un reclamo vale la que se vio.
+import { TEXTO_CONSENTIMIENTO_WHATSAPP } from "@/lib/consentimiento-whatsapp";
 
 // Acento por país (espejo de accentForCountry en @conversia/config): da un preview
 // inmediato al elegir país. El default real del acento lo fija el servidor por país.
 const ACCENT_BY_COUNTRY: Record<string, string> = { CL: "menta", AR: "artico", CO: "oro", MX: "lima", PE: "coral" };
+
+/**
+ * M3.3 — el ejemplo del celular, por pais.
+ *
+ * Un ejemplo chileno mostrado a un mexicano le hace escribir su numero con el formato
+ * equivocado y el registro se cae en el ULTIMO campo del formulario. Es solo ayuda visual: lo
+ * que se acepta lo decide el servidor.
+ */
+const EJEMPLO_CELULAR: Record<string, string> = {
+  CL: "+56 9 1234 5678",
+  AR: "+54 9 11 2345 6789",
+  CO: "+57 300 123 4567",
+  MX: "+52 1 55 1234 5678",
+  PE: "+51 987 654 321",
+};
 const COUNTRIES = [
   { code: "CL", label: "Chile" },
   { code: "AR", label: "Argentina" },
@@ -45,6 +63,10 @@ export default function Register() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [country, setCountry] = useState("CL");
+  // M3.3 — el celular y su permiso. Obligatorios: son el unico camino para ayudar a quien se
+  // queda trabado conectando WhatsApp, que es la mitad de la gente que llega de un anuncio.
+  const [phone, setPhone] = useState("");
+  const [whatsappConsent, setWhatsappConsent] = useState(false);
   const [verticals, setVerticals] = useState<Vertical[]>(FALLBACK_VERTICALS);
   const [vertical, setVertical] = useState("dental");
   const draftTokenRef = useRef<string | null>(null); // V2-3: materializar draft del generador
@@ -109,6 +131,8 @@ export default function Register() {
           vertical,
           ...(draftTokenRef.current ? { draftToken: draftTokenRef.current } : {}),
           eventId: medicion.eventId,
+          phone,
+          whatsappConsent,
           ...(medicion.attribution ? { attribution: medicion.attribution } : {}),
         }),
       });
@@ -148,6 +172,38 @@ export default function Register() {
           <select style={field} value={country} onChange={(e) => chooseCountry(e.target.value)}>
             {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
           </select>
+        </label>
+        {/* M3.3 — EL CELULAR. Va DESPUÉS del país porque el país decide el formato que se le
+            pide, y antes se mostraba un ejemplo chileno a todo el mundo. `type="tel"` abre el
+            teclado numérico en el celular, que es de donde llega casi todo el tráfico de los
+            anuncios; sin eso hay que cambiar de teclado para escribir su propio número. */}
+        <label style={label}>Tu celular (con WhatsApp)
+          <input
+            style={field}
+            type="tel"
+            inputMode="tel"
+            autoComplete="tel"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            placeholder={EJEMPLO_CELULAR[country] ?? "+00 000 000 000"}
+            required
+            data-testid="registro-celular"
+          />
+        </label>
+        <label style={{ display: "flex", alignItems: "flex-start", gap: 9, marginTop: 14, fontSize: 13, lineHeight: 1.45, cursor: "pointer" }}>
+          {/* SIN pre-marcar, a diferencia de la casilla de la recarga automática: esto es un
+              permiso para CONTACTAR a alguien, y pre-marcarlo es dar por hecho un consentimiento
+              que la persona no dio. Es obligatorio, así que el formulario no avanza sin él y el
+              navegador mismo lo señala. */}
+          <input
+            type="checkbox"
+            checked={whatsappConsent}
+            onChange={(e) => setWhatsappConsent(e.target.checked)}
+            required
+            style={{ marginTop: 3 }}
+            data-testid="registro-consentimiento-whatsapp"
+          />
+          <span>{TEXTO_CONSENTIMIENTO_WHATSAPP}</span>
         </label>
 
         <p style={{ ...label, marginBottom: 2 }}>¿Cuál es tu rubro?</p>

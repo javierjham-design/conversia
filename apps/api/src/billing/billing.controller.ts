@@ -3,7 +3,7 @@ import type { Request } from "express";
 import { z } from "zod";
 import { getEnv, brandOf, billingReturnUrls } from "@conversia/config";
 import { leerMuestraConsumoCreditos, leerPromedioDelRubro, messageWalletQuota, raiseException, refillMessageWallet } from "@conversia/database";
-import { AUTO_RECARGA_DEFAULTS, CLP_PER_USD_REF, CREDITOS_POR_CONVERSACION_POR_DEFECTO, MAX_RECARGAS_MES, PREFIJO_ORDEN_RECARGA, RECARGAS_POR_DEFECTO, VERSION_TEXTO_CONSENTIMIENTO, bonoDePacks, estimarAlcance, explicarBase, frasePorSaldo, ritmoDelPeriodo, horizonteDeVencimiento, textoDeConsentimiento, topeMensualPorDefecto, vencimientoDeLoComprado } from "@conversia/agents";
+import { AUTO_RECARGA_DEFAULTS, CLP_PER_USD_REF, diasDePruebaRestantes, regaloDeBienvenida, CREDITOS_POR_CONVERSACION_POR_DEFECTO, MAX_RECARGAS_MES, PREFIJO_ORDEN_RECARGA, RECARGAS_POR_DEFECTO, VERSION_TEXTO_CONSENTIMIENTO, bonoDePacks, estimarAlcance, explicarBase, frasePorSaldo, ritmoDelPeriodo, horizonteDeVencimiento, textoDeConsentimiento, topeMensualPorDefecto, vencimientoDeLoComprado } from "@conversia/agents";
 import { fbcDesdeFbclid } from "@conversia/types";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
@@ -1887,6 +1887,8 @@ export class BillingController {
     const isV2 = feats.conversationDebitsWallet === true || feats.aiCreditsWallet === true;
     const included = unit === "credit" ? Number(feats.aiCreditsIncluded) || 0 : Number(feats.conversationsIncluded) || 0;
     const lifecycle = ((org?.settings as any)?.conversia?.lifecycle as string | undefined) ?? null;
+    // M3.2 — el bloque `conversia` de los ajustes, donde vive el sello de inicio de la prueba.
+    const conversiaSettings = (((org?.settings as Record<string, unknown> | null) ?? {}).conversia ?? {}) as Record<string, unknown>;
     const base = await admin.plan.findUnique({ where: { code: unit === "credit" ? "conversia_creditos_base" : "conversia_v2_base" } });
     const packs = await admin.messagePackage.findMany({ where: { active: true, brand: "conversia", type: unit }, orderBy: { order: "asc" } });
     const activation = base
@@ -1912,10 +1914,37 @@ export class BillingController {
         // si no, al activar créditos la barra diría "200 de 30".
         const trialPlan = await admin.plan.findUnique({
           where: { code: unit === "credit" ? "conversia_creditos_trial" : "conversia_v2_trial" },
-          select: { features: true },
+          select: { features: true, trialDays: true },
         });
-        const regalo = Number((trialPlan?.features as any)?.signupGiftCredits) || 30;
-        trial = { active: true, freeRemaining: Math.max(0, Math.min(regalo, sum.remaining)), freeTotal: regalo };
+        // M3.1 — SIN RESPALDO ESCRITO A MANO. Antes había un `|| 30`: si el plan de prueba sale
+        // sin `signupGiftCredits`, la barra mostraba «200 de 30» —el total equivocado, pasada de
+        // largo— y nadie podía saber de dónde venía el 30. Ahora, sin el dato, no se dibuja la
+        // barra de prueba: un total equivocado es peor que ninguno, porque el cliente lo cree.
+        const regalo = regaloDeBienvenida(trialPlan?.features);
+        /**
+         * M3.2 — LOS DÍAS QUE LE QUEDAN DE PRUEBA.
+         *
+         * Hasta acá la prueba solo terminaba al gastar los créditos, así que no había ningún
+         * plazo que mostrar y el panel no podía apurar a nadie. Ahora vence por lo que ocurra
+         * primero, y el plazo es el dato que hace falta para decidir si vale la pena pagar hoy.
+         *
+         * La cuenta la hace la MISMA función que usa el worker para vencerla: si una redondeara
+         * distinto, el panel diría «te queda 1 día» con el bot ya pausado.
+         */
+        const diasDePrueba = diasDePruebaRestantes({
+          trialStartedAt: typeof conversiaSettings.trialStartedAt === "string" ? conversiaSettings.trialStartedAt : null,
+          trialDays: trialPlan?.trialDays ?? null,
+          ahora: new Date(),
+        });
+        trial =
+          regalo === null
+            ? null
+            : {
+                active: true,
+                freeRemaining: Math.max(0, Math.min(regalo, sum.remaining)),
+                freeTotal: regalo,
+                ...(diasDePrueba !== null ? { diasRestantes: diasDePrueba, vencida: diasDePrueba === 0 } : {}),
+              };
       }
     }
 

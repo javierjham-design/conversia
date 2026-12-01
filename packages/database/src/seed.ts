@@ -203,7 +203,17 @@ const PLANS = [
     isPublic: false,
     active: false,
     limits: { users: 3, clinics: 1, channels: 1, agents: 2, workflows: 5, aiTokensDaily: 500_000 },
-    features: { v2SelfServe: true, conversationDebitsWallet: true, serviceDebitsWallet: false, conversationsIncluded: 0, aiPlus: false, conversationsPerPeriod: -1, conversationOverageClp: 0, conversationHardCap: false },
+    // M3.1/M3.2 — EL REGALO Y EL PLAZO DE LA PRUEBA, EN EL CATÁLOGO.
+    //
+    // `signupGiftCredits` faltaba acá, y el código lo tapaba con un `|| 30` escrito a mano. Eso
+    // es lo que el encargo pide quitar: con el respaldo fuera, la pantalla se quedaba SIN barra
+    // de prueba (lo cazó una prueba real contra el stack). El 30 es el número que de verdad
+    // regala este plan, así que su lugar es el catálogo y no el controlador.
+    //
+    // `trialDays: 7` es el plazo: la prueba termina por lo que ocurra primero, los mensajes o
+    // los días. Antes solo terminaba al gastarlos, así que una cuenta tranquila no vencía nunca.
+    trialDays: 7,
+    features: { v2SelfServe: true, conversationDebitsWallet: true, serviceDebitsWallet: false, conversationsIncluded: 0, signupGiftCredits: 30, aiPlus: false, conversationsPerPeriod: -1, conversationOverageClp: 0, conversationHardCap: false },
   },
   {
     code: "conversia_v2_base",

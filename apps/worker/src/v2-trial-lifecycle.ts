@@ -15,7 +15,13 @@
 export const V2_TRIAL_GRACE_DAYS = 7;
 const DAY_MS = 86_400_000;
 
-export type V2TrialAction = "none" | "exhaust" | "pause";
+// M3.2 — el plazo y la cuenta de días restantes viven en `@conversia/agents`: los usan este tick
+// (para vencer la prueba) y el API (para decir «te quedan X días»). Con una copia en cada lado,
+// uno vence a los 7 y el otro muestra 8.
+import { DIAS_DE_PRUEBA_POR_DEFECTO, diasDePruebaRestantes } from "@conversia/agents";
+export { DIAS_DE_PRUEBA_POR_DEFECTO, diasDePruebaRestantes };
+
+export type V2TrialAction = "none" | "exhaust" | "pause" | "expire";
 
 export interface V2TrialInput {
   now: Date;
@@ -23,23 +29,54 @@ export interface V2TrialInput {
   graceStartedAt: string | null; // settings.conversia.graceStartedAt
   paused: boolean; // settings.conversia.paused
   graceDays?: number;
+  /**
+   * M3.2 — cuándo empezó la prueba (`settings.conversia.trialStartedAt`).
+   *
+   * Para las cuentas que YA estaban en prueba al desplegar esto, el tick lo estampa la primera
+   * vez que las ve: así reciben sus 7 días desde el despliegue y no desde su registro —que para
+   * una cuenta de hace dos meses sería vencerla de golpe, sin aviso, por un cambio nuestro.
+   */
+  trialStartedAt?: string | null;
+  /** Días de prueba del PLAN (`features.trialDays`). */
+  trialDays?: number;
 }
 
 /**
  * Decide la transición de la prueba V2. Pura y determinista.
  * - `exhaust`: se agotaron las gratis y aún no arrancó la gracia → iniciar copiloto + pedir activación.
  * - `pause`: pasaron los 7 días de gracia sin activar → pausar (reversible, sin purga).
+ * - `expire`: se cumplió el PLAZO de la prueba → pausar y vencer lo que quedaba (M3.2).
  * - `none`: aún tiene saldo / en gracia / ya pausada.
+ *
+ * ## M3.2 — por qué hay DOS finales
+ *
+ * Hasta acá la prueba terminaba solo al gastar los créditos. Una cuenta tranquila podía quedarse
+ * meses con 180 de 200 créditos sin ningún apuro en activar, y es exactamente lo que el dueño
+ * nombró en su diagnóstico: «la prueba no vence». Ahora termina por lo que ocurra primero: los
+ * créditos (que ya existía, con su gracia de 7 días en copiloto) o el PLAZO.
+ *
+ * El plazo gana sobre la gracia: si se cumplen los días de prueba, no se regala una ventana de
+ * copiloto encima. Lo contrario convertiría «7 días» en 14 para quien gastara sus créditos el
+ * último día.
  */
 export function planV2TrialAction(input: V2TrialInput): V2TrialAction {
+  if (input.paused) return "none"; // ya pausada: nada que hacer, ni por saldo ni por plazo
+  // EL PLAZO, PRIMERO. Vale incluso con saldo de sobra: es lo que hace que la prueba termine.
+  // La cuenta la hace la MISMA función que usa el panel para decir «te quedan X días»: si una
+  // redondeara distinto, el cliente vería «te queda 1 día» con la prueba ya vencida.
+  if (input.trialStartedAt) {
+    const quedan = diasDePruebaRestantes({ trialStartedAt: input.trialStartedAt, trialDays: input.trialDays, ahora: input.now });
+    if (quedan === 0) return "expire";
+  }
   const graceDays = input.graceDays ?? V2_TRIAL_GRACE_DAYS;
   if (input.remaining > 0) return "none"; // todavía tiene conversaciones gratis
   if (!input.graceStartedAt) return "exhaust"; // se acaban de agotar
-  if (input.paused) return "none"; // ya pausada
   const graceEnds = new Date(input.graceStartedAt).getTime() + graceDays * DAY_MS;
   if (input.now.getTime() >= graceEnds) return "pause";
   return "none"; // dentro de la ventana de gracia (copiloto)
 }
+
+
 
 // --------------------------- Tick de aplicación ---------------------------
 
@@ -59,7 +96,7 @@ export function startV2TrialLifecycle(): () => void {
       // traigan las campañas.
       const trialPlans = await prisma.plan.findMany({
         where: { code: { in: ["conversia_v2_trial", "conversia_creditos_trial"] } },
-        select: { id: true, code: true, features: true },
+        select: { id: true, code: true, features: true, trialDays: true },
       });
       if (!trialPlans.length) return; // catálogo no sembrado → nada que hacer
       // El precio y el regalo de los avisos salen del CATÁLOGO, no escritos a mano: con el
@@ -102,11 +139,34 @@ export function startV2TrialLifecycle(): () => void {
           prisma.conversationWallet.findUnique({ where: { organizationId: org.id }, select: { graceUsed: true } }),
         ]);
         const remaining = (lotsAgg._sum.remaining ?? 0) - (wallet?.graceUsed ?? 0);
+
+        /**
+         * M3.2 — EL RELOJ DE LA PRUEBA EMPIEZA CUANDO SE LA VE POR PRIMERA VEZ.
+         *
+         * Las cuentas nuevas lo traen del registro. Las que YA estaban en prueba al desplegar
+         * esto no tienen el sello, y contarlo desde su `createdAt` las vencería de golpe, sin
+         * aviso y por un cambio nuestro — a una cuenta de hace dos meses le apagaría el bot el
+         * mismo día del despliegue. Estampándolo acá reciben sus días COMPLETOS desde el
+         * despliegue, que es lo que el encargo pide.
+         */
+        if (typeof conversia.trialStartedAt !== "string") {
+          conversia.trialStartedAt = now.toISOString();
+          settings.conversia = conversia;
+          await withTenant(org.id, async (tx) => {
+            await tx.organization.update({ where: { id: org.id }, data: { settings: settings as object } });
+          }).catch(() => undefined);
+        }
+
+        const planDeLaOrg = trialPlans.find((pl) => pl.id === planPorOrg.get(org.id));
         const action = planV2TrialAction({
           now,
           remaining,
           graceStartedAt: typeof conversia.graceStartedAt === "string" ? (conversia.graceStartedAt as string) : null,
           paused: conversia.paused === true,
+          trialStartedAt: typeof conversia.trialStartedAt === "string" ? (conversia.trialStartedAt as string) : null,
+          // El plazo sale del PLAN. `trialDays` en 0 significa «sin plazo», no «vence hoy»: con
+          // `|| undefined` el 0 cae al default de 7 en vez de dejar la prueba sin vencimiento.
+          trialDays: (planDeLaOrg?.trialDays ?? 0) > 0 ? planDeLaOrg!.trialDays : undefined,
         });
         if (action === "none") continue;
 
@@ -144,6 +204,50 @@ export function startV2TrialLifecycle(): () => void {
             });
           });
           await raiseException(prisma, { organizationId: org.id, type: "v2_trial_pausado", title: `Prueba pausada — ${org.name}`, severity: "warning", detail: "7 días de gracia sin activar. Pausada (sin purga).", dedupeKey: org.id });
+        } else if (action === "expire") {
+          /**
+           * M3.2 — SE CUMPLIÓ EL PLAZO DE LA PRUEBA.
+           *
+           * Pasa lo mismo que al agotarse los créditos —el asistente se PAUSA y nada se borra—,
+           * más una cosa: los créditos de prueba que sobraron vencen junto con la prueba. Si
+           * quedaran vivos, al activar un plan se sumarían a los del plan y el cliente tendría
+           * más de lo que compró; y el aviso de «te quedan X créditos» seguiría contando un
+           * saldo que su bot no puede usar.
+           */
+          conversia.paused = true;
+          conversia.trialExpiredAt = now.toISOString();
+          const prevAi2 = (settings.ai as Record<string, unknown>) ?? {};
+          settings.ai = { ...prevAi2, aiKillSwitch: true };
+          settings.conversia = conversia;
+          const dias = (planDeLaOrg?.trialDays ?? 0) > 0 ? planDeLaOrg!.trialDays : DIAS_DE_PRUEBA_POR_DEFECTO;
+          const info2 = infoPorPlan.get(planPorOrg.get(org.id) ?? "");
+          const activar2 = info2?.basePrecio ? ` desde ${info2.basePrecio}` : "";
+          await withTenant(org.id, async (tx) => {
+            await tx.organization.update({ where: { id: org.id }, data: { settings: settings as object } });
+            // El saldo de prueba vence CON la prueba: solo los lotes de regalo (`bonus`), nunca
+            // lo que el cliente haya comprado aparte — eso dura un año y es suyo.
+            await tx.conversationCreditLot.updateMany({
+              where: { organizationId: org.id, source: "bonus", remaining: { gt: 0 }, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+              data: { expiresAt: now },
+            });
+            await tx.integrationEvent.create({
+              data: {
+                organizationId: org.id,
+                provider: "funnel",
+                type: "trial_expired",
+                status: "error",
+                message: `Se cumplieron tus ${dias} días de prueba y tu asistente quedó en pausa. NADA se borró: todo lo que configuraste sigue ahí y vuelve a atender en cuanto actives un plan${activar2}.`,
+              },
+            });
+          });
+          await raiseException(prisma, {
+            organizationId: org.id,
+            type: "v2_trial_vencido",
+            title: `Prueba vencida por plazo — ${org.name}`,
+            severity: "warning",
+            detail: `Se cumplieron los ${dias} días. Pausada (sin purga) y el saldo de prueba vencido. Le quedaban ${Math.max(0, remaining)} créditos sin usar.`,
+            dedupeKey: org.id,
+          });
         }
       }
     } catch (err) {

@@ -52,6 +52,19 @@ export const registerSchema = z.object({
     .regex(/^[0-9a-f]{64}$/, "Enlace de compra inválido")
     .optional(),
   /**
+   * M3.3 — EL CELULAR, OBLIGATORIO EN CONVERSIA.
+   *
+   * Acá se acepta como texto libre y la validación de verdad la hace `telefonoDelRegistro` en el
+   * servicio: ahí se sabe la marca y el país, y ahí puede devolver un motivo que la pantalla
+   * muestre («necesitamos un celular con WhatsApp, no un fijo») en vez de un «teléfono
+   * inválido» que no le dice a nadie qué arreglar.
+   *
+   * Opcional en el esquema porque TuBot no lo pide: quien lo exige es el servicio, por marca.
+   */
+  phone: z.string().trim().max(30).optional(),
+  /** M3.3 — la casilla de WhatsApp. Se guarda el TEXTO que aceptó, no solo el sí. */
+  whatsappConsent: z.boolean().optional(),
+  /**
    * M1 — `event_id` que generó el navegador para su `CompleteRegistration`.
    *
    * El servidor manda el MISMO id en su evento por CAPI y Meta los une: sin él, la misma

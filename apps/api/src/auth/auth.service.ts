@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import * as bcryptMod from "bcryptjs";
 import { DEFAULT_LEAD_STATUSES, DEFAULT_ROLES } from "@conversia/types";
 import { brandOf, accentForCountry, getEnv } from "@conversia/config";
+import { TEXTO_CONSENTIMIENTO_WHATSAPP, VERSION_CONSENTIMIENTO_WHATSAPP, explicarTelefonoInvalido, telefonoDelRegistro } from "@conversia/types";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
 import { informarHitoCapiApi } from "../common/funnel-capi";
@@ -14,7 +15,7 @@ import { PasskeysService } from "./passkeys.service";
 import { sendEmail } from "../common/email";
 import { encryptSecret, decryptSecret } from "../common/crypto";
 import { consumeRecoveryCode, generateRecoveryCodes, generateTotpSecret, hashRecoveryCode, otpauthUri, verifyTotp } from "./totp";
-import { AUTO_RECARGA_DEFAULTS } from "@conversia/agents";
+import { AUTO_RECARGA_DEFAULTS, regaloDeBienvenida } from "@conversia/agents";
 import { explicarCompraInvalida, puedeReclamarse } from "../public/compra-previa";
 import { finDelPeriodo } from "../billing/plan-prepago";
 
@@ -158,10 +159,16 @@ export class AuthService {
    * (`features.signupGiftCredits`), no de una constante: el plan por conversación trae 30
    * y el de Créditos IA, 200. Así el regalo cambia al activar el catálogo nuevo, sin
    * desplegar y sin que queden dos números peleando en el código.
+   *
+   * M3.1 — la regla vive en `@conversia/agents` (`regaloDeBienvenida`) y la comparten las dos
+   * puntas: acá, que ACREDITA el lote, y la pantalla de créditos, que muestra el total. Con una
+   * copia en cada lado, el día que falte el dato una acredita 30 y la otra dibuja 200.
+   *
+   * Acá SÍ hay respaldo —30— porque una cuenta sin ningún crédito no puede ni probar el bot, y
+   * el plan por conversación (que es el que podría venir sin el campo) regala justamente 30.
    */
   private signupGift(plan: { features: unknown } | null): number {
-    const n = Number(((plan?.features ?? {}) as Record<string, unknown>).signupGiftCredits);
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 30;
+    return regaloDeBienvenida(plan?.features) ?? 30;
   }
 
   /**
@@ -180,6 +187,10 @@ export class AuthService {
     draftToken?: string;
     sessionMode?: string;
     purchaseToken?: string;
+    /** M3.3 — celular con WhatsApp. OBLIGATORIO en Conversia; TuBot no lo pide. */
+    phone?: string;
+    /** M3.3 — marcó la casilla de contacto por WhatsApp. */
+    whatsappConsent?: boolean;
     /** M1 — `event_id` del `CompleteRegistration` que disparó el navegador. */
     eventId?: string;
     /** M1 — atribución juntada por la cookie `cv_attr`. */
@@ -197,6 +208,28 @@ export class AuthService {
       : null;
     const draftValid = draft && draft.status === "draft" && draft.expiresAt > new Date();
     const effectiveVertical = input.vertical ?? (draftValid ? draft!.vertical : undefined);
+    /**
+     * M3.3 — EL CELULAR, OBLIGATORIO EN CONVERSIA.
+     *
+     * Se valida ANTES de crear nada: un registro que se cae a mitad de camino deja una
+     * organización a medias y el correo ocupado, así que la persona no puede reintentar con el
+     * mismo correo ni entrar.
+     *
+     * Solo Conversia. TuBot está en producción sin este campo y no se toca.
+     */
+    const exigeTelefono = brand === "conversia";
+    let telefonoE164: string | null = null;
+    if (exigeTelefono) {
+      const t = telefonoDelRegistro(input.phone, input.country ?? "CL");
+      if ("error" in t) throw new BadRequestException(explicarTelefonoInvalido(t.error));
+      telefonoE164 = t.e164;
+      // La casilla es OBLIGATORIA: sin ella no hay base para escribirle, y el rescate por
+      // WhatsApp (M4) es justamente lo que este campo viene a habilitar.
+      if (input.whatsappConsent !== true) {
+        throw new BadRequestException("Necesitamos tu permiso para escribirte por WhatsApp y ayudarte a activar tu asistente.");
+      }
+    }
+
     // Cuentas POR MARCA (D8): el mismo correo puede existir en otra marca; se valida la
     // unicidad SOLO dentro de esta marca.
     const existing = await db.user.findUnique({ where: { email_brand: { email: input.email, brand } } });
@@ -312,7 +345,17 @@ export class AuthService {
                   : {}),
               }
             : v2Mode
-              ? { conversia: { lifecycle: "v2_trial", accent: accentForCountry(country) } }
+              ? {
+                  conversia: {
+                    lifecycle: "v2_trial",
+                    accent: accentForCountry(country),
+                    // M3.2 — el reloj de la prueba arranca ACÁ. El tick del worker también lo
+                    // estampa si falta (para las cuentas que ya estaban en prueba), pero
+                    // dejarlo desde el registro significa que el panel puede decir "te quedan
+                    // 7 días" desde el primer segundo, sin esperar a que pase el tick.
+                    trialStartedAt: now.toISOString(),
+                  },
+                }
               : isConversia
                 ? { conversia: { lifecycle: "pending" } }
                 : { trial, validUntil: endsAt }) as object,
@@ -401,7 +444,27 @@ export class AuthService {
           name: input.name,
           // F3/A13 — acento de UI por defecto según el país (solo Conversia; el usuario
           // puede cambiarlo luego vía PATCH /me/preferences). TuBot no usa acento.
-          ...(brand === "conversia" ? { settings: { accent: accentForCountry(country) } as object } : {}),
+          //
+          // M3.3 — el celular va en `User.phone`, en E.164, y el consentimiento de WhatsApp en
+          // sus ajustes CON el texto que leyó y su versión: ante un reclamo lo que vale es qué
+          // decía la casilla, no un `true`.
+          ...(telefonoE164 ? { phone: telefonoE164 } : {}),
+          ...(brand === "conversia"
+            ? {
+                settings: {
+                  accent: accentForCountry(country),
+                  ...(telefonoE164
+                    ? {
+                        whatsappConsent: {
+                          at: now.toISOString(),
+                          text: TEXTO_CONSENTIMIENTO_WHATSAPP,
+                          version: VERSION_CONSENTIMIENTO_WHATSAPP,
+                        },
+                      }
+                    : {}),
+                } as object,
+              }
+            : {}),
         },
       });
       await tx.organizationUser.create({

@@ -5,6 +5,7 @@ import { AppShell } from "@/components/AppShell";
 import { EncabezadoSeccion } from "@/components/EncabezadoSeccion";
 import { ReporteDeCanal } from "@/components/ReporteDeCanal";
 import { FONDO_DE_RED, type IconProps, InstagramIcon, MessengerIcon, WhatsAppIcon } from "@/components/brand-icons";
+import { avisoDeNavegadorInterno, navegadorInterno } from "@/lib/navegador-interno";
 import { TarjetaTikTok } from "@/components/TarjetaTikTok";
 import { api } from "@/lib/api";
 import { openAssistant } from "@/lib/assistant";
@@ -235,6 +236,23 @@ export default function Canales() {
     const onRefresh = () => void load();
     window.addEventListener("conversia:checklist:refresh", onRefresh);
     return () => window.removeEventListener("conversia:checklist:refresh", onRefresh);
+  }, []);
+
+  /**
+   * M3.5 — ¿ESTAMOS DENTRO DE LA APP DE INSTAGRAM O DE FACEBOOK?
+   *
+   * Casi todo el tráfico de los anuncios llega ahí, y ahí la ventana de Meta no funciona: la
+   * persona aprieta «Conectar WhatsApp» y no pasa nada. Es el último paso del embudo y el más
+   * caro de perder, porque ya se registró y ya armó su bot.
+   *
+   * Se lee en un efecto y no en el render: `navigator` no existe durante el render del servidor,
+   * y leerlo ahí rompe la hidratación (el React #418 que ya costó una pantalla).
+   */
+  const [dentroDeApp, setDentroDeApp] = useState<{ titulo: string; detalle: string } | null>(null);
+  const [enlaceCopiado, setEnlaceCopiado] = useState(false);
+  useEffect(() => {
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent : null;
+    setDentroDeApp(avisoDeNavegadorInterno(navegadorInterno(ua), ua));
   }, []);
 
   // Config del SDK por marca (sin hardcodear nada en el build) + listener del popup.
@@ -527,6 +545,48 @@ export default function Canales() {
                 <button onClick={() => connect("coexistence")} className="card" style={{ cursor: "pointer", fontSize: 13, padding: "8px 14px", display: "inline-flex", alignItems: "center", gap: 6 }}><QrCode size={14} /> Usar el que ya tengo</button>
               ) : null}
               <button onClick={() => pedirAyuda(needsVerif ? `Me piden verificación de negocio en Meta al conectar un número nuevo. Quiero que una persona me acompañe hoy. (${err.title})` : `Error al conectar WhatsApp: ${err.title}. ${err.help}`)} className="card" style={{ cursor: "pointer", fontSize: 13, padding: "8px 14px", display: "inline-flex", alignItems: "center", gap: 6 }}><HelpCircle size={14} /> {needsVerif ? "Que me acompañe una persona" : "Pedir ayuda al asistente"}</button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* M3.5 — EL AVISO DEL NAVEGADOR INTERNO.
+            Va ANTES del botón de conectar y NO lo reemplaza: la detección es por user agent y no
+            es perfecta, así que a un falso positivo le cuesta un aviso de más, no la conexión.
+            Lo que sí hace es darle salida: copiar el enlace y pedir ayuda para seguir en otro
+            equipo. */}
+        {dentroDeApp ? (
+          <div className="card" style={{ padding: 14, marginBottom: 12, fontSize: 13.5, lineHeight: 1.5, borderColor: "var(--warn, var(--line))" }} data-testid="aviso-navegador-interno">
+            <p style={{ margin: "0 0 6px", fontWeight: 600 }}>{dentroDeApp.titulo}</p>
+            <p className="text-dim" style={{ margin: "0 0 10px" }}>{dentroDeApp.detalle}</p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn-accent"
+                style={{ border: "none", cursor: "pointer", fontSize: 13, padding: "8px 14px" }}
+                onClick={async () => {
+                  const url = typeof location !== "undefined" ? location.href : "";
+                  try {
+                    await navigator.clipboard.writeText(url);
+                    setEnlaceCopiado(true);
+                  } catch {
+                    // Sin permiso de portapapeles (pasa justamente en estos navegadores): se
+                    // selecciona el enlace en un campo para que lo copie a mano. Decir «copiado»
+                    // sin haberlo copiado es peor que no ofrecerlo.
+                    setEnlaceCopiado(false);
+                    window.prompt("Copia este enlace y ábrelo en tu navegador:", url);
+                  }
+                }}
+              >
+                {enlaceCopiado ? "¡Enlace copiado!" : "Copiar el enlace"}
+              </button>
+              <button
+                type="button"
+                className="card"
+                style={{ cursor: "pointer", fontSize: 13, padding: "8px 14px" }}
+                onClick={() => pedirAyuda(`Estoy intentando conectar mi WhatsApp desde ${dentroDeApp.titulo.replace(/^.*dentro de /, "")} y la ventana de Meta no abre. Mándame el enlace por correo o por WhatsApp para seguir en otro equipo.`)}
+              >
+                Que me lo manden por correo o WhatsApp
+              </button>
             </div>
           </div>
         ) : null}

@@ -131,6 +131,44 @@ export const AUTO_RECARGA_DEFAULTS = {
  */
 export const RECARGAS_POR_DEFECTO = 2;
 
+/** M3.2 — dias de prueba cuando el plan no los declara. El plan manda; esto es el piso. */
+export const DIAS_DE_PRUEBA_POR_DEFECTO = 7;
+
+/**
+ * M3.2 — LOS DIAS QUE LE QUEDAN DE PRUEBA. PURA.
+ *
+ * La necesitan las DOS puntas: el worker, para vencerla, y el API, para que el panel y Convi
+ * digan «te quedan X dias». Con una copia en cada lado, uno vence a los 7 y el otro muestra 8 —
+ * y el cliente ve un numero que no se cumple.
+ *
+ * `null` cuando no hay plazo (la prueba todavia no se estampo). Se redondea HACIA ARRIBA: a
+ * quien le faltan 6 horas se le dice «1 dia», no «0 dias», porque cero suena a vencida y
+ * todavia puede usarla.
+ */
+export function diasDePruebaRestantes(input: { trialStartedAt?: string | null; trialDays?: number | null; ahora: Date }): number | null {
+  if (!input.trialStartedAt) return null;
+  const inicio = new Date(input.trialStartedAt).getTime();
+  if (!Number.isFinite(inicio)) return null;
+  const dias = input.trialDays && input.trialDays > 0 ? input.trialDays : DIAS_DE_PRUEBA_POR_DEFECTO;
+  return Math.max(0, Math.ceil((inicio + dias * 86_400_000 - input.ahora.getTime()) / 86_400_000));
+}
+
+/**
+ * M3.1 — EL REGALO DE BIENVENIDA SALE DEL CATALOGO. PURA.
+ *
+ * `features.signupGiftCredits` del plan de prueba. Si falta, devuelve `null` en vez de inventar
+ * un numero: la pantalla de creditos mostraba `|| 30` escrito a mano, asi que una cuenta de
+ * creditos (que regala 200) veia **«200 de 30»** — una barra pasada de largo, con el total
+ * equivocado, y nadie habria sabido de donde salia el 30.
+ *
+ * `null` obliga a quien llama a decidir: la pantalla no dibuja la barra y el aviso no promete una
+ * cifra. Un total equivocado es peor que ningun total, porque el cliente lo cree.
+ */
+export function regaloDeBienvenida(features: unknown): number | null {
+  const n = Number(((features ?? {}) as Record<string, unknown>).signupGiftCredits);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+}
+
 /**
  * Tope mensual POR DEFECTO, en pesos: `RECARGAS_POR_DEFECTO` recargas del plan del cliente.
  *

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { leerCatalogo } from "@/lib/precios-servidor";
 import { clp, derivarPrecios } from "@/lib/precios-nucleo";
 import { ComprarPlan } from "./comprar-plan";
+import { Calculadora } from "./calculadora";
 
 /**
  * PÁGINA DE PRECIOS — componente de SERVIDOR.
@@ -126,6 +127,24 @@ export default async function Precios() {
             </p>
           </div>
         </section>
+      ) : null}
+
+      {/* M3.7 — LA CALCULADORA. Va DESPUÉS de los planes y ANTES de las recargas: primero se ve
+          qué hay, después cuánto costaría con el volumen propio, y recién entonces de qué se
+          trata una recarga. Al revés, la recarga es un precio suelto sin contexto.
+          Los planes le llegan ya derivados del catálogo: ningún número se escribe en el
+          componente, y si el catálogo no se pudo leer la calculadora no se dibuja. */}
+      {planes.length > 0 ? (
+        <Calculadora
+          planes={planes.map((x) => ({
+            code: x.code,
+            name: x.name,
+            priceClp: x.priceClp,
+            periodDays: x.periodDays,
+            creditos: x.creditos ?? 0,
+            recarga: x.recarga ? { code: x.recarga.code, credits: x.recarga.credits, priceClp: x.recarga.priceClp } : null,
+          }))}
+        />
       ) : null}
 
       {/* LAS RECARGAS, una fila por plan. Son todas del mismo tamaño y lo único que cambia es el
