@@ -267,10 +267,74 @@ export const NOTIF_EVENTS: NotifEventDef[] = [
      * No es `critical` a propósito: no está pasando nada malo, es información a tiempo. Un
      * aviso de urgencia alta cada mes enseña a ignorar los avisos de urgencia alta.
      */
+    /**
+     * v3 (30-nov-2026) — SE RENUEVA EN DIEZ DÍAS Y SE VA A COBRAR.
+     *
+     * El cliente paga por adelantado 30, 60 o 90 días con la renovación automática activada.
+     * Un cargo de $74.990 que aparece en la tarjeta tres meses después, sin que nadie lo
+     * anunciara, es un cargo que el cliente desconoce: lo reclama al banco, y un contracargo
+     * cuesta más que el cobro. Diez días alcanzan para cambiar de plan o desactivar la
+     * renovación sin apuro.
+     *
+     * El MONTO viene preformateado (`{monto}`) y no como número: el importe depende de la
+     * moneda de la cuenta y del precio sellado del grandfathering, y un `{amountClp}` nulo en
+     * una cuenta en dólares sale LITERAL en la pantalla del cliente.
+     *
+     * `link: "/facturacion"` a propósito: `linkParaMarca` lo traduce a `/cobros` en Conversia
+     * y lo deja igual en TuBot. Escribir `/cobros` acá rompería el enlace para TuBot.
+     */
+    /**
+     * v3 (30-nov-2026) — CAMBIA EL PRECIO DE TU PLAN DESDE LA PRÓXIMA RENOVACIÓN.
+     *
+     * Lo manda `planes-v3-migrar.mjs` a los clientes que estaban en el Base de $24.990/300 al
+     * pasar al catálogo v3. Nunca se cobra el precio nuevo sin que este aviso haya salido con
+     * al menos diez días de antelación: subirle el precio a alguien sin avisarle es la forma
+     * más rápida de que se vaya y además pida un contracargo.
+     *
+     * Dice lo que RECIBE a cambio (400 créditos en vez de 300) y la alternativa más barata por
+     * crédito (el trimestral), porque un aviso que solo dice «sube» no deja nada que hacer.
+     * Los montos vienen preformateados: dependen del catálogo y de la moneda de la cuenta.
+     *
+     * La alternativa es UN SOLO hueco (`{alternativa}`) con la frase entera ya armada, o vacío.
+     * Repartida en cuatro huecos, el día que no haya un plan destacado que ofrecer `render()`
+     * los reemplaza por cadena vacía y el cliente lee «puedes pasarte al  por : son  créditos
+     * para  días». No sale el nombre del hueco —eso sería más fácil de notar—, sale una frase
+     * con agujeros, que parece un error del sistema.
+     */
+    key: "plan.price_change",
+    title: "Tu plan cambia de precio en la próxima renovación",
+    body:
+      "Desde el {fecha}, tu {plan} pasa a {montoNuevo} e incluye {creditos} créditos (antes {montoViejo}). " +
+      "{alternativa}Puedes cambiar de plan o cancelar antes de esa fecha.",
+    audience: ["owner", "tenant_admins"],
+    // Solo hay `critical` e `info`. `critical` no es «importante»: es lo único que entra en la
+    // escalera de WhatsApp, y esa exige una conversación abierta (`job.conversationId`), que un
+    // cambio de precio no tiene. Así que acá no haría nada y la etiqueta honesta es `info`; lo
+    // que asegura que llegue son los canales por defecto (panel + correo).
+    urgency: "info",
+    channels: ["in_app", "web_push", "email", "whatsapp"],
+    defaultChannels: ["in_app", "email"],
+    link: "/facturacion",
+  },
+  {
+    key: "subscription.renewal_soon",
+    title: "Tu plan se renueva pronto",
+    body:
+      "Tu {plan} se renueva el {fecha}, en {dias} día(s), y cobraremos {monto} a tu medio de pago. " +
+      "Si quieres cambiar de plan o desactivar la renovación, puedes hacerlo antes de esa fecha.",
+    audience: ["owner", "tenant_admins"],
+    // `info`, no `critical`: no está pasando nada malo, es información a tiempo.
+    urgency: "info",
+    channels: ["in_app", "web_push", "email", "whatsapp"],
+    defaultChannels: ["in_app", "email"],
+    link: "/facturacion",
+  },
+  {
     key: "credits.expiring",
     title: "Tus créditos del plan vencen pronto",
     // Sin `{queHacer}`: ese hueco lo rellena el camino del cobro con el estado de la tarjeta, y
-    // este aviso no lo mira. Un placeholder sin valor sale LITERAL en la pantalla del cliente.
+    // este aviso no lo mira. `render()` reemplaza un hueco sin valor por cadena vacía, así que
+    // no sale el nombre del hueco: sale la frase con un agujero, que se lee como un error.
     body: "Te quedan {credits} créditos del plan y vencen en {dias} día(s), el {fecha}. Lo que no uses no se acumula para el mes siguiente.",
     audience: ["owner", "tenant_admins"],
     urgency: "info",

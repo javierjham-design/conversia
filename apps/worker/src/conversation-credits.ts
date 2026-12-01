@@ -1,6 +1,6 @@
 import { getAdminPrisma, withTenant } from "@conversia/database";
 import { brandOf } from "@conversia/config";
-import { COMPRA_MESES_DE_VIGENCIA, horizonteDeVencimiento, vencimientoDelCupoDelPlan } from "@conversia/agents";
+import { diasDeVigenciaDelPlan, horizonteDeVencimiento, vencimientoDeLoComprado, vencimientoDelCupoDelPlan } from "@conversia/agents";
 import { resolvePeriodStart } from "./conversation-quota";
 
 /**
@@ -19,14 +19,11 @@ export const GRACE_LIMIT = 20; // conversaciones (créditos) en negativo antes d
  * La vigencia de cada crédito vive en `@conversia/agents` (`creditos-vigencia.ts`), NO aquí:
  * la API calcula la misma ventana para el medidor y dos copias se desincronizan en la primera
  * edición. Ahí está escrita la regla y por qué.
+ *
+ * Antes quedaba acá un `addMonths` local y una constante intermedia. Se fueron: la fecha la
+ * da `vencimientoDeLoComprado`, que es la MISMA función que usa la API, así que no hay dos
+ * formas de sumar doce meses que puedan diferir en el borde de un fin de mes.
  */
-const PURCHASE_EXPIRY_MONTHS = COMPRA_MESES_DE_VIGENCIA;
-
-function addMonths(d: Date, n: number): Date {
-  const x = new Date(d);
-  x.setUTCMonth(x.getUTCMonth() + n);
-  return x;
-}
 
 export function addDays(d: Date, n: number): Date {
   return new Date(d.getTime() + n * 86_400_000);
@@ -154,7 +151,14 @@ export async function ensurePeriodAccrued(
   const includedKey = opts.includedKey ?? "conversationsIncluded";
   const prisma = getAdminPrisma();
   const sub = await prisma.subscription
-    .findFirst({ where: { organizationId, status: { in: ["ACTIVE", "TRIALING"] } }, orderBy: { createdAt: "desc" }, select: { periodStart: true, planId: true } })
+    .findFirst({
+      where: { organizationId, status: { in: ["ACTIVE", "TRIALING"] } },
+      orderBy: { createdAt: "desc" },
+      // v3 — `periodEnd` viaja también: es la fecha EXACTA en que entra el cupo siguiente, y
+      // por lo tanto en la que tiene que vencer este. Contando «+30 días» desde el inicio, un
+      // trimestral perdía el cupo a los 30 de los 90 que pagó.
+      select: { periodStart: true, periodEnd: true, planId: true },
+    })
     .catch(() => null);
   const periodStart = resolvePeriodStart(sub?.periodStart ?? null, now);
   const wallet = await ensureWallet(tx, organizationId, now);
@@ -191,7 +195,10 @@ export async function ensurePeriodAccrued(
       // le quita nada de lo que ya tenía, tampoco se le suma.
       const yaRecibido = await creditosDelPlanEnElPeriodo(tx, organizationId, periodStart, includedKey);
       const aAcreditar = Math.max(0, included - yaRecibido);
-      await creditLotInTx(tx, organizationId, { source: "plan", amount: aAcreditar, expiresAt: vencimientoDelCupoDelPlan(periodStart), refType: "subscription", refId, now });
+      // Los días del plan son solo el respaldo: si hay `periodEnd`, el lote vence ahí.
+      const plan = await prisma.plan.findUnique({ where: { id: sub.planId }, select: { periodDays: true } }).catch(() => null);
+      const vence = vencimientoDelCupoDelPlan(periodStart, diasDeVigenciaDelPlan(plan), sub.periodEnd);
+      await creditLotInTx(tx, organizationId, { source: "plan", amount: aAcreditar, expiresAt: vence, refType: "subscription", refId, now });
       await tx.conversationWallet.update({ where: { organizationId }, data: { periodStart, lastNotifiedPct: 0 } });
       return;
     }
@@ -297,7 +304,7 @@ export async function creditPurchasedConversations(
   await withTenant(organizationId, async (tx) => {
     const dup = await tx.conversationCreditLedger.findFirst({ where: { organizationId, refType: ref.refType, refId: ref.refId, reason: "package_purchase" }, select: { id: true } });
     if (dup) return; // idempotente: ya acreditado este pago
-    await creditLotInTx(tx, organizationId, { source: "purchase", amount, expiresAt: addMonths(new Date(), PURCHASE_EXPIRY_MONTHS), refType: ref.refType, refId: ref.refId, now: new Date() });
+    await creditLotInTx(tx, organizationId, { source: "purchase", amount, expiresAt: vencimientoDeLoComprado(new Date()), refType: ref.refType, refId: ref.refId, now: new Date() });
   });
 }
 

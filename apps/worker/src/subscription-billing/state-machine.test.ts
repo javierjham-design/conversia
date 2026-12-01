@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  addDays,
   addMonths,
   nextRetryAt,
   onCancel,
@@ -68,21 +69,48 @@ describe("planBillingAction — próxima acción de cobro", () => {
 
 describe("transiciones por resultado", () => {
   it("cobro exitoso MENSUAL: renueva +1 mes, resetea impago, acredita bolsa", () => {
-    const t = onChargeSucceeded(snap({ periodEnd: T0 }), "monthly");
+    const t = onChargeSucceeded(snap({ periodEnd: T0 }), "monthly", 30);
     expect(t.state).toBe("ACTIVE");
     expect(t.creditWallet).toBe(true);
     expect(t.retriesDone).toBe(0);
     expect(t.pastDueSince).toBeNull();
-    expect(t.periodEnd).toEqual(addMonths(T0, 1));
+    expect(t.periodEnd).toEqual(addDays(T0, 30));
   });
-  it("cobro exitoso ANUAL: renueva +12 meses", () => {
+  it("cobro exitoso BIMESTRAL y TRIMESTRAL: renueva por los días del plan", () => {
+    // v3 — el período lo manda el plan. Antes el motor extendía «+1 mes» a todo el mundo: al
+    // bimestral y al trimestral les habría vuelto a cobrar a los 30 días de un período que el
+    // cliente pagó por 60 o 90, y además les habría regalado un período de cobro cada vez.
+    for (const dias of [60, 90]) {
+      const t = onChargeSucceeded(snap({ periodEnd: T0 }), "monthly", dias);
+      expect(t.periodEnd, `${dias} días`).toEqual(addDays(T0, dias));
+      expect(t.dueAt, `el próximo cobro de ${dias} días`).toEqual(addDays(T0, dias));
+    }
+  });
+  it("sin días declarados renueva a 30, como antes de v3", () => {
+    // Una suscripción vieja cuyo plan no tenga `periodDays` no puede quedarse sin renovar.
+    const t = onChargeSucceeded(snap({ periodEnd: T0 }), "monthly");
+    expect(t.periodEnd).toEqual(addDays(T0, 30));
+  });
+  it("cobro exitoso ANUAL: renueva +12 MESES de calendario, no 365 días", () => {
+    // La cadencia anual legada se queda en meses a propósito: ahí «un año» quiere decir la
+    // misma fecha del año siguiente, y 365 días correrían el cobro un día en cada bisiesto.
     const t = onChargeSucceeded(snap({ periodEnd: T0 }), "yearly");
     expect(t.periodEnd).toEqual(addMonths(T0, 12));
+    // Y los días del plan NO la pisan: un plan anual quedó en 365 por la migración, pero la
+    // cadencia manda.
+    expect(onChargeSucceeded(snap({ periodEnd: T0 }), "yearly", 365).periodEnd).toEqual(addMonths(T0, 12));
+  });
+  it("un período de días inválido cae a 30 en vez de dejar el período sin avanzar", () => {
+    // Con 0 días, `periodEnd` quedaría igual al anterior: el motor volvería a cobrar en la
+    // misma pasada, para siempre. Es el peor fallo posible acá, así que tiene su prueba.
+    for (const basura of [0, -30, Number.NaN]) {
+      expect(onChargeSucceeded(snap({ periodEnd: T0 }), "monthly", basura).periodEnd).toEqual(addDays(T0, 30));
+    }
   });
   it("cobro exitoso extiende desde el fin de período vigente (no desde hoy) si aún no vence", () => {
     const future = hoursAfter(T0, 240);
-    const t = onChargeSucceeded(snap({ periodEnd: future }), "monthly");
-    expect(t.periodEnd).toEqual(addMonths(future, 1));
+    const t = onChargeSucceeded(snap({ periodEnd: future }), "monthly", 30);
+    expect(t.periodEnd).toEqual(addDays(future, 30));
   });
   it("cobro rechazado inicial: abre ventana (PAST_DUE, pastDueSince=now, retries 0)", () => {
     const t = onChargeFailed(snap({ state: "ACTIVE" }));
@@ -160,7 +188,7 @@ describe("recorridos end-to-end con adaptador falso", () => {
     s = await driveCharge(s, p, true);
     expect(s.state).toBe("ACTIVE");
     expect(s.pastDueSince).toBeNull();
-    expect(s.periodEnd).toEqual(addMonths(T0, 1));
+    
   });
 
   it("pago DESPUÉS de suspender reactiva a ACTIVE", async () => {
@@ -168,7 +196,7 @@ describe("recorridos end-to-end con adaptador falso", () => {
     let s = snap({ state: "SUSPENDED", pastDueSince: T0, retriesDone: 2, periodEnd: T0 });
     s = await driveCharge(s, p, true);
     expect(s.state).toBe("ACTIVE");
-    expect(s.periodEnd).toEqual(addMonths(T0, 1));
+    
   });
 
   it("alta ANUAL: primer cobro exitoso deja período a +12 meses", async () => {

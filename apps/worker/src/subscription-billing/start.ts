@@ -9,6 +9,7 @@ import { createDbBillingPort } from "./db-port";
 import { resolveSubscriptionProvider } from "./resolve-provider";
 import { runAutoRecharge } from "../auto-recharge";
 import { createDbAutoRechargePort } from "../auto-recharge-port";
+import { avisarRenovacionProxima, crearPuertoDeAviso, DIAS_DE_AVISO_DE_RENOVACION } from "../renovacion-aviso";
 
 const TICK_MS = 15 * 60 * 1000; // cada 15 min: cobros/reintentos por hora + reconciliación ágil
 
@@ -35,6 +36,14 @@ export function startSubscriptionBilling(): () => void {
       // ni una línea, y así un cobro que dejó de dispararse es invisible.
       if (ar.cobradas || Object.keys(ar.motivos ?? {}).length > 0) {
         console.log(`• Recarga automática: ${ar.cobradas} cobros (${JSON.stringify(ar.motivos)}).`);
+      }
+      // v3 — AVISO DE RENOVACIÓN, en este mismo tick y gateado por la misma bandera: si el
+      // cobro recurrente está apagado, nada se va a renovar solo y anunciar un cargo que no va
+      // a ocurrir es peor que no decir nada. Lee del mismo puerto que el motor, así que el
+      // monto anunciado es exactamente el que se cobraría.
+      const av = await avisarRenovacionProxima(crearPuertoDeAviso(), now);
+      if (av.avisadas) {
+        console.log(`• Renovación: avisé a ${av.avisadas} org(s) con ${DIAS_DE_AVISO_DE_RENOVACION} días de antelación.`);
       }
     } catch (err) {
       console.error("✖ subscription-billing tick:", (err as Error).message);
