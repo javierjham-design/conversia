@@ -84,6 +84,18 @@ export interface SetupToolCtx {
     setAutoRecharge(body: unknown): Promise<any>;
     subscriptionHistory(): Promise<any>;
     subscriptionReactivate(): Promise<any>;
+    /**
+     * v3 — EL CATÁLOGO. El mismo `GET /billing/plans` que lee la pantalla de cobros: trae los
+     * planes en venta con su precio, sus créditos, sus días y **la recarga de cada uno**.
+     *
+     * Convi lo necesita porque desde el catálogo v3 ya no hay «el plan»: hay tres, con períodos
+     * de 30, 60 y 90 días y una recarga distinta cada uno. Antes había un código escrito a mano
+     * acá (`conversia_creditos_base`), que el catálogo v3 ELIMINA: al publicarse los planes
+     * nuevos, Convi habría contestado «no pude generar el pago» a todo el que pidiera pagar.
+     */
+    plans(): Promise<any>;
+    /** `GET /billing/me`: qué plan tiene hoy, su período y si renueva. */
+    overview(): Promise<any>;
   };
 }
 
@@ -133,6 +145,12 @@ export function setupToolSpecs(): { read: AIToolSpec[]; write: AIToolSpec[] } {
         name: "estadoDeCreditos",
         description:
           "Saldo de créditos del cliente, cuánto consume por día, para cuántos días le alcanza y si tiene recarga automática activa. Úsalo cuando pregunten por el saldo, por cuánto les queda, o antes de ofrecer una recarga: nunca des un número de memoria.",
+        inputJsonSchema: { type: "object", properties: {} },
+      },
+      {
+        name: "verPlanes",
+        description:
+          "Los planes que se pueden contratar HOY, con su precio, cuántos créditos traen, cuántos días duran y la recarga de cada uno, más cuál tiene el cliente ahora. Úsalo SIEMPRE antes de hablar de precios o de recomendar un plan: nunca los digas de memoria.",
         inputJsonSchema: { type: "object", properties: {} },
       },
       {
@@ -265,15 +283,21 @@ export function setupToolSpecs(): { read: AIToolSpec[]; write: AIToolSpec[] } {
       {
         name: "activarRecargaAutomatica",
         description:
-          "Deja la recarga automática activa: cuando el saldo baje del umbral, se compra el pack indicado sin que el cliente tenga que hacer nada, hasta un tope de gasto mensual. PIDE CONFIRMACIÓN en el chat antes de ejecutarse.",
+          "Deja la recarga automática activa: cuando el saldo baje del umbral, se compra la recarga DE SU PLAN sin que el cliente tenga que hacer nada, hasta un tope de gasto mensual. PIDE CONFIRMACIÓN en el chat antes de ejecutarse. Llámala SIN argumentos salvo que el cliente pida otro umbral u otro tope: el pack, el umbral y el tope los resuelve el servidor con los valores de su plan.",
         inputJsonSchema: {
           type: "object",
           properties: {
-            packCode: { type: "string", description: "Pack que se comprará automáticamente" },
-            umbral: { type: "number", description: "Saldo por debajo del cual se recarga" },
-            topeMensualClp: { type: "number", description: "Máximo a gastar por mes, en pesos. Obligatorio." },
+            // El `packCode` queda solo para cuando el cliente nombra una recarga: si no es la de
+            // su plan, el servidor la rechaza con el motivo. Que el modelo lo elija «libremente»
+            // era prometer una activación que el endpoint devolvía con un 400.
+            packCode: { type: "string", description: "Solo si el cliente nombra una recarga concreta. Si la omites se usa la de su plan, que es la única válida." },
+            umbral: { type: "number", description: "Saldo por debajo del cual se recarga. Si la omites se usa el valor por defecto." },
+            // NO es obligatorio a propósito: declarado como requerido, el modelo INVENTABA una
+            // cifra, y un tope inventado es un cobro autorizado a una tarjeta. Omitido, se usa el
+            // tope por defecto del plan (dos recargas de su precio real), que es el mismo que
+            // ofrece la pantalla de cobros. Nunca se activa sin tope.
+            topeMensualClp: { type: "number", description: "Máximo a gastar por mes, en pesos. Si la omites se usa el tope por defecto de su plan; NO la inventes." },
           },
-          required: ["topeMensualClp"],
         },
       },
       {
@@ -849,14 +873,45 @@ export async function runSetupTool(
     if (!w) return { content: "No pude leer el saldo.", isError: true };
     const auto = await ctx.cobros.getAutoRecharge().catch(() => null);
     const resumen = resumirCreditos(w, auto);
+    // El boton de recargar va de una cuando hace falta: preguntar "<<quieres recargar?>>" cuando
+    // quedan dos dias es hacerle perder un paso al dueno.
+    //
+    // v3 — y el criterio es NO LLEGAR AL FIN DEL PERIODO, no «quedan menos de 7 dias de saldo».
+    // El cupo vence cuando termina el periodo, asi que a un trimestral con saldo para 40 dias y
+    // 70 por delante le falta, aunque 40 suene a mucho; y a un mensual al que le quedan 3 dias de
+    // periodo y 5 de saldo no le falta nada.
+    const leFalta = resumen.periodo ? resumen.periodo.llegaAlFin === false : resumen.diasQueAlcanzan !== null && resumen.diasQueAlcanzan <= 7;
     return {
       content: JSON.stringify(resumen),
-      // Si el saldo da para poco, el boton de recargar va de una: preguntar "<<quieres
-      // recargar?>>" cuando quedan dos dias es hacerle perder un paso al dueno.
-      actions:
-        resumen.diasQueAlcanzan !== null && resumen.diasQueAlcanzan <= 7
-          ? [{ type: "button", label: "Recargar creditos", kind: "interno", payload: "/cobros" }]
-          : [],
+      actions: leFalta ? [{ type: "button", label: "Recargar creditos", kind: "interno", payload: "/cobros" }] : [],
+    };
+  }
+
+  if (name === "verPlanes") {
+    if (!ctx.cobros) return { content: "No puedo ver los planes desde aca ahora mismo.", isError: true };
+    const lista = await ctx.cobros.plans().catch(() => null);
+    if (!Array.isArray(lista) || lista.length === 0) {
+      return { content: "No pude leer el catalogo de planes.", isError: true };
+    }
+    const actual = await ctx.cobros.overview().catch(() => null);
+    const codigoActual = typeof actual?.plan?.code === "string" ? actual.plan.code : null;
+    return {
+      content: JSON.stringify({
+        planes: lista.map((pl: any) => ({
+          codigo: pl.code,
+          nombre: pl.name,
+          precioClp: Number(pl.priceClp) || 0,
+          dias: Number(pl.periodDays) || null,
+          creditos: Number((pl.features ?? {}).conversationCreditsIncluded) || null,
+          destacado: pl.highlight === true,
+          esElQueTiene: pl.code === codigoActual,
+          recarga: pl.recarga ? { codigo: pl.recarga.code, creditos: pl.recarga.credits, precioClp: Number(pl.recarga.priceClp) || 0 } : null,
+        })),
+        // Para contestar «cuanto me queda» sin tener que llamar otra herramienta.
+        planActual: codigoActual,
+        diasDelPeriodoActual: Number(actual?.periodDays) || null,
+        renuevaSolo: actual?.renovacionAutomatica === true,
+      }),
     };
   }
 
@@ -879,36 +934,70 @@ export async function runSetupTool(
       .safeParse(input ?? {});
     if (!p.success) return { content: "Necesito saber si es el plan o un pack de creditos.", isError: true };
 
-    try {
-      const r =
-        p.data.tipo === "pack"
-          ? await ctx.cobros.buyPackage({ packCode: p.data.packCode })
-          : await ctx.cobros.checkout({ planCode: p.data.planCode ?? PLAN_PUBLICO_CONVERSIA });
-      const url = typeof r?.url === "string" ? r.url : null;
-      const monto = Number(r?.amount ?? 0);
-      if (!url) {
-        // Sin proveedor configurado para la moneda: se dice y se lleva a la pantalla, que es
-        // donde el dueno puede registrar una tarjeta o ver las otras formas de pago.
+    // v3 — EL PLAN SALE DEL CATALOGO, NO DE UN CODIGO ESCRITO ACA.
+    //
+    // Antes habia un `conversia_creditos_base` fijo en este archivo. El catalogo v3 lo elimina y
+    // pone TRES planes (30, 60 y 90 dias) con una recarga distinta cada uno: con el codigo viejo,
+    // al publicarse los planes nuevos Convi habria contestado «no pude generar el pago» a todo el
+    // que pidiera pagar, y nadie lo habria notado hasta perder la venta.
+    if (p.data.tipo === "plan") {
+      const catalogo = await ctx.cobros.plans().catch(() => null);
+      const planes = Array.isArray(catalogo) ? catalogo : [];
+      if (planes.length === 0) return { content: "No pude leer el catalogo de planes.", isError: true };
+      const elegido = p.data.planCode ? planes.find((pl: any) => pl.code === p.data.planCode) : null;
+      if (p.data.planCode && !elegido) {
+        // Un codigo que no esta en venta: mejor decirlo que mandar a pagar algo inexistente.
+        return { content: `Ese plan no esta disponible. Los que hay: ${planes.map((pl: any) => pl.code).join(", ")}.`, isError: true };
+      }
+      if (!elegido && planes.length > 1) {
+        // PREGUNTA, no elige. Elegir por el cliente es cobrarle un periodo que no pidio: entre el
+        // mensual y el trimestral hay $40.000 y dos meses de diferencia.
         return {
           content: JSON.stringify({
-            sinEnlace: true,
-            motivo: "No hay un medio de pago en linea configurado para esta cuenta.",
-            monto,
+            faltaElegirPlan: true,
+            planes: planes.map((pl: any) => ({
+              codigo: pl.code,
+              nombre: pl.name,
+              precioClp: Number(pl.priceClp) || 0,
+              dias: Number(pl.periodDays) || null,
+              creditos: Number((pl.features ?? {}).conversationCreditsIncluded) || null,
+              destacado: pl.highlight === true,
+            })),
           }),
-          actions: [{ type: "button", label: "Ir a Cobros", kind: "interno", payload: "/cobros" }],
         };
       }
+      const planCode = (elegido ?? planes[0]).code as string;
+      try {
+        const r = await ctx.cobros.checkout({ planCode });
+        return enlaceDePago(r);
+      } catch (e) {
+        return { content: `No pude generar el pago: ${(e as Error).message?.slice(0, 160)}`, isError: true };
+      }
+    }
+
+    // UN PACK = LA RECARGA DE SU PLAN. En v3 cada plan tiene la suya y el servidor rechaza la de
+    // otro plan (si no, un cliente del Mensual compraria la del Trimestral y se llevaria los
+    // mismos 400 creditos por $10.000 menos). La lista que devuelve `auto-recharge` ya viene
+    // filtrada a la que le corresponde, asi que es la unica fuente que no se puede equivocar.
+    const auto = await ctx.cobros.getAutoRecharge().catch(() => null);
+    const suyas: { code: string }[] = Array.isArray(auto?.packs) ? auto.packs : [];
+    if (p.data.packCode && suyas.length > 0 && !suyas.some((k) => k.code === p.data.packCode)) {
       return {
-        content: JSON.stringify({
-          url,
-          monto,
-          moneda: r?.currency ?? "CLP",
-          proveedor: r?.provider ?? null,
-          intervalo: r?.interval ?? null,
-        }),
-        actions: [{ type: "button", label: "Pagar ahora", kind: "externo", payload: url }],
-        didWrite: true,
+        content: `Esa recarga no es la de su plan. La que le corresponde es ${suyas[0].code}.`,
+        isError: true,
       };
+    }
+    const packCode = p.data.packCode ?? suyas[0]?.code;
+    if (!packCode) {
+      return {
+        content: "Todavia no tiene un plan con recarga: primero hay que contratar un plan.",
+        isError: true,
+      };
+    }
+
+    try {
+      const r = await ctx.cobros.buyPackage({ packCode });
+      return enlaceDePago(r);
     } catch (e) {
       return { content: `No pude generar el pago: ${(e as Error).message?.slice(0, 160)}`, isError: true };
     }
@@ -919,19 +1008,59 @@ export async function runSetupTool(
       .object({
         packCode: z.string().trim().max(60).optional(),
         umbral: z.coerce.number().int().min(1).max(10000).optional(),
-        topeMensualClp: z.coerce.number().int().min(1).max(100000000),
+        topeMensualClp: z.coerce.number().int().min(1).max(100000000).optional(),
       })
       .safeParse(input ?? {});
-    // El tope es OBLIGATORIO y lo exige tambien el endpoint: sin tope no se activa. Es el
-    // mismo criterio del panel, y el que usan OpenAI o Lovable para lo mismo.
-    if (!p.success) return { content: "Para activarla necesito un tope de gasto mensual en pesos.", isError: true };
+    if (!p.success) return { content: "No entendi los datos de la recarga automatica.", isError: true };
+    if (!ctx.cobros) return { content: "No puedo activar la recarga desde aca ahora mismo.", isError: true };
 
-    const texto = textoDeRecargaAutomatica(p.data);
+    // v3 — EL PACK, EL UMBRAL, EL TOPE Y EL TEXTO LOS DA EL SERVIDOR.
+    //
+    // Tres razones, y ninguna es de estilo:
+    //
+    //  - **El pack**: cada plan tiene SU recarga y el servidor rechaza la de otro plan. Con un
+    //    `packCode` suelto del modelo, Convi prometia activar algo que el endpoint devolvia 400.
+    //  - **El tope**: antes era obligatorio y lo ponia el modelo. Un numero inventado es un
+    //    cobro autorizado a una tarjeta; el valor por defecto son DOS recargas del pack que de
+    //    verdad se va a cobrar, calculado sobre su precio real.
+    //  - **El texto**: es el consentimiento, y lo que vale ante un reclamo es lo que se mostro.
+    //    Convi tenia su propia redaccion («tu pack de creditos habitual»), que no decia ni los
+    //    creditos ni el monto: dos textos distintos para el mismo acto, y el que se guardaba era
+    //    el del panel.
+    const auto = await ctx.cobros.getAutoRecharge().catch(() => null);
+    const suyas: { code: string; credits?: number; priceClp?: number }[] = Array.isArray(auto?.packs) ? auto.packs : [];
+    if (p.data.packCode && suyas.length > 0 && !suyas.some((k) => k.code === p.data.packCode)) {
+      return { content: `Esa recarga no es la de su plan. La que le corresponde es ${suyas[0].code}.`, isError: true };
+    }
+    const packCode = p.data.packCode ?? suyas[0]?.code;
+    if (!packCode) {
+      return { content: "Todavia no tiene un plan con recarga: primero hay que contratar un plan.", isError: true };
+    }
+    const umbral = p.data.umbral ?? (Number.isFinite(auto?.thresholdRemaining) ? Number(auto.thresholdRemaining) : undefined);
+    const topeMensualClp = p.data.topeMensualClp ?? Number(auto?.monthlyCapClp);
+    if (!Number.isFinite(topeMensualClp) || topeMensualClp <= 0) {
+      return { content: "Para activarla necesito un tope de gasto mensual en pesos.", isError: true };
+    }
+
+    // El texto del servidor cuando describe LO MISMO que se va a activar; si el dueno pidio otro
+    // tope u otro umbral, el texto del servidor ya no corresponde y se arma uno con sus cifras.
+    const comoElServidor =
+      typeof auto?.consentTexto === "string" &&
+      packCode === suyas[0]?.code &&
+      (p.data.umbral === undefined || p.data.umbral === Number(auto?.thresholdRemaining)) &&
+      (p.data.topeMensualClp === undefined || p.data.topeMensualClp === Number(auto?.monthlyCapClp));
+    const texto = comoElServidor
+      ? `${auto.consentTexto} Confirmas?`
+      : textoDeRecargaAutomatica({ packCode, umbral, topeMensualClp, creditos: suyas[0]?.credits, precioClp: suyas[0]?.priceClp });
     const c = await pedirConfirmacion({
       organizationId: ctx.organizationId,
       userId: ctx.userId ?? "",
       tool: "activarRecargaAutomatica",
-      args: { ...p.data, consent: true, enabled: true },
+      // Lo que se guarda para ejecutar es lo RESUELTO, no lo que propuso el modelo: el pack que
+      // de verdad le corresponde y el tope que se le mostro. Con `p.data` crudo, una activacion
+      // sin `packCode` llegaba al endpoint sin pack y una sin tope no se activaba — despues de
+      // que el dueno ya habia apretado "Confirmar".
+      args: { packCode, umbral, topeMensualClp, consent: true, enabled: true },
       texto,
     });
     return {
@@ -1555,17 +1684,63 @@ export async function runSetupTool(
 }
 
 /** El plan publico de Conversia. Sale del catalogo; el PRECIO nunca se escribe en el codigo. */
-const PLAN_PUBLICO_CONVERSIA = "conversia_creditos_base";
-
 /**
  * El texto EXACTO que el dueno va a leer y confirmar. Es lo que se guarda como
  * consentimiento, asi que tiene que decir las tres cifras que importan: cuanto se compra,
  * cuando, y cuanto es lo maximo que puede gastar en un mes.
  */
-export function textoDeRecargaAutomatica(d: { packCode?: string; umbral?: number; topeMensualClp: number }): string {
-  const cuanto = d.packCode ? `el pack ${d.packCode}` : "tu pack de creditos habitual";
+export function textoDeRecargaAutomatica(d: {
+  packCode?: string;
+  umbral?: number;
+  topeMensualClp: number;
+  /** v3 — creditos y precio REALES de la recarga, cuando se conocen. */
+  creditos?: number;
+  precioClp?: number;
+}): string {
+  const clp = (n: number) => `$${Math.round(n).toLocaleString("es-CL")}`;
+  // Con los datos reales se dice QUE se compra y CUANTO cuesta. «El pack conversia-cred-400» no
+  // le dice nada a nadie, y lo que vale ante un reclamo es lo que el dueno alcanzo a leer.
+  const cuanto =
+    d.creditos && d.precioClp
+      ? `${d.creditos.toLocaleString("es-CL")} creditos por ${clp(d.precioClp)}`
+      : d.packCode
+        ? `el pack ${d.packCode}`
+        : "tu pack de creditos habitual";
   const cuando = d.umbral ? `cuando el saldo baje de ${d.umbral} creditos` : "cuando se te acaben los creditos";
-  return `Activar la recarga automatica: comprar ${cuanto} ${cuando}, con un tope de $${d.topeMensualClp.toLocaleString("es-CL")} al mes. Confirmas?`;
+  return `Activar la recarga automatica: comprar ${cuanto} ${cuando}, con un tope de ${clp(d.topeMensualClp)} al mes. Confirmas?`;
+}
+
+/**
+ * El resultado de un checkout, como boton. Compartido por el camino del plan y el del pack:
+ * duplicado, uno de los dos se queda sin el caso «no hay proveedor configurado» y el cliente ve
+ * un boton que no lleva a ninguna parte.
+ */
+function enlaceDePago(r: any): SetupToolResult {
+  const url = typeof r?.url === "string" ? r.url : null;
+  const monto = Number(r?.amount ?? 0);
+  if (!url) {
+    // Sin proveedor configurado para la moneda: se dice y se lleva a la pantalla, que es
+    // donde el dueno puede registrar una tarjeta o ver las otras formas de pago.
+    return {
+      content: JSON.stringify({
+        sinEnlace: true,
+        motivo: "No hay un medio de pago en linea configurado para esta cuenta.",
+        monto,
+      }),
+      actions: [{ type: "button", label: "Ir a Cobros", kind: "interno", payload: "/cobros" }],
+    };
+  }
+  return {
+    content: JSON.stringify({
+      url,
+      monto,
+      moneda: r?.currency ?? "CLP",
+      proveedor: r?.provider ?? null,
+      intervalo: r?.interval ?? null,
+    }),
+    actions: [{ type: "button", label: "Pagar ahora", kind: "externo", payload: url }],
+    didWrite: true,
+  };
 }
 
 /**
@@ -1573,7 +1748,15 @@ export function textoDeRecargaAutomatica(d: { packCode?: string; umbral?: number
  * promedio sobre toda la vida de la cuenta no sirve para avisar a tiempo.
  */
 export function resumirCreditos(
-  wallet: { balance?: number; saldo?: number; consumo7d?: number; usados7d?: number } | null,
+  wallet: {
+    balance?: number;
+    saldo?: number;
+    consumo7d?: number;
+    usados7d?: number;
+    /** v3 — el periodo en curso, tal como lo calcula `wallet/summary`. */
+    periodo?: { diasDelPeriodo: number; diaActual: number; diasRestantes: number; llegaAlFin: boolean; faltanProyectados: number | null } | null;
+    recomendacion?: { que: string; porque: string; planCode?: string } | null;
+  } | null,
   auto?: { enabled?: boolean; monthlyCapClp?: number } | null,
 ): {
   saldo: number;
@@ -1581,6 +1764,8 @@ export function resumirCreditos(
   diasQueAlcanzan: number | null;
   recargaAutomatica: boolean;
   topeMensualClp: number | null;
+  periodo: { diasDelPeriodo: number; diaActual: number; diasRestantes: number; llegaAlFin: boolean; faltanProyectados: number | null } | null;
+  recomendacion: { que: string; porque: string; planCode?: string } | null;
 } {
   const saldo = Number(wallet?.balance ?? wallet?.saldo ?? 0);
   const enSieteDias = Number(wallet?.consumo7d ?? wallet?.usados7d ?? 0);
@@ -1593,6 +1778,15 @@ export function resumirCreditos(
     diasQueAlcanzan: consumoDiario && consumoDiario > 0 ? Math.floor(saldo / consumoDiario) : null,
     recargaAutomatica: auto?.enabled === true,
     topeMensualClp: typeof auto?.monthlyCapClp === "number" ? auto.monthlyCapClp : null,
+    // v3 — EL PERIODO, que es lo que vuelve honesto a «te alcanza para N dias».
+    //
+    // El cupo del plan VENCE cuando termina el periodo: no rueda al siguiente. Con los tres
+    // planes de 30, 60 y 90 dias, «te alcanza para 40 dias» puede significar dos cosas
+    // opuestas — en un mensual sobra saldo, en un trimestral al que le quedan 70 dias falta—, y
+    // sin el periodo Convi no tenia con que distinguirlas. Esa es la resta invisible: el saldo
+    // se ve bien y el cliente se queda sin bot antes de que termine lo que pago.
+    periodo: wallet?.periodo ?? null,
+    recomendacion: wallet?.recomendacion ?? null,
   };
 }
 

@@ -355,26 +355,57 @@ export class AssistantService {
       // CRE 2 — el asistente ofrece los packs de la unidad que cobra el plan del cliente, y
       // los nombra como son. Ofrecerle "conversaciones" a quien paga por Créditos IA sería
       // ofrecerle algo que no existe en su cuenta.
+      //
+      // v3 — DOS DEFECTOS QUE ARREGLÉ ACÁ, y los dos salían a la vista del cliente:
+      //
+      //  1. **El plan estaba escrito a mano** (`conversia_creditos_base`), y el catálogo v3 lo
+      //     elimina: al publicarse los planes nuevos, `base` quedaba en `null` y Convi dejaba
+      //     de poder nombrar ningún precio. Ahora el catálogo lo da el servidor, el mismo
+      //     `GET /billing/plans` que lee la pantalla de cobros.
+      //  2. **Ofrecía TODAS las recargas de la marca.** En v3 cada plan tiene la suya y el
+      //     servidor rechaza la de otro plan, así que las otras dos eran ofertas imposibles —y
+      //     la del trimestral es $10.000 más barata por los mismos 400 créditos, o sea que lo
+      //     que Convi ofrecía era justo lo que no se puede comprar.
       const unit = await packUnitForOrg(ctx.organizationId);
-      const [base, packs] = await Promise.all([
-        admin.plan.findUnique({ where: { code: unit === "credit" ? "conversia_creditos_base" : "conversia_v2_base" }, select: { priceClp: true } }),
-        admin.messagePackage.findMany({ where: { active: true, brand: "conversia", type: unit }, orderBy: { order: "asc" }, select: { name: true, credits: true, priceClp: true } }),
-      ]);
       const ivaIncluido = unit === "credit";
+      const clp = (n: number) => `$${Number(n).toLocaleString("es-CL")}${ivaIncluido ? " (IVA incluido)" : ""}`;
+      if (unit === "credit") {
+        const [catalogo, auto, actual] = await Promise.all([
+          this.cobros?.plans().catch(() => null) ?? null,
+          this.cobros?.getAutoRecharge().catch(() => null) ?? null,
+          this.cobros?.overview().catch(() => null) ?? null,
+        ]);
+        const planes: any[] = Array.isArray(catalogo) ? catalogo : [];
+        const codigoActual = typeof (actual as any)?.plan?.code === "string" ? (actual as any).plan.code : null;
+        const suPlan = planes.find((pl) => pl.code === codigoActual) ?? null;
+        // Solo LA SUYA. Si todavía no tiene plan, no hay recarga que ofrecer: lo que toca es
+        // contratar, y para eso están `verPlanes` y `generarEnlaceDePago`.
+        const suyas: any[] = Array.isArray((auto as any)?.packs) ? (auto as any).packs : [];
+        return {
+          content: JSON.stringify({
+            unidad: "créditos de IA",
+            suPlan: suPlan ? { nombre: suPlan.name, precio: clp(suPlan.priceClp), dias: Number(suPlan.periodDays) || null } : null,
+            // «Base $X/mes» ya no existe: hay tres planes con períodos distintos y hablar de
+            // «al mes» sobre uno de 90 días es decir un precio que nadie cobra.
+            recarga: suyas[0] ? { nombre: suyas[0].name, cantidad: suyas[0].credits, precio: clp(suyas[0].priceClp) } : null,
+            planesDisponibles: suPlan ? null : planes.map((pl) => ({ codigo: pl.code, nombre: pl.name, precio: clp(pl.priceClp), dias: Number(pl.periodDays) || null })),
+            link: "/cobros",
+          }),
+          // COP 1 — el copiloto NUNCA cobra: entrega el botón y el clic es del dueño. Antes
+          // decía "anda a /cobros" y el cliente tenía que encontrarlo solo.
+          actions: [{ type: "button", label: "Recargar créditos", kind: "pago" }],
+        };
+      }
+      // Unidad vieja (conversaciones): se queda EXACTAMENTE como estaba. Es lo que TuBot y los
+      // tenants que no migraron siguen cobrando, y no se toca.
+      const packs = await admin.messagePackage.findMany({ where: { active: true, brand: "conversia", type: unit }, orderBy: { order: "asc" }, select: { name: true, credits: true, priceClp: true } });
       return {
         content: JSON.stringify({
-          unidad: unit === "credit" ? "créditos de IA" : "conversaciones",
-          base: base ? `Base $${Number(base.priceClp).toLocaleString("es-CL")}/mes${ivaIncluido ? " (IVA incluido)" : ""}` : null,
-          packs: packs.map((p) => ({
-            nombre: p.name,
-            cantidad: p.credits,
-            precio: `$${Number(p.priceClp).toLocaleString("es-CL")}${ivaIncluido ? " (IVA incluido)" : ""}`,
-          })),
+          unidad: "conversaciones",
+          packs: packs.map((p) => ({ nombre: p.name, cantidad: p.credits, precio: clp(Number(p.priceClp)) })),
           link: "/cobros",
         }),
-        // COP 1 — el copiloto NUNCA cobra: entrega el botón y el clic es del dueño. Antes
-        // decía "anda a /cobros" y el cliente tenía que encontrarlo solo.
-        actions: [{ type: "button", label: unit === "credit" ? "Recargar créditos" : "Recargar conversaciones", kind: "pago" }],
+        actions: [{ type: "button", label: "Recargar conversaciones", kind: "pago" }],
       };
     }
     if (name === "escalarAHumano") {
@@ -512,6 +543,10 @@ CUENTA Y PAGOS (esto lo resuelves TU, no se escala):
 - Ante vigencia vencida, prueba terminada, saldo en cero, suscripcion cancelada o cobro rechazado: DILO SIN RODEOS y con el dato concreto (desde cuando, cuanto cuesta, que pasa mientras tanto). Nada de "tuve un problema" ni "hay un inconveniente".
 - Despues OFRECE LA ACCION EXACTA, no una pantalla: llama generarEnlaceDePago y entrega el boton "Pagar ahora" con el monto real. Para saldo bajo, estadoDeCreditos primero y luego el pack. Para una suscripcion cancelada, reactivarSuscripcion. Para que no vuelva a quedarse sin creditos, ofrece activarRecargaAutomatica.
 - NUNCA inventes precios ni montos: los trae la herramienta. Si no viene monto, no lo menciones.
+- HAY VARIOS PLANES, no uno. Cada uno dura una cantidad distinta de dias y trae SU PROPIA recarga a su propio precio. Antes de hablar de precios, de comparar o de recomendar, llama verPlanes: el catalogo cambia y decirlo de memoria es prometer un precio que no existe. Si te piden pagar y no dijeron cual, generarEnlaceDePago te devuelve "faltaElegirPlan" con la lista: PREGUNTA cual quieren, no elijas tu (entre el mas corto y el mas largo hay decenas de miles de pesos y meses de diferencia).
+- LA RECARGA ES LA DE SU PLAN. No existe "elegir un pack": a cada plan le corresponde una sola recarga y el servidor rechaza la de otro. No ofrezcas comparar recargas ni sugieras la mas barata como si pudiera comprarla: la mas barata es de otro plan.
+- EL CUPO DEL PLAN VENCE CUANDO TERMINA EL PERIODO; no pasa al siguiente. Por eso "te alcanza para N dias" solo significa algo junto al periodo: estadoDeCreditos trae "periodo" con el dia actual, los dias que faltan y si llega al fin. Habla SIEMPRE en esos terminos ("vas en el dia 34 de 90 y el saldo te alcanza hasta el 71"). Si "llegaAlFin" es false, le falta saldo para terminar lo que YA PAGO, aunque el numero de dias suene alto. Si trae "recomendacion", dila: es la unica forma de que se entere antes de quedarse sin bot.
+- Lo comprado aparte NO vence con el periodo: dura un ano. No los mezcles al explicar.
 - NUNCA digas "no puedo probar el asistente porque la vigencia vencio". Si la cuenta esta vencida, el camino es pagar: ofrece el pago. Si NO esta vencida, prueba y ya.
 - NUNCA escales por esto. "He informado tu caso al equipo" ante una cuenta vencida es mentira y ademas no resuelve nada. La UNICA excepcion es que estadoDeCuenta traiga un bloqueo con "loResuelveElEquipo": ahi el pago esta registrado y la suscripcion no quedo activa, es error NUESTRO, se lo dices con esas palabras y escalas.
 - Si quien te habla no es quien paga (no tiene permiso de cobros), no te rindas: ofrecele avisarle al dueno.
