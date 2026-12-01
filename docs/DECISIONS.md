@@ -295,3 +295,62 @@ no dice «no puedo»: ofrece pedirle la autorización al dueño.
 **Por qué las mismas funciones y no una copia.** Una copia se desincroniza: el día que alguien
 agregue una validación al endpoint y no a la copia, Convi se convierte en el camino para
 saltarse esa validación. Llamar al mismo método hace que eso sea imposible por construcción.
+
+## ADR-24 — Catálogo v3: tres planes PREPAGADOS de 30/60/90 días, con una recarga por plan
+**Fecha**: 2026-11-30.
+
+**Contexto**: la pauta de Meta cuesta ~$45.000 por cliente. Con el plan Base de $24.990 el primer
+pago dejaba ~$15.900 de ganancia, así que la publicidad se recuperaba al tercer mes — si el
+cliente llegaba hasta ahí. Subir el mensual no resolvía nada: la caída de conversión se come el
+aumento. Lo que sí funciona es **separar el primer pago del precio mensual**.
+
+**Decisión**: el catálogo queda CERRADO en tres planes prepagados, cada uno con su propia recarga
+de 400 créditos:
+
+| Plan | Precio | Créditos | Período | Su recarga |
+|---|---|---|---|---|
+| Mensual (`conversia_creditos_base`, conserva el código) | $34.990 | 400 | 30 días | $34.990 |
+| Bimestral | $69.990 | 800 | 60 días | $34.990 |
+| **Trimestral** (destacado, por defecto) | $74.990 | 1.200 | 90 días | **$24.990** |
+
+Se eliminan los cuatro packs de volumen. El plan de $24.990 desaparece: esa cifra sobrevive solo
+como precio de la recarga del trimestral. Los créditos se entregan de una vez y vencen con el
+período. Y se puede **pagar antes de tener cuenta**: el registro ocurre después, con un token.
+
+**Consecuencias, y las que no se ven venir:**
+
+- **El costo fijo es por MES de servicio**, así que un trimestral carga tres. Contándolo una vez,
+  el margen del trimestral parece 610% cuando es 297% — y es el plan destacado. Queda bajo el piso
+  de 300% con una excepción DECLARADA en el catálogo (`excepcionPiso`, 290% + motivo), que el test
+  acepta solo si trae el motivo escrito.
+- **El colchón del trimestral es ~11%**: si el costo del crédito sube más que eso, rompe incluso su
+  piso rebajado. Los otros dos aguantan ~200%. Está medido en el test, así que un cambio de precio
+  mueve el número y se ve.
+- **El bimestral cuesta $10 MÁS que dos mensuales.** Es el señuelo, a propósito; está fijado en un
+  test para que nadie lo «corrija» y la web no puede anunciarlo como ahorro.
+- **«El precio de la recarga» dejó de ser un dato del catálogo** y pasó a ser una pregunta sobre el
+  cliente. La respuesta vive PURA en `@conversia/agents` (`elegirRecarga`) porque la necesitan
+  cinco caminos: compra, webhook, dos pantallas y el worker. Si uno contesta distinto, un cliente
+  del Mensual compra la recarga del Trimestral y se lleva los mismos 400 créditos por $10.000
+  menos.
+- **La regla de «orden roto»** (un pack más caro no puede rendir menos por peso) **solo vale entre
+  opciones que el mismo comprador puede elegir**. Con una recarga por plan solo puede comprar la
+  suya, y la más barata rinde más por peso a propósito: aplicada entre planes, la regla rechazaba
+  el catálogo aprobado.
+- **El tope por defecto de la recarga automática baja de 10 recargas a 2.** Diez de fábrica son
+  hasta $349.900 al mes cobrados a una tarjeta sin que nadie los mire. El techo sigue en 10 y el
+  cliente lo sube si lo necesita.
+- **La casilla de recarga automática va pre-marcada**, pero el servidor NO infiere el
+  consentimiento: sin `enabled === true` explícito no se activa nada, y se guarda el TEXTO que se
+  mostró con su versión.
+- **No se agregó una bandera para publicar los precios.** Activar los planes con
+  `creditos-golive.mjs` YA es publicarlos: la web muestra solo lo `active && isPublic`. Un segundo
+  interruptor se desincroniza del primero.
+
+**Lo que NO se toca**: TuBot y su unidad por conversación, y la vigencia de 12 meses de lo
+comprado.
+
+**Dónde está**: catálogo en `packages/database/seeds/creditos-catalogo.json`; período en
+`plans.period_days`; reglas puras en `packages/agents/src/{creditos-vigencia,recarga-del-plan,cohortes}.ts`;
+compra sin cuenta en `pending_purchases` + `apps/api/src/public/compra-previa.ts`; migración de los
+clientes actuales en `packages/database/scripts/planes-v3-migrar.mjs`.

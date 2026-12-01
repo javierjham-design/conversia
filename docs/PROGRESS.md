@@ -624,3 +624,28 @@ Tres cosas que vale la pena recordar:
   meses sin que existiera la herramienta.
 - **Con Redis configurado pero caído**, la confirmación se guardaba en la nada: el dueño
   pulsaba «Confirmar» y no pasaba absolutamente nada, sin error visible.
+
+### Catálogo v3 — planes prepagados (30-nov-2026)
+
+Cinco etapas, un PR cada una, apiladas: **#670 (P1) → #671 (P2) → #672 (P3) → #673 (P4) → P5**.
+Especificación del dueño en `docs/PROMPT_PLANES_PREPAGO.md` (no está en git). Razonamiento y
+consecuencias en el ADR-24.
+
+- **P1 — catálogo**: tres planes con su recarga, `plans.period_days`, `message_packages.plan_code`,
+  la tabla `pending_purchases`, el catálogo CERRADO (el test rechaza un cuarto plan o un pack) y el
+  tope de recarga automática atado al precio de la recarga.
+- **P2 — períodos**: 30/60/90 en la suscripción y el motor; el cupo de créditos anclado al
+  `periodEnd`; `subAmount` respeta el precio sellado; aviso de renovación a 10 días;
+  `PUT /billing/subscription/next-plan`; `planes-v3-migrar.mjs` para los clientes actuales.
+- **P3 — recarga por plan**: `elegirRecarga` pura y compartida por los cinco caminos de dinero;
+  recarga automática activada al pagar con consentimiento guardado; medidor del período («día 30 de
+  90»); la séptima causa del silencio de Convi (sin medio de pago en Meta).
+- **P4 — compra sin cuenta**: `POST /public/checkout`, webhook `pre-`, registro con token, ciclo de
+  recordatorios y vencimiento, la página `/precios` (antes un 404) y el botón de cancelar la
+  renovación.
+- **P5 — cierre**: cohortes en el Super Admin (`GET /platform/marketing/cohortes`), los guardianes
+  de cierre y esta documentación.
+
+**Pendiente del dueño**: correr `creditos-golive.mjs` y después `planes-v3-migrar.mjs` (en ensayo
+primero); y la herramienta del bot vendedor (§6.3), que vive en `apps/mcp-tubot/` — archivos suyos
+con prohibición de commitear.
