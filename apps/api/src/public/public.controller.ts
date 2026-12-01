@@ -14,6 +14,8 @@ import {
   topeMensualPorDefecto,
 } from "@conversia/agents";
 import { PrismaService } from "../prisma.service";
+import { QueueService } from "../queues";
+import { informarHitoSinCuenta } from "../common/funnel-capi";
 import { RateLimitService } from "../common/rate-limit";
 import { INDUSTRIES } from "../common/industries";
 import { packUnitForBrand } from "../billing/pack-unit";
@@ -21,6 +23,7 @@ import { recargaDeUnPlan } from "../billing/recarga-del-plan";
 import { PaymentSettingsService } from "../billing/payment-settings.service";
 import { createPaymentProvider } from "../billing/payment-provider";
 import { PLANES_CREDITOS } from "../billing/plan-prepago";
+import { CLAVE_MARKETING_META, parseConfigMarketingMeta } from "@conversia/types";
 import {
   enmascararCorreo,
   nuevoTokenDeCompra,
@@ -50,6 +53,7 @@ export class PublicController {
     private prisma: PrismaService,
     private rateLimit: RateLimitService,
     private paymentSettings: PaymentSettingsService,
+    private queues: QueueService,
   ) {}
 
   /**
@@ -84,6 +88,10 @@ export class PublicController {
         // Atribución (M1): de qué anuncio o conversación viene.
         ref: z.string().max(120).optional(),
         fbclid: z.string().max(255).optional(),
+        // M1 — el `fbc` ya armado por el navegador, con el timestamp del clic.
+        fbc: z.string().max(255).optional(),
+        // M1 — `event_id` del `InitiateCheckout`, para deduplicar con el evento del navegador.
+        eventId: z.string().trim().max(80).optional(),
         ctwaClid: z.string().max(255).optional(),
         utm: z.record(z.string().max(200)).optional(),
       })
@@ -149,6 +157,8 @@ export class PublicController {
         consentText: d.autoRecharge?.enabled === true && recarga ? this.textoDeConsentimientoDelPlan(recarga) : null,
         ref: d.ref ?? null,
         fbclid: d.fbclid ?? null,
+        fbc: d.fbc ?? null,
+        browserEventId: d.eventId ?? null,
         ctwaClid: d.ctwaClid ?? null,
         utm: d.utm ?? undefined,
         provider: session.provider,
@@ -202,6 +212,28 @@ export class PublicController {
       umbralCreditos: AUTO_RECARGA_DEFAULTS.umbralCreditos,
       recargasDelTope: RECARGAS_POR_DEFECTO,
     });
+  }
+
+  /**
+   * M1 — CONFIGURACIÓN DE MEDICIÓN para el navegador. Pública y SIN el token.
+   *
+   * Devuelve solo lo que el Pixel necesita: su id. El token de CAPI es del servidor y no sale de
+   * acá ni enmascarado — un endpoint público que lo devolviera lo pondría en el HTML, en la
+   * consola del navegador y en la caché de cualquier proxy.
+   *
+   * `enabled` refleja el interruptor del panel: con la medición apagada, la página no carga el
+   * Pixel en absoluto. Es lo que hace que apagar la medición sea de verdad apagarla y no solo
+   * dejar de contar.
+   */
+  @Get("marketing-config")
+  async marketingConfig() {
+    const fila = await this.prisma.admin.platformSetting.findUnique({ where: { key: CLAVE_MARKETING_META } }).catch(() => null);
+    const c = parseConfigMarketingMeta(fila?.value);
+    return {
+      /** `null` = no hay Pixel configurado: la página no carga nada. */
+      pixelId: c.enabled ? c.pixelId : null,
+      enabled: c.enabled && !!c.pixelId,
+    };
   }
 
   @Get("plans")
@@ -551,7 +583,19 @@ export class PublicController {
   @Post("crear/draft")
   async crearDraft(@Body() body: unknown, @Req() req: Request) {
     const parsed = z
-      .object({ vertical: z.string().min(1).max(60), businessName: z.string().min(2).max(120), website: z.string().max(300).optional() })
+      .object({
+        vertical: z.string().min(1).max(60),
+        businessName: z.string().min(2).max(120),
+        website: z.string().max(300).optional(),
+        // M1 — `event_id` del `Lead` que disparó el navegador, para que Meta una los dos eventos
+        // y no cuente el lead dos veces. Y la atribución, que acá es lo único que hay: en este
+        // punto no tenemos ni correo, así que la coincidencia la hacen el `fbp`, la IP y el user
+        // agent. Sin `.strict()`: una clave nueva del navegador no puede romper el generador.
+        eventId: z.string().trim().max(80).optional(),
+        attribution: z
+          .object({ fbc: z.string().trim().max(255).optional(), fbp: z.string().trim().max(255).optional() })
+          .optional(),
+      })
       .safeParse(body);
     if (!parsed.success) throw new BadRequestException("Elige un rubro y el nombre de tu negocio.");
     const ipHash = this.ipHash(req);
@@ -569,9 +613,28 @@ export class PublicController {
     const config = this.buildDraftConfig(vertical, parsed.data.businessName, scrape);
     const token = randomBytes(18).toString("base64url");
     const expiresAt = new Date(Date.now() + 72 * 3600 * 1000);
-    await this.prisma.admin.draftSession.create({
+    const draft = await this.prisma.admin.draftSession.create({
       data: { token, vertical: config.vertical, businessName: parsed.data.businessName, website: parsed.data.website ?? null, ...(scrape ? { scrape: scrape as object } : {}), config: config as object, ipHash, expiresAt },
+      select: { id: true },
     });
+    // M1 — SEÑAL "Lead": armó su bot, que es el primer paso con intención real. Todavía no hay
+    // cuenta, así que va por el camino sin cuenta y la identidad son el `fbp`, la IP y el user
+    // agent. Best-effort: una señal de marketing no puede impedir que alguien pruebe el producto.
+    //
+    // La referencia es el **id** del borrador, no su token: el token materializa una cuenta, y
+    // esto se le manda a Meta.
+    await informarHitoSinCuenta(this.queues, "lead", {
+      referencia: draft.id,
+      extras: {
+        eventId: parsed.data.eventId ?? null,
+        eventSourceUrl: `${getEnv().WEB_URL_CONVERSIA ?? getEnv().WEB_URL}/crear`,
+        vertical: config.vertical,
+        fbc: parsed.data.attribution?.fbc ?? null,
+        fbp: parsed.data.attribution?.fbp ?? null,
+        clientIp: req.ip || req.socket?.remoteAddress || null,
+        clientUserAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].slice(0, 400) : null,
+      },
+    }).catch(() => undefined);
     // Pasos "narrados" reales para la construcción (el front los anima).
     const steps = [
       parsed.data.website ? `Leyendo ${parsed.data.website}…` : "Cargando tu rubro…",

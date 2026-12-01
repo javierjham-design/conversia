@@ -932,13 +932,19 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
     }
   }
 
-  // COP 4 — SEÑAL "BOT ACTIVO" hacia Meta Ads. Se dispara cuando el bot respondió de
-  // verdad, que es el momento en que el producto sirve (no cuando se creó la cuenta ni
-  // cuando se conectó el número). Idempotente por organización y APAGADA por bandera:
-  // `FUNNEL_CAPI_ENABLED` nace en false porque mandarle eventos a Meta es irreversible.
+  // SEÑAL "BOT ACTIVO" hacia Meta Ads. Se dispara cuando el bot respondió de verdad, que es el
+  // momento en que el producto sirve (no cuando se creó la cuenta ni cuando se conectó el
+  // número). Idempotente por organización y APAGADA por bandera: `FUNNEL_CAPI_ENABLED` nace en
+  // false porque mandarle eventos a Meta es irreversible.
   // Nunca lanza: una señal de marketing no puede tumbar la respuesta de un cliente.
+  //
+  // M1 — VA SIN EL CONTACTO. Antes se le adjuntaba el `contactId` de la conversación «para
+  // mejorar la coincidencia», y ese contacto es el cliente final de nuestro cliente: le
+  // mandábamos a Meta el teléfono de un tercero que nunca aceptó nada nuestro, y encima como si
+  // fuera el lead de nuestra campaña. La identidad de un evento del embudo es siempre la del
+  // dueño de la cuenta, y la resuelve el transporte.
   if (agentTextCreated > 0) {
-    await informarHitoCapi(organizationId, "bot_activo", { contactId: conversation?.contactId ?? null }).catch(() => undefined);
+    await informarHitoCapi(organizationId, "bot_activo").catch(() => undefined);
   }
 
   // Cinturón E4: si alguna vez se creara más de un message de texto del agente en el

@@ -4,9 +4,10 @@ import { z } from "zod";
 import { getEnv, brandOf, billingReturnUrls } from "@conversia/config";
 import { leerMuestraConsumoCreditos, leerPromedioDelRubro, messageWalletQuota, raiseException, refillMessageWallet } from "@conversia/database";
 import { AUTO_RECARGA_DEFAULTS, CLP_PER_USD_REF, CREDITOS_POR_CONVERSACION_POR_DEFECTO, MAX_RECARGAS_MES, PREFIJO_ORDEN_RECARGA, RECARGAS_POR_DEFECTO, VERSION_TEXTO_CONSENTIMIENTO, bonoDePacks, estimarAlcance, explicarBase, frasePorSaldo, ritmoDelPeriodo, horizonteDeVencimiento, textoDeConsentimiento, topeMensualPorDefecto, vencimientoDeLoComprado } from "@conversia/agents";
+import { fbcDesdeFbclid } from "@conversia/types";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
-import { informarHitoCapiApi } from "../common/funnel-capi";
+import { informarCompraSinCuenta, informarHitoCapiApi } from "../common/funnel-capi";
 import { requireContext } from "../tenancy/context";
 import { requirePermission } from "../tenancy/permissions";
 import { getTemplateUsage } from "../common/plan-limits";
@@ -1040,7 +1041,7 @@ export class BillingController {
     if (r.count !== 1) return; // ya estaba marcada: no se reenvía nada
     const compra = await this.prisma.admin.pendingPurchase.findUnique({
       where: { token },
-      select: { email: true, planCode: true, amountClp: true, commerceOrder: true, ctwaClid: true },
+      select: { email: true, phone: true, planCode: true, amountClp: true, commerceOrder: true, ctwaClid: true, vertical: true, fbclid: true, fbc: true },
     });
     if (!compra) return;
     const plan = await this.prisma.admin.plan.findUnique({ where: { code: compra.planCode }, select: { name: true } });
@@ -1057,34 +1058,46 @@ export class BillingController {
         `<p>El enlace sirve una sola vez y vence en ${DIAS_PARA_RECLAMAR} días. ` +
         `Si no lo usas, escríbenos y te devolvemos tu plata.</p>`,
     }).catch(() => undefined);
-    // Atribución (M1): el evento `Purchase` por CAPI se dispara acá cuando M1 exista. Se deja el
-    // gancho con los datos ya a mano para no perderlos: `value`, `currency`, `event_id` (el
-    // `commerceOrder`, que es único y hace el evento deduplicable) y el `ctwa_clid` de las
-    // compras que vienen del chat.
+    // Atribución (M1): el `Purchase` por CAPI se dispara acá, con el `commerceOrder` como
+    // `event_id` (único, y lo que hace el evento deduplicable contra el del navegador), el
+    // `fbc` reconstruido del `fbclid` que trajo el checkout y el `ctwa_clid` de las compras que
+    // vienen del chat.
     await this.emitPurchaseEvent({
-      value: compra.amountClp,
-      currency: "CLP",
-      eventId: compra.commerceOrder,
+      commerceOrder: compra.commerceOrder,
+      amountClp: compra.amountClp,
+      email: compra.email,
+      phone: compra.phone,
+      vertical: compra.vertical,
+      // El `fbc` armado en el navegador manda: lleva el timestamp del CLIC. El respaldo desde
+      // el `fbclid` usa la hora del pago, que es la hora equivocada —Meta lo acepta igual y la
+      // coincidencia baja sin un solo error— pero es mejor que no mandar identificador.
+      fbc: compra.fbc ?? (compra.fbclid ? fbcDesdeFbclid(compra.fbclid, ahora.getTime()) : null),
       ctwaClid: compra.ctwaClid,
     }).catch(() => undefined);
   }
 
   /**
-   * Gancho del evento `Purchase` de Meta (CAPI). NO-OP hasta M1
-   * (`docs/PROMPT_MARKETING_CONVERSIA.md`).
+   * M1 — EL `Purchase` DE UNA COMPRA PAGADA SIN CUENTA.
    *
-   * Existe vacío a propósito: el momento de disparar el evento es este webhook y en ningún otro
-   * lado se vuelve a saber que una compra sin cuenta se pagó. Si M1 llega y este punto no
-   * existiera, habría que volver a encontrarlo — y con él, de dónde salen `value`, `event_id` y
-   * el `ctwa_clid`.
+   * Este es el único momento en que se sabe que una compra sin cuenta se pagó: después, o la
+   * persona se registra (y ahí el evento sería el de su cuenta, con otra fecha) o no se registra
+   * nunca y la venta no le enseñaría nada a la campaña — que es justo la venta que hay que
+   * recuperar.
+   *
+   * Va por el camino SIN cuenta: no hay organización todavía, así que la identidad es el correo
+   * y el teléfono del comprador y la idempotencia es el `commerceOrder`, que además es el
+   * `event_id` con que Meta deduplica.
    */
-  private async emitPurchaseEvent(_evento: {
-    value: number;
-    currency: string;
-    eventId: string;
+  private async emitPurchaseEvent(compra: {
+    commerceOrder: string;
+    amountClp: number;
+    email: string;
+    phone?: string | null;
+    vertical?: string | null;
+    fbc?: string | null;
     ctwaClid: string | null;
   }): Promise<void> {
-    // TODO (M1): mandar el evento Purchase a la API de conversiones de Meta.
+    await informarCompraSinCuenta(this.queues, compra);
   }
 
   /** Valida un cupón y calcula el monto con descuento. No incrementa la redención. */
@@ -1544,7 +1557,30 @@ export class BillingController {
         }).catch(() => undefined);
       }
     }
-    if (isLotPack(pkg.type)) return this.creditConversationPackage(organizationId, pkg, provider, providerRef);
+    if (isLotPack(pkg.type)) {
+      await this.creditConversationPackage(organizationId, pkg, provider, providerRef);
+      // M1 — SEÑAL "recarga" hacia Meta, con el valor del pack. Se informa CADA VEZ (no es un
+      // hito de una sola vez): el valor de por vida del cliente que ve la campaña es la suma de
+      // sus recargas, y sellada por nombre quedaría congelada en la primera.
+      //
+      // La idempotencia la da la referencia del pago, que es el `commerceOrder`. Si no hubiera
+      // ninguna, la señal NO se manda: un `Purchase` sin llave con que deduplicarlo se cuenta
+      // dos veces en cuanto la pasarela reenvíe el aviso, y un valor contado doble le enseña a
+      // Meta que ese público paga el doble de lo que paga.
+      //
+      // Solo los packs de CRÉDITOS: los de conversaciones son de la unidad vieja y no se venden.
+      if (pkg.type === "credit") {
+        await informarHitoCapiApi(this.prisma, this.queues, organizationId, "recarga", {
+          valorClp: Number(pkg.priceClp) || null,
+          extras: {
+            referencia: providerRef ?? null,
+            tipo: "recarga",
+            eventSourceUrl: `${getEnv().WEB_URL_CONVERSIA ?? getEnv().WEB_URL}/cobros`,
+          },
+        }).catch(() => undefined);
+      }
+      return;
+    }
     const org = await this.prisma.admin.organization.findUnique({ where: { id: organizationId }, select: { currency: true } });
     const currency = org?.currency ?? "CLP";
     const amount = currency === "CLP" ? pkg.priceClp : Number(pkg.priceUsd);
@@ -2137,12 +2173,23 @@ export class BillingController {
     // saldo no usado hasta 1 mes de bolsa (docs/PREPAID_WALLET_DESIGN.md).
     await this.topUpWallet(organizationId, plan).catch(() => undefined);
 
-    // COP 4 — SEÑAL "plan activado" hacia Meta Ads, con su valor en CLP (es lo que le
-    // permite optimizar por ingreso y no por volumen). Idempotente por organización y
-    // APAGADA por bandera: `FUNNEL_CAPI_ENABLED` nace en false. Va DESPUÉS de dejar el plan
-    // activo, para no informar una compra que después falló.
+    // SEÑAL "plan activado" hacia Meta Ads: `Subscribe` (lo que ocurrió) y `Purchase` (con lo
+    // que Meta optimiza por ingreso y no por volumen). Idempotente por organización y APAGADA
+    // por bandera: `FUNNEL_CAPI_ENABLED` nace en false. Va DESPUÉS de dejar el plan activo,
+    // para no informar una compra que después falló.
+    //
+    // M1 — la referencia del pago viaja en los extras: es el `event_id` con que Meta une
+    // este evento con el que dispare el navegador en la página de retorno. Sin ella, la misma
+    // conversión se cuenta dos veces y el costo por adquisición que se ve en el panel es la
+    // mitad del real.
     await informarHitoCapiApi(this.prisma, this.queues, organizationId, "plan_activado", {
       valorClp: Number(plan.priceClp) || null,
+      extras: {
+        referencia: providerRef ?? null,
+        tipo: "plan",
+        vertical: ((prevSettings.vertical as Record<string, unknown> | undefined)?.key as string | undefined) ?? null,
+        eventSourceUrl: `${getEnv().WEB_URL_CONVERSIA ?? getEnv().WEB_URL}/cobros`,
+      },
     }).catch(() => undefined);
 
     const totalDue = lines.reduce((a, l) => a + l.amount, 0);

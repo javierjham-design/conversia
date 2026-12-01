@@ -24,7 +24,13 @@ import { resolvePersonalization } from "../common/industries";
 import { AuthService } from "./auth.service";
 import { PasskeysService, LARGO_MAX_ETIQUETA } from "./passkeys.service";
 
-const registerSchema = z.object({
+/**
+ * El contrato del registro. Se EXPORTA para poder probarlo: la atribución (M1) tiene que
+ * tolerar claves que no conoce —una `utm_` nueva en una campaña no puede tumbar un registro— y
+ * a la vez NO aceptar la IP ni el user agent del cuerpo, que son los dos campos que suben la
+ * calidad de coincidencia en Meta y que el servidor saca del request.
+ */
+export const registerSchema = z.object({
   email: z.string().email().max(200),
   // Política por longitud (ASVS 2.1): mínimo 10, sin tope agresivo (permite passphrases)
   password: z.string().min(10, "La contraseña debe tener al menos 10 caracteres").max(200),
@@ -44,6 +50,33 @@ const registerSchema = z.object({
     .string()
     .trim()
     .regex(/^[0-9a-f]{64}$/, "Enlace de compra inválido")
+    .optional(),
+  /**
+   * M1 — `event_id` que generó el navegador para su `CompleteRegistration`.
+   *
+   * El servidor manda el MISMO id en su evento por CAPI y Meta los une: sin él, la misma
+   * conversión se cuenta dos veces y el costo por adquisición que se ve en el panel es la mitad
+   * del real. Es un uuid, así que basta acotar el largo.
+   */
+  eventId: z.string().trim().max(80).optional(),
+  /**
+   * M1 — ATRIBUCIÓN: de qué anuncio viene esta cuenta, tal como la juntó la cookie `cv_attr`.
+   *
+   * Claves conocidas y largo acotado, **sin `.strict()`**: una clave nueva en el navegador (un
+   * `utm_` que alguien agregue a la campaña) no puede hacer fallar un registro. Lo que no se
+   * reconoce se descarta y el registro sigue.
+   *
+   * `clientIp` y `clientUserAgent` NO están acá a propósito: salen del request. Aceptarlos del
+   * cuerpo dejaría que cualquiera elija la IP con que se mide su propia conversión.
+   */
+  attribution: z
+    .object({
+      firstTouch: z.record(z.unknown()).optional(),
+      lastTouch: z.record(z.unknown()).optional(),
+      fbc: z.string().trim().max(255).optional(),
+      fbp: z.string().trim().max(255).optional(),
+      ref: z.string().trim().max(120).optional(),
+    })
     .optional(),
 });
 
@@ -108,7 +141,16 @@ export class AuthController {
     }
     // La marca la fija el servidor por el Origin, no el body (no se puede forzar).
     const brand = brandFromOrigin(req.headers.origin as string | undefined);
-    return this.auth.register({ ...input, brand, sessionMode: sessionMode(req) });
+    // M1 — la IP y el user agent salen DEL REQUEST, nunca del cuerpo: son los dos datos que más
+    // suben la calidad de coincidencia en Meta, y aceptarlos del cliente sería dejar que cada
+    // quien elija con qué IP se mide su propia conversión.
+    return this.auth.register({
+      ...input,
+      brand,
+      sessionMode: sessionMode(req),
+      clientIp: clientIp(req),
+      clientUserAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].slice(0, 400) : undefined,
+    });
   }
 
   /** Verificación de correo (D6): confirma el correo con el token del link (público). */

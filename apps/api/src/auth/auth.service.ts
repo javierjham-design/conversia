@@ -169,7 +169,25 @@ export class AuthService {
    * estados de lead por defecto. Corre con la conexión admin (crear una
    * organización es una operación de plataforma, fuera del RLS del tenant).
    */
-  async register(input: { email: string; password: string; name: string; organizationName: string; brand?: string; country?: string; vertical?: string; draftToken?: string; sessionMode?: string; purchaseToken?: string }) {
+  async register(input: {
+    email: string;
+    password: string;
+    name: string;
+    organizationName: string;
+    brand?: string;
+    country?: string;
+    vertical?: string;
+    draftToken?: string;
+    sessionMode?: string;
+    purchaseToken?: string;
+    /** M1 — `event_id` del `CompleteRegistration` que disparó el navegador. */
+    eventId?: string;
+    /** M1 — atribución juntada por la cookie `cv_attr`. */
+    attribution?: { firstTouch?: Record<string, unknown>; lastTouch?: Record<string, unknown>; fbc?: string; fbp?: string; ref?: string };
+    /** M1 — del REQUEST, nunca del cuerpo. */
+    clientIp?: string;
+    clientUserAgent?: string;
+  }) {
     const db = this.prisma.admin;
     const brand = input.brand ?? "tubot";
     // V2-3 — si viene draftToken, cargamos el draft del generador /crear para materializarlo
@@ -474,11 +492,36 @@ export class AuthService {
       }
     }
 
-    // COP 4 — SEÑAL "cuenta creada" hacia Meta Ads. Idempotente por organización y APAGADA
+    // M1 — DE DÓNDE VINO ESTA CUENTA. Se guarda antes de informar el hito porque es el dato que
+    // se pierde: la cookie vive en ese navegador y en esa visita, y acá es la única vez que
+    // viaja al servidor. El evento de Meta se puede reintentar; esto no.
+    //
+    // Best-effort y aparte de la transacción del registro: una fila de marketing que no se
+    // puede escribir no puede impedir que alguien cree su cuenta.
+    const atribucion = await this.guardarAtribucion(result.org.id, result.user.id, input, effectiveVertical).catch((e) => {
+      console.error(`✖ No se pudo guardar la atribución de ${result.org.id}:`, (e as Error).message?.slice(0, 160));
+      return null;
+    });
+
+    // SEÑAL "cuenta creada" hacia Meta Ads. Idempotente por organización y APAGADA
     // por bandera (`FUNNEL_CAPI_ENABLED` nace en false): mandarle eventos a Meta es
     // irreversible, entrenan el modelo del conjunto de anuncios. Nunca lanza: una señal de
     // marketing no puede hacer fallar un registro.
-    await informarHitoCapiApi(this.prisma, this.queues, result.org.id, "registro").catch(() => undefined);
+    //
+    // M1 — va con el `event_id` del navegador, para que Meta una los dos eventos y no cuente la
+    // conversión dos veces, y con el `fbc`/`fbp` y la IP, que son lo que de verdad sube la
+    // calidad de coincidencia.
+    await informarHitoCapiApi(this.prisma, this.queues, result.org.id, "registro", {
+      extras: {
+        eventId: input.eventId ?? null,
+        eventSourceUrl: `${brandOf(result.org).webUrl}/registro`,
+        vertical: effectiveVertical ?? null,
+        fbc: atribucion?.fbc ?? input.attribution?.fbc ?? null,
+        fbp: atribucion?.fbp ?? input.attribution?.fbp ?? null,
+        clientIp: input.clientIp ?? null,
+        clientUserAgent: input.clientUserAgent ?? null,
+      },
+    }).catch(() => undefined);
 
     // Verificación de correo (D6): solo marca conversia envía el link al registrarse.
     // Best-effort: si el correo no sale, la cuenta igual queda creada (verificación blanda).
@@ -487,6 +530,51 @@ export class AuthService {
     }
 
     return this.issueTokens(result.user.id, result.org.id, result.role.code, ["*"], { brand, sessionMode: input.sessionMode });
+  }
+
+  /**
+   * M1 — GUARDA DE DÓNDE VINO LA CUENTA (`signup_attributions`).
+   *
+   * Una fila por organización, escrita una sola vez: la atribución de una venta no se edita
+   * después (por eso el rol de la aplicación tiene INSERT y SELECT sobre esta tabla, y no
+   * UPDATE ni DELETE). Si ya existe, se deja la que está — la primera es la buena.
+   *
+   * La IP y el user agent vienen del request, no del cuerpo. El `fbc` que se devuelve es el que
+   * se le adjunta al evento de Meta: si no vino armado, se reconstruye del `fbclid` del primer
+   * toque, porque un `fbc` mal armado Meta lo descarta en silencio.
+   */
+  private async guardarAtribucion(
+    organizationId: string,
+    userId: string,
+    input: { attribution?: { firstTouch?: Record<string, unknown>; lastTouch?: Record<string, unknown>; fbc?: string; fbp?: string; ref?: string }; clientIp?: string; clientUserAgent?: string },
+    vertical?: string,
+  ): Promise<{ fbc: string | null; fbp: string | null } | null> {
+    const a = input.attribution;
+    // Sin una sola señal no se escribe nada: una fila vacía en esta tabla parece que la cuenta
+    // vino de una campaña, y después nadie sabe distinguirla de las que sí vinieron.
+    const hayAlgo = Boolean(a && (a.fbc || a.fbp || a.ref || a.firstTouch || a.lastTouch));
+    if (!hayAlgo) return null;
+    const fbc = a?.fbc ?? null;
+    const fbp = a?.fbp ?? null;
+    await this.prisma.withTenant(organizationId, async (tx) => {
+      const ya = await tx.signupAttribution.findFirst({ where: { organizationId }, select: { id: true } });
+      if (ya) return;
+      await tx.signupAttribution.create({
+        data: {
+          organizationId,
+          userId,
+          firstTouch: (a?.firstTouch ?? undefined) as object | undefined,
+          lastTouch: (a?.lastTouch ?? undefined) as object | undefined,
+          fbc,
+          fbp,
+          ref: a?.ref ?? null,
+          clientIp: input.clientIp ?? null,
+          clientUserAgent: input.clientUserAgent ?? null,
+          vertical: vertical ?? null,
+        },
+      });
+    });
+    return { fbc, fbp };
   }
 
   /** Envía (o reenvía) el correo de verificación con un link de 2 días. Best-effort. */

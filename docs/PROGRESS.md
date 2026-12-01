@@ -649,3 +649,29 @@ consecuencias en el ADR-24.
 **Pendiente del dueño**: correr `creditos-golive.mjs` y después `planes-v3-migrar.mjs` (en ensayo
 primero); y la herramienta del bot vendedor (§6.3), que vive en `apps/mcp-tubot/` — archivos suyos
 con prohibición de commitear.
+## M1 — Medición del embudo (Pixel + API de conversiones)
+
+Los eventos del embudo iban al conjunto de datos del CLIENTE recién registrado, `conversia-web` no
+tenía Pixel y no se capturaba ninguna atribución: no había forma de saber qué anuncio trae clientes
+ni cuánto cuesta uno por rubro. El detalle y las trampas, en el ADR-25.
+
+- **Camino propio**: los `funnel:*` van al conjunto de datos de la plataforma y no leen ninguna
+  credencial de tenant; la decisión está partida entre el emisor (que sella) y el transporte (que
+  entrega), y el transporte NO vuelve a preguntar el sello.
+- **Configuración sin desplegar**: `platform_settings.marketing:meta` con token cifrado, y pantalla
+  **Marketing › Meta** en el super admin con botón «Enviar evento de prueba» que muestra la
+  respuesta de Meta tal cual.
+- **Hitos**: `lead` (el borrador de `/crear`), `registro`, `bot_activo`, `whatsapp_conectado`,
+  `plan_activado` (Subscribe + Purchase), `recarga` (cada vez, con idempotencia por el pago) y
+  `compra_sin_cuenta` (el gancho que P4 dejó abierto en el webhook de Flow).
+- **Pixel solo en las rutas de marketing**, después del consentimiento, con el ID que da el API:
+  `PageView`, `ViewContent` (con el rubro), `Lead`, `CompleteRegistration` e `InitiateCheckout`.
+- **Deduplicación**: el navegador genera el `event_id` y lo manda al API, que usa el mismo en CAPI;
+  en los pagos sale de la referencia del hecho.
+- **Atribución**: cookie `cv_attr` (90 días) con primer y último toque, y tabla
+  `signup_attributions` con RLS; la IP y el user agent salen del request.
+
+**Pendiente del dueño** (necesita sus credenciales de Meta): cargar el Pixel, el conjunto de datos,
+el token y el código de prueba en **Marketing › Meta**; poner `FUNNEL_CAPI_ENABLED=true` en `api` y
+`worker`; y adjuntar la vista de Events Manager › Probar eventos con los eventos marcados
+«Deduplicado» y la calidad de coincidencia (§9 del documento de marketing).

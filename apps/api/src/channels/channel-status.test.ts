@@ -281,7 +281,7 @@ describe("POST /channels/:id/test sigue respondiendo IGUAL tras compartir la con
       integrationEvent: { create: async () => ({}) },
     };
     const prisma = { withTenant: (_o: string, fn: (t: unknown) => unknown) => fn(tx), admin: {} } as never;
-    const c = new ChannelsController(prisma, { reporte: async () => ({}), invalidar: async () => undefined } as never);
+    const c = new ChannelsController(prisma, { reporte: async () => ({}), invalidar: async () => undefined } as never, { capi: { add: async () => undefined } } as never);
     // El token sale de la credencial descifrada; acá se inyecta el resultado de esa lectura.
     (c as unknown as { prisma: unknown }).prisma = { withTenant: async () => ({ mock: false, phoneNumberId: datos.phoneNumberId, token: datos.token }), admin: {} };
     return { c, estados };

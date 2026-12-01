@@ -48,6 +48,16 @@ export function puedeMedir(): boolean {
   return estadoConsentimiento() === "aceptado";
 }
 
+/**
+ * Evento con que se avisa que la decisión cambió, para que el Pixel arranque (o se calle) sin
+ * recargar la página.
+ *
+ * Sin esto, quien aprieta "Aceptar" no se mide hasta que navegue a otra página — y nadie recarga
+ * después de aceptar unas cookies. El `PageView` de la página donde aceptó se perdería, que es
+ * justo la página de aterrizaje del anuncio.
+ */
+export const EVENTO_CONSENTIMIENTO = "cv:consentimiento";
+
 export function guardarConsentimiento(valor: "aceptado" | "solo-necesarias"): void {
   if (typeof document === "undefined") return;
   const vence = new Date(Date.now() + DIAS_CONSENTIMIENTO * 86_400_000).toUTCString();
@@ -55,6 +65,13 @@ export function guardarConsentimiento(valor: "aceptado" | "solo-necesarias"): vo
   // Sin `Secure` en local (http) para que el aviso también funcione en desarrollo.
   const seguro = typeof location !== "undefined" && location.protocol === "https:" ? "; Secure" : "";
   document.cookie = `${COOKIE_CONSENTIMIENTO}=${valor}; Path=/; Max-Age=${DIAS_CONSENTIMIENTO * 86_400}; Expires=${vence}; SameSite=Lax${seguro}`;
+  // Se avisa DESPUÉS de escribir la cookie: quien escuche va a leerla, y con el orden invertido
+  // leería el valor viejo.
+  try {
+    window.dispatchEvent(new Event(EVENTO_CONSENTIMIENTO));
+  } catch {
+    /* Un navegador sin `Event` no puede quedarse sin guardar la decisión. */
+  }
 }
 
 /**

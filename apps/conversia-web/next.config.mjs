@@ -19,7 +19,10 @@ const csp = [
   // (/public/n/:slug/logo). Sin esto el <img> lo bloquea la CSP y la página sale sin la marca
   // del cliente, en silencio y solo en producción. `blob:` cubre la vista previa del panel,
   // que pide la imagen con el token y la convierte en blob local.
-  `img-src 'self' data: blob: ${api} ${prodApiFallback} https://graph.facebook.com https://*.fbcdn.net https://*.cdninstagram.com`,
+  // M1 — `https://www.facebook.com` en img-src: el Pixel carga su imagen de seguimiento desde
+  // ahí (y el `<noscript>` también). Sin esto la CSP la bloquea y los eventos del navegador
+  // no salen — sin un solo error visible en la página, solo un aviso en la consola.
+  `img-src 'self' data: blob: ${api} ${prodApiFallback} https://www.facebook.com https://graph.facebook.com https://*.fbcdn.net https://*.cdninstagram.com`,
   // D3 — las notas de voz y los videos se reproducen desde un `blob:` que arma el panel con
   // el archivo que baja de la API (el token va en la cabecera, así que no se puede poner la
   // URL directo en el `<audio>`). Sin `media-src`, el navegador cae a `default-src 'self'` y
@@ -57,12 +60,42 @@ const securityHeaders = [
   { key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=(), browsing-topics=()" },
 ];
 
+/**
+ * M1 — RUTAS DE MARKETING: las únicas que miden.
+ *
+ * Tiene que coincidir con `RUTAS_DE_MARKETING` de `src/lib/consentimiento.ts`, que es la lista
+ * que usa el componente del Pixel. Hay un test que lo exige: si se separan, o se mide una ruta
+ * del panel (y ahí hay datos de clientes) o se deja de medir una de marketing sin que nadie lo
+ * note hasta mirar la campaña.
+ */
+const RUTAS_DE_MARKETING_HEADERS = ["/", "/crear", "/registro", "/precios", "/barberias", "/dental", "/estetica", "/kinesiologia"];
+
+/**
+ * En las rutas de marketing el referente se manda como ORIGEN.
+ *
+ * Con `no-referrer` —el default del sitio, y lo correcto para el panel— Meta recibe los eventos
+ * sin saber de dónde vienen, y la atribución del anuncio se degrada. `strict-origin-when-cross-origin`
+ * manda solo el origen (`https://conversia.cl`), nunca la ruta ni la query: basta para atribuir y
+ * no filtra en qué página estaba la persona.
+ *
+ * El panel y el mini-sitio (`/n/*`) quedan como estaban: ahí hay datos de clientes y la ruta
+ * misma puede ser información (`/conversaciones?c=<id>`).
+ */
+const marketingHeaders = [
+  ...securityHeaders.filter((h) => h.key !== "Referrer-Policy"),
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+];
+
 const nextConfig = {
   // La regla no-restricted-imports (no importar apps/web) vive en .eslintrc.json y se
   // valida con el linter; no bloqueamos el build de Next por ESLint (no instalado aquí).
   eslint: { ignoreDuringBuilds: true },
   async headers() {
     return [
+      // Las de marketing PRIMERO: Next aplica la primera coincidencia por clave, así que si
+      // `/:path*` fuera antes, su `Referrer-Policy: no-referrer` ganaría y la atribución del
+      // anuncio se degradaría sin que nada falle.
+      ...RUTAS_DE_MARKETING_HEADERS.map((source) => ({ source, headers: marketingHeaders })),
       { source: "/:path*", headers: securityHeaders },
       // HTML con TTL CORTO en el CDN (hallazgo prod 17-oct-2026): las páginas estáticas
       // salían con s-maxage=31536000 y Cloudflare servía versiones VIEJAS por meses tras

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, setSession, type SesionDelServidor } from "@/lib/api";
+import { medirHito } from "@/lib/medicion-pagina";
 
 // Acento por país (espejo de accentForCountry en @conversia/config): da un preview
 // inmediato al elegir país. El default real del acento lo fija el servidor por país.
@@ -93,9 +94,23 @@ export default function Register() {
     setError(null);
     setLoading(true);
     try {
+      // M1 — `CompleteRegistration`: la conversión principal del embudo. El `event_id` y la
+      // atribución viajan al API, que manda el MISMO evento por CAPI con el mismo id: así Meta
+      // los une y la conversión se cuenta una vez. La IP y el user agent los pone el servidor.
+      const medicion = medirHito("CompleteRegistration", { content_category: vertical ?? undefined });
       const res = await api<SesionDelServidor>("/auth/register", {
         method: "POST",
-        body: JSON.stringify({ name, organizationName, email, password, country, vertical, ...(draftTokenRef.current ? { draftToken: draftTokenRef.current } : {}) }),
+        body: JSON.stringify({
+          name,
+          organizationName,
+          email,
+          password,
+          country,
+          vertical,
+          ...(draftTokenRef.current ? { draftToken: draftTokenRef.current } : {}),
+          eventId: medicion.eventId,
+          ...(medicion.attribution ? { attribution: medicion.attribution } : {}),
+        }),
       });
       setSession(res);
       router.replace("/inicio");
