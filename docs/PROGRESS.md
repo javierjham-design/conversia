@@ -702,3 +702,46 @@ de otro, así que dos de las tres eran ofertas imposibles — y la más barata e
   aparece cuando NO llega, no por un número fijo de días.
 - **Guardián de fuente**: ningún archivo del asistente puede nombrar un código de plan ni un
   precio del catálogo. Cazó los dos sitios que quedaban.
+## Convi E3 — facultades completas
+
+Al ir a hacer E1 y E2 descubrí que ya estaban completas en main, igual que E4 y E5: el documento
+describe el código de tres semanas atrás. Lo que faltaba de verdad era parte de E3.
+
+- **`pedirAutorizacion`** — lo que convierte «no puedo, pídeselo al dueño» en «se lo pedí». Antes
+  esa respuesta dejaba la tarea muerta: el operador no tenía forma de pedirlo y el dueño no se
+  enteraba de que alguien lo necesitaba. El aviso sale por la MISMA cola del panel (evento nuevo
+  `convi.authorization_request`), va dirigido a los dueños y administradores activos **menos quien
+  lo pidió**, y si no hay nadie a quien pedirle, Convi lo dice en vez de prometer un aviso que no
+  sale. El prompt declara «no puedo» a secas como respuesta prohibida.
+- **Conversaciones**: `verConversacion` (resumen, con la ficha del cliente) y `enviarMensaje`, que
+  confirma el texto exacto y lo envía por el mismo `POST /conversations/:id/messages` del panel —
+  la cola de salientes y el autor correcto.
+- **`esperarPruebaReal`**: entrega el número al que escribir y mide lo que de verdad vale, un
+  mensaje saliente escrito por el asistente. `probarAsistente` corre en un sandbox y `probarCanal`
+  solo le pregunta a Meta por el número: las dos pueden salir bien con un bot que en la vida real
+  no contesta.
+- **Asistente**: `editarAsistente` (nombre de una; reemplazar instrucciones con confirmación),
+  `despublicarAsistente`, `restaurarVersionDelAsistente` (copia como borrador: el bot que está
+  atendiendo sigue igual) y `verUltimasPruebas`.
+- **Servicios y equipo**: `eliminarServicio`, `editarProfesional` (horario incluido) y
+  `eliminarProfesional`, con baja lógica — borrar la fila dejaría las citas agendadas apuntando a
+  algo inexistente.
+- **Resto del panel**: `invitarUsuario`, `activarOPausarFlujo`, `verFlujos`, `buscarContacto`,
+  `etiquetarContacto`, `verCaja`, `probarNotificacion`, `configurarNotificaciones`, y `/caja`
+  agregada a la lista blanca de navegación.
+
+**Las tres reglas que gobiernan todo esto**, cada una con su guardián probado por mutación:
+
+1. **Ante ambigüedad se pregunta, no se elige.** Dar de baja «Corte» cuando existen «Corte de
+   dama» y «Corte de caballero» deja al negocio sin un servicio que vendía, y nadie se entera
+   hasta que un cliente lo pide.
+2. **Lo destructivo pasa por confirmación, y se ejecuta con los argumentos del SERVIDOR.** Entre
+   el «sí» y la acción no hay ninguna ronda de modelo que pueda cambiarlos.
+3. **Nada se inventa**: ni un rol, ni una etiqueta, ni un horario que no se entendió. Se devuelve
+   lo que sí existe.
+
+Y un guardián que salió de probar las mutaciones: **toda confirmación que se pide tiene que estar
+manejada en `ejecutarConfirmada`**. Renombrar la `tool` de una confirmación dejaba todas las
+pruebas en verde, y en producción el dueño habría leído el texto, apretado «Confirmar» y recibido
+«esa confirmación ya no corresponde a nada» — una acción prometida que no ocurre, sin un solo error
+en ninguna parte.

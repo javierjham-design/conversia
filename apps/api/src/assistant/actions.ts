@@ -35,6 +35,10 @@ export const NAVIGATE_ALLOWED = [
   "/conversaciones",
   "/clientes",
   "/mini-sitio",
+  // E3.g — `/caja`. Faltaba, así que Convi no podía llevar a nadie a la pantalla de la plata del
+  // día: tenía que describirla con palabras. La ruta existe (`RUTAS_CONVERSIA` la lista) y el
+  // spec de rutas comprueba que cada entrada de acá esté de verdad en el árbol de páginas.
+  "/caja",
   "/crear",
 ] as const;
 
