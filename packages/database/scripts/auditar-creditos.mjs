@@ -608,6 +608,14 @@ async function main() {
   const margenReal = margenSobreCostoPct({ precioCreditoClp: cat.precioCreditoClp, costoPorCreditoClp: costoReal });
   console.log("\n── COSTO Y MARGEN (lo que decide la rentabilidad)");
   console.log(`   costo real de IA del período: USD ${costoUsdTotal.toFixed(4)} a $${n(CLP_POR_USD)}/USD`);
+  // ¿Se puede concluir algo del margen con estos datos? Se decide UNA vez, acá, porque hay dos
+  // maneras distintas de no tener datos —ni un crédito cobrado, o créditos sin costo
+  // reportado— y `EXIGIR_COSTO` tiene que cubrir las dos. Vivía dentro de la segunda rama, que
+  // es inalcanzable cuando no hay créditos: con el modelo recién encendido y cero respuestas,
+  // `EXIGIR_COSTO=1` imprimía «✔ EL CONTADOR CUADRA» y salía con 0. O sea que la bandera que
+  // existe para que **el margen no se dé por bueno sin datos** daba el visto bueno justo en el
+  // caso de no tener ningún dato — un sello verde sobre un silencio, que es peor que un error.
+  const sinDatosDeCosto = creditosCobradosTotal <= 0 || costoUsdTotal <= 0;
   if (creditosCobradosTotal <= 0) {
     console.log("   todavía no hay créditos cobrados en el período: no se puede medir el costo por crédito.");
   } else if (costoUsdTotal <= 0) {
@@ -618,10 +626,6 @@ async function main() {
       `   los proveedores del período no reportaron costo (USD 0 en ${n(total.turnos)} respuestas).\n` +
         "   El margen NO se puede medir con estos datos: en el stack simulado es lo normal, en producción sería un problema de telemetría.",
     );
-    if (process.env.EXIGIR_COSTO === "1") {
-      problemas++;
-      console.log("   ✖ EXIGIR_COSTO=1: se esperaba costo real y no hay ninguno.");
-    }
   } else {
     console.log(`   un crédito nos CUESTA $${costoReal} (el catálogo supone $${cat.costoSupuesto})`);
     console.log(`   un crédito se VENDE a $${cat.precioCreditoClp} → margen sobre el costo: ${margenReal}% (piso ${cat.gananciaMinimaPct}%)`);
@@ -633,6 +637,12 @@ async function main() {
         `el costo real por crédito ($${costoReal}) está más de 50% arriba del supuesto del catálogo ($${cat.costoSupuesto}): el margen sigue en pie, pero el supuesto de precios quedó viejo.`,
       );
     }
+  }
+
+  // Un solo lugar decide, para que las dos formas de «no hay datos» no puedan separarse.
+  if (sinDatosDeCosto && process.env.EXIGIR_COSTO === "1") {
+    problemas++;
+    console.log("   ✖ EXIGIR_COSTO=1: se pidió medir el margen con costo real y no hay ninguno que medir.");
   }
 
   if (avisos.length) {

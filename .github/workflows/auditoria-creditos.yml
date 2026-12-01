@@ -1,0 +1,82 @@
+name: auditoría de créditos
+
+# ¿CADA RESPUESTA QUE DIO EL BOT QUEDÓ COBRADA, UNA SOLA VEZ Y POR EL MONTO EXACTO?
+#
+# Es la pregunta de la que cuelga la rentabilidad, y no la responde ningún test: los tests
+# prueban la FÓRMULA, y esto es una propiedad de los DATOS. Se rompe por donde la fórmula no
+# mira — un reintento que cobra dos veces, una carrera que pierde un débito, un turno que
+# respondió gratis porque el cobro falló y el `catch` lo dejó pasar (en `agent-turn.ts` el cobro
+# nunca frena la respuesta, a propósito).
+#
+# `auditar-creditos.mjs` existía desde el 28-oct y **nadie lo corría solo**: había que acordarse.
+# El 1-dic-2026 el dueño preguntó por la rentabilidad y al correrlo a mano salió que la única
+# cuenta en Créditos IA no había dado NI UNA respuesta, así que el contador no se podía validar
+# con datos. Justo por eso hace falta el canario: hoy no dice nada, y el día que entre el primer
+# cliente de verdad —que es cuando un crédito regalado o cobrado dos veces empieza a costar
+# plata— avisa solo, en vez de esperar a que alguien se acuerde de mirar.
+#
+# SOLO LEE: ni un UPDATE ni un INSERT (lo dice la cabecera del script y lo sostiene su propio
+# encabezado). Apunta a producción por `DATABASE_PUBLIC_URL`, igual que el resto del tooling de
+# operación, y por eso no corre en los PRs.
+#
+# Sale con 1 si algo no cuadra, y eso es lo que convierte el job rojo en el aviso.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dias:
+        description: "Ventana en días (7 por defecto)"
+        required: false
+        default: "7"
+      exigir_costo:
+        description: "Fallar si no hay costo real que medir (para confirmar el margen a propósito, no para el canario diario)"
+        required: false
+        type: boolean
+        default: false
+  schedule:
+    # 13:30 UTC, media hora después del humo de producción: si los dos fallan el mismo día,
+    # el orden en la lista de Actions ya dice cuál avisó primero.
+    - cron: "30 13 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  auditoria:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # El cliente de Prisma y `@conversia/agents` (de donde sale la MISMA aritmética que cobra:
+      # `creditsForTurn`, `auditarTurno`, `verificarMonedero`). Sin construir agents, el script
+      # importa un `dist` viejo o inexistente.
+      - run: pnpm --filter @conversia/database db:generate
+      - run: pnpm --filter @conversia/agents build
+
+      - name: Instalar el CLI de Railway
+        run: npm i -g @railway/cli@5
+
+      - name: El contador de créditos cuadra en producción
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          DIAS: ${{ github.event.inputs.dias || '7' }}
+          # Vacío en el canario diario A PROPÓSITO: hoy ninguna cuenta en créditos ha consumido
+          # nada, así que exigir costo real lo dejaría rojo todos los días y en una semana nadie
+          # lo mira. Rojo tiene que significar «hay un descuadre», no «todavía no hay clientes».
+          EXIGIR_COSTO: ${{ github.event.inputs.exigir_costo == 'true' && '1' || '' }}
+        run: |
+          if [ -z "$RAILWAY_TOKEN" ]; then
+            echo "::error title=NADIE está auditando el contador de créditos::Falta el secret RAILWAY_TOKEN del repositorio, así que un crédito regalado o cobrado dos veces no lo avisa nadie. Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+          # `$DIAS` lo expande ESTE shell (viene del `env` del paso); `\$DATABASE_PUBLIC_URL`
+          # queda sin expandir a propósito para que lo resuelva el bash que levanta
+          # `railway run`, que es el único que tiene las variables del proyecto. La URL nunca
+          # se imprime ni se pasa por la línea de comandos.
+          railway run -s Postgres -- bash -c "cd packages/database && DATABASE_URL=\"\$DATABASE_PUBLIC_URL\" DIAS=$DIAS EXIGIR_COSTO=\"$EXIGIR_COSTO\" node scripts/auditar-creditos.mjs"
