@@ -1057,3 +1057,8 @@ export const MEDIA_EXPIRED = "MEDIA_EXPIRED" as const;
 // Vive en su propio archivo porque es un camino SEPARADO del CAPI por tenant: los eventos del
 // embudo van al conjunto de datos de la PLATAFORMA y nunca tocan una credencial de cliente.
 export * from "./marketing-capi.js";
+
+// ============================================================
+// M3.3 — el celular del registro (reglas puras)
+// ============================================================
+export * from "./telefono-registro.js";

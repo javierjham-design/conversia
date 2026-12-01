@@ -18,6 +18,10 @@ test("alta → panel 30/30 → bandeja → cobros → ajustes notificaciones →
   await inputs.nth(1).fill("Negocio QA"); // nombre del negocio
   await page.locator('input[type="email"]').fill(email);
   await page.locator('input[type="password"]').fill("ClaveSegura123");
+  // M3.3 — el celular y su permiso son obligatorios en Conversia: sin los dos el formulario no
+  // envía y el `waitForURL` de abajo espera para siempre.
+  await page.getByTestId("registro-celular").fill("+56912345678");
+  await page.getByTestId("registro-consentimiento-whatsapp").check();
   await page.getByRole("button", { name: /crear|registr|empez/i }).first().click();
 
   // 2) Panel "Hoy" con créditos de regalo (30 conversaciones).

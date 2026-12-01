@@ -745,3 +745,38 @@ manejada en `ejecutarConfirmada`**. Renombrar la `tool` de una confirmación dej
 pruebas en verde, y en producción el dueño habría leído el texto, apretado «Confirmar» y recibido
 «esa confirmación ya no corresponde a nada» — una acción prometida que no ocurre, sin un solo error
 en ninguna parte.
+## M3 — arreglos del embudo de registro
+
+El diagnóstico del dueño nombraba cinco cosas del embudo; cuatro eran defectos y una, un hueco.
+
+- **M3.1 — el regalo de bienvenida sale del catálogo.** El `|| 30` escrito a mano hacía que una
+  cuenta de créditos viera «200 de 30»: la barra pasada de largo con el total equivocado, y nadie
+  podía saber de dónde venía el 30. `regaloDeBienvenida` devuelve `null` cuando falta el dato y la
+  pantalla no dibuja la barra — un total equivocado es peor que ninguno, porque el cliente lo cree.
+  **Y hubo que migrar los datos**: producción tiene ese plan sin el campo, así que quitar el
+  respaldo dejaba la barra en blanco. Lo cazó una prueba real contra el stack, con las 120 pruebas
+  unitarias en verde.
+- **M3.2 — la prueba vence por plazo, no solo al gastar los créditos.** Era literal: una cuenta
+  tranquila podía quedarse meses con 180 de 200 créditos y ninguna razón para pagar. Ahora termina
+  por lo que ocurra primero, el plazo sale del plan (`trial_days`), y al vencer el asistente se
+  PAUSA sin borrar nada y el saldo de regalo vence con la prueba — **lo comprado aparte no**, que
+  dura un año y es del cliente. Las cuentas que ya estaban en prueba reciben sus días completos
+  desde el despliegue: el tick estampa el inicio la primera vez que las ve, porque contarlo desde
+  su registro le apagaría el bot el mismo día a una cuenta de hace dos meses.
+- **M3.3 — WhatsApp obligatorio en el registro.** Celular en E.164 y la casilla con su texto y su
+  versión guardados. Un FIJO se rechaza nombrando WhatsApp: pasa cualquier validación de largo y no
+  sirve para nada de lo que el campo viene a habilitar. La casilla NO nace marcada, a diferencia de
+  la de la recarga automática: esto es permiso para contactar a alguien.
+- **M3.4 — el rubro viaja por todo el embudo**, con una prueba por cada uno de los seis traspasos.
+  El fallo es siempre silencioso: la cuenta funciona, el bot contesta, y el informe por rubro queda
+  vacío semanas después.
+- **M3.5 — el navegador interno de Instagram y Facebook.** Ahí la ventana de Meta no abre y lo que
+  la persona ve es un botón que no hace nada, en el último paso del embudo. Se detecta por user
+  agent (con los UA reales en las pruebas), se avisa nombrando su app y su navegador, y se le da
+  salida: copiar el enlace o pedir que se lo manden. El aviso **no reemplaza** el botón: un falso
+  positivo cuesta un aviso de más, un falso negativo cuesta el cliente.
+- **M3.7 — calculadora de costo** en `/precios`. Compara por período completo (con planes de 30,
+  60 y 90 días, «al mes» no es lo que se cobra ni cuándo), suma la recarga DE CADA plan y dice qué
+  está sumando. Muestra los tres y marca el más conveniente, sin elegir por el cliente.
+
+**M3.6** (botón de cancelar) ya estaba hecho en la etapa P4.

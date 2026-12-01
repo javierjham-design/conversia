@@ -30,7 +30,7 @@ export type Account = {
 /** Registra una cuenta vía API (fuera del navegador) con la marca que fija el Origin. */
 export async function registerAccount(
   request: APIRequestContext,
-  opts: { brand: "tubot" | "conversia"; vertical?: string; country?: string; name?: string; org?: string },
+  opts: { brand: "tubot" | "conversia"; vertical?: string; country?: string; name?: string; org?: string; phone?: string },
 ): Promise<Account> {
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const email = `qa+dueno-${opts.brand}-${stamp}@conversia.local`;
@@ -47,6 +47,10 @@ export async function registerAccount(
       name: opts.name ?? "Dueño QA",
       organizationName: opts.org ?? `QA ${opts.brand} ${stamp}`,
       country: opts.country ?? "CL",
+      // M3.3 — Conversia EXIGE celular y el permiso de WhatsApp. Sin esto el registro responde
+      // 400 y toda esta suite se cae: es el campo que habilita el rescate de quien se queda
+      // trabado conectando su número.
+      ...(opts.brand === "conversia" ? { phone: opts.phone ?? "+56912345678", whatsappConsent: true } : {}),
       ...(opts.vertical ? { vertical: opts.vertical } : {}),
     },
   });
@@ -254,7 +258,7 @@ export const RUBROS = [
  */
 export async function registrarEnNavegador(
   page: Page,
-  opts: { negocio: string; email?: string; nombre?: string; password?: string; rubroIndex?: number },
+  opts: { negocio: string; email?: string; nombre?: string; password?: string; rubroIndex?: number; celular?: string },
 ): Promise<{ email: string; password: string }> {
   const email = opts.email ?? `qa+dueno-a-${Date.now()}-${Math.random().toString(36).slice(2, 7)}@conversia.local`;
   const password = opts.password ?? "PruebaRealDueno2026";
@@ -263,6 +267,10 @@ export async function registrarEnNavegador(
   await page.getByLabel("Nombre del negocio").fill(opts.negocio);
   await page.getByLabel("Correo").fill(email);
   await page.getByLabel(/Contraseña/).fill(password);
+  // M3.3 — el celular y su permiso son obligatorios: el formulario no envía sin los dos, así que
+  // sin esto el `waitForURL(/\/inicio/)` de abajo se queda esperando para siempre.
+  await page.getByTestId("registro-celular").fill(opts.celular ?? "+56912345678");
+  await page.getByTestId("registro-consentimiento-whatsapp").check();
   if (opts.rubroIndex != null) {
     await page.locator('form button[type="button"]').nth(opts.rubroIndex).click();
   }
