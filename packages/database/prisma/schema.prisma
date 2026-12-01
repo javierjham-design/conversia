@@ -2045,6 +2045,16 @@ model MetaEventMapping {
   /** token de acceso PROPIO del dataset del CRM (el que genera el asistente de
    *  Events Manager en «Crear punto de conexión»), cifrado en integration_credentials */
   crmDatasetCredentialId String? @map("crm_dataset_credential_id")
+  /** Pixel del NAVEGADOR del tenant: su mini-sitio publico (`/n/<slug>`) lo carga para medir
+   *  visitas y clics en WhatsApp. Casi siempre es el mismo numero que `datasetId` —en Meta hoy
+   *  el Pixel y el conjunto de datos son lo mismo—, pero se guarda aparte porque `datasetId`
+   *  puede ser un dataset de WhatsApp (sin pagina web detras) y entonces no sirve en el
+   *  navegador. Vacio = el mini-sitio no mide nada. Es dato PUBLICO (va en el HTML). */
+  pixelId        String?  @map("pixel_id")
+  /** token PROPIO del dataset general del tenant (el que genera Events Manager). Hasta ahora
+   *  solo existia el del dataset del CRM, y para cualquier otro evento el worker caia al token
+   *  de NUESTRA app: sobre el dataset de un cliente eso lo rechaza Meta siempre. */
+  datasetCredentialId    String? @map("dataset_credential_id")
   testEventCode  String?  @map("test_event_code")
   rules          Json     @default("[]") // [{source, dest, value, currency, active, dedup}]
   active         Boolean  @default(false)
