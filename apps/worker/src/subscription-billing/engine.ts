@@ -32,6 +32,21 @@ export interface EngineSub {
   pastDueSince: Date | null;
   retriesDone: number;
   cancelAtPeriodEnd: boolean;
+  /**
+   * v3 — días del período del plan (30/60/90). Ausente = 30, que es lo que valía todo antes y
+   * lo que la migración dejó por defecto en la columna.
+   */
+  periodDays?: number;
+  /**
+   * v3 — plan que el cliente pidió para el PRÓXIMO período, si pidió uno.
+   *
+   * Cuando está presente, `amount`, `periodDays` y `subject` ya son los del plan NUEVO: el
+   * cobro de la renovación es el primero de ese plan, así que cobrarle el precio del viejo y
+   * darle el período del nuevo (o al revés) sería cobrar una cosa y entregar otra. El cambio
+   * se COMPROMETE en `applySuccess`, o sea solo si el cobro entra: un cambio de plan aplicado
+   * sobre un cobro rechazado dejaría al cliente en un plan que no pagó.
+   */
+  nextPlanCode?: string | null;
 }
 
 /** Acceso a datos + efectos. El tick real lo implementa con admin prisma; los tests, en memoria. */
@@ -100,7 +115,7 @@ function toSnapshot(sub: EngineSub, now: Date): BillingSnapshot {
 export async function applyOutcome(port: BillingPort, sub: EngineSub, commerceOrder: string, ok: boolean, reason: string | null, now: Date): Promise<void> {
   const snap = toSnapshot(sub, now);
   if (ok) {
-    const t = onChargeSucceeded(snap, sub.interval);
+    const t = onChargeSucceeded(snap, sub.interval, sub.periodDays);
     // ORDEN (auditoría §9.4): PRIMERO se aplica la renovación y SOLO AL FINAL se marca el
     // intento como `succeeded`. Al revés (como estaba), si `applySuccess` fallaba (timeout,
     // colisión del número de factura) el cobro quedaba "exitoso" sin renovar → el próximo

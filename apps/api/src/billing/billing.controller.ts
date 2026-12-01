@@ -3,7 +3,7 @@ import type { Request } from "express";
 import { z } from "zod";
 import { getEnv, brandOf, billingReturnUrls } from "@conversia/config";
 import { leerMuestraConsumoCreditos, leerPromedioDelRubro, messageWalletQuota, raiseException, refillMessageWallet } from "@conversia/database";
-import { AUTO_RECARGA_DEFAULTS, CLP_PER_USD_REF, CREDITOS_POR_CONVERSACION_POR_DEFECTO, MAX_RECARGAS_MES, PREFIJO_ORDEN_RECARGA, bonoDePacks, estimarAlcance, explicarBase, frasePorSaldo, horizonteDeVencimiento, topeMensualPorDefecto } from "@conversia/agents";
+import { AUTO_RECARGA_DEFAULTS, CLP_PER_USD_REF, CREDITOS_POR_CONVERSACION_POR_DEFECTO, MAX_RECARGAS_MES, PREFIJO_ORDEN_RECARGA, bonoDePacks, estimarAlcance, explicarBase, frasePorSaldo, horizonteDeVencimiento, topeMensualPorDefecto, vencimientoDeLoComprado } from "@conversia/agents";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
 import { informarHitoCapiApi } from "../common/funnel-capi";
@@ -14,7 +14,7 @@ import { createPaymentProvider, flowSign, verifyLemonSqueezySignature, verifyStr
 import { flowCollect, flowCustomerCreate, flowRegisterCard, flowRegisterStatus } from "./flow-subscriptions";
 import { PaymentSettingsService } from "./payment-settings.service";
 import { isLotPack, packUnitForOrg } from "./pack-unit";
-import { cortesiaDelPlan, incluidoDelPlan, planDePrepagoEnVenta, type UnidadPrepago } from "./plan-prepago";
+import { cortesiaDelPlan, diasDelPeriodo, finDelPeriodo, incluidoDelPlan, planDePrepagoEnVenta, planesDePrepagoEnVenta, type UnidadPrepago } from "./plan-prepago";
 import { PREFIJO_ORDEN_SUSCRIPCION, reservarCobro } from "./cobro-en-vuelo";
 import { revisarTope, techoDelTope } from "./tope-recarga";
 import { resolveConsent } from "./auto-recharge-consent";
@@ -378,12 +378,30 @@ export class BillingController {
   // reconciliación) APLICA las transiciones de estado leyendo payment_attempts. Requiere
   // la migración 20260818000000 aplicada y credenciales de Flow.
 
-  /** Monto a cobrar: base de la cadencia + facturables a medida (misma regla que el engine). */
-  private subAmount(plan: { priceClp: unknown; priceUsd: unknown; priceClpYearly: unknown; priceUsdYearly: unknown }, interval: string, currency: string, org: { settings?: unknown } | null): number {
+  /**
+   * Monto a cobrar: base de la cadencia + facturables a medida (misma regla que el engine).
+   *
+   * RESPETA EL PRECIO SELLADO. Antes no lo hacía, y eso significaba que a la MISMA
+   * organización el motor recurrente le cobraba su precio de grandfathering y «Pagar ahora»
+   * de la pantalla le cobraba el precio nuevo del plan: dos montos distintos para el mismo
+   * período, según por dónde entrara el cobro. Con el catálogo v3 dejaba de ser teórico —
+   * el mensual pasa de $24.990 a $34.990, así que un cliente sellado en $24.990 que apretara
+   * «Pagar ahora» se habría encontrado con $10.000 más. La regla es la de `buildEngineSub`:
+   * el sello manda en la cadencia mensual; la anual usa el precio vigente (no se sella).
+   */
+  private subAmount(
+    plan: { priceClp: unknown; priceUsd: unknown; priceClpYearly: unknown; priceUsdYearly: unknown },
+    interval: string,
+    currency: string,
+    org: { settings?: unknown } | null,
+    sub?: { lockedPriceClp?: unknown; lockedPriceUsd?: unknown } | null,
+  ): number {
     const yearly = interval === "yearly";
+    const lockedClp = sub?.lockedPriceClp != null ? Number(sub.lockedPriceClp) : null;
+    const lockedUsd = sub?.lockedPriceUsd != null ? Number(sub.lockedPriceUsd) : null;
     const base = currency === "CLP"
-      ? Number(yearly && plan.priceClpYearly != null ? plan.priceClpYearly : plan.priceClp)
-      : Number(yearly && plan.priceUsdYearly != null ? plan.priceUsdYearly : plan.priceUsd);
+      ? (yearly && plan.priceClpYearly != null ? Number(plan.priceClpYearly) : lockedClp ?? Number(plan.priceClp))
+      : (yearly && plan.priceUsdYearly != null ? Number(plan.priceUsdYearly) : lockedUsd ?? Number(plan.priceUsd));
     return base + this.readBillables(org).reduce((a, b) => a + b.amount, 0);
   }
 
@@ -450,7 +468,7 @@ export class BillingController {
     const plan = await this.prisma.admin.plan.findUnique({ where: { id: sub.planId } });
     const org = await this.prisma.admin.organization.findUnique({ where: { id: ctx.organizationId } });
     const currency = org?.currency ?? "CLP";
-    const amount = plan ? this.subAmount(plan, sub.interval, currency, org) : 0;
+    const amount = plan ? this.subAmount(plan, sub.interval, currency, org, sub) : 0;
     // Guarda el medio de pago (solo token/brand/last4 — nunca datos de tarjeta).
     //
     // REUTILIZA el que ya exista para esta tarjeta: volver de Flow dos veces con el mismo
@@ -479,7 +497,7 @@ export class BillingController {
     const plan = await this.prisma.admin.plan.findUnique({ where: { id: sub.planId } });
     const org = await this.prisma.admin.organization.findUnique({ where: { id: ctx.organizationId } });
     const currency = org?.currency ?? "CLP";
-    const amount = plan ? this.subAmount(plan, sub.interval, currency, org) : 0;
+    const amount = plan ? this.subAmount(plan, sub.interval, currency, org, sub) : 0;
     const cobro = await this.startCollect(ctx.organizationId, sub.id, sub.providerCustomerRef, amount, currency, plan?.name ?? "Plan", sub.interval, "manual", (sub.retriesDone ?? 0) + 1);
     // Dos clics en "Pagar ahora" eran dos cargos a la tarjeta por el mismo mes. Ahora el
     // segundo no cobra y se le dice la verdad: su pago está en curso.
@@ -506,6 +524,68 @@ export class BillingController {
     if (!sub) throw new BadRequestException("Sin suscripción");
     await this.prisma.admin.subscription.update({ where: { id: sub.id }, data: { cancelAtPeriodEnd: false } });
     return { ok: true };
+  }
+
+  /**
+   * v3 — CAMBIAR DE PLAN PARA EL PRÓXIMO PERÍODO.
+   *
+   * No cambia nada del período ya pagado: el cliente usa lo que compró hasta el final. El cobro
+   * de la renovación es el primero del plan nuevo, y el motor ya lo cobra a su precio y por sus
+   * días (`buildEngineSub` resuelve el plan efectivo); el cambio se COMPROMETE solo si ese
+   * cobro entra.
+   *
+   * Mandar el plan en el que ya está CANCELA el cambio pendiente. Es la forma natural de
+   * deshacerlo desde la pantalla, sin un segundo endpoint que haya que descubrir.
+   */
+  @Put("subscription/next-plan")
+  async subscriptionNextPlan(@Body() body: unknown) {
+    const ctx = requirePermission("billing:write");
+    const parsed = z.object({ planCode: z.string().min(1).max(60) }).safeParse(body);
+    if (!parsed.success) throw new BadRequestException("Falta el plan al que quieres cambiarte.");
+    const admin = this.prisma.admin;
+    const sub = await admin.subscription.findFirst({ where: { organizationId: ctx.organizationId }, orderBy: { createdAt: "desc" } });
+    if (!sub) throw new BadRequestException("Sin suscripción");
+
+    // SOLO los planes que están a la venta hoy. Aceptar cualquier código dejaría a un cliente
+    // pasarse a un plan retirado —o al de la otra marca— escribiendo el código a mano.
+    const enVenta = await planesDePrepagoEnVenta(admin as never);
+    const destino = enVenta?.planes.find((p) => p.code === parsed.data.planCode);
+    if (!destino) {
+      const codigos = (enVenta?.planes ?? []).map((p) => p.code).join(", ") || "ninguno";
+      throw new BadRequestException(`Ese plan no está disponible. Planes que puedes contratar: ${codigos}.`);
+    }
+
+    const planActual = await admin.plan.findUnique({ where: { id: sub.planId }, select: { code: true } });
+    const vuelveAlSuyo = planActual?.code === destino.code;
+
+    const org = await admin.organization.findUnique({ where: { id: ctx.organizationId }, select: { settings: true } });
+    const prev = (org?.settings as Record<string, unknown> | null) ?? {};
+    const next = { ...prev };
+    if (vuelveAlSuyo) delete next.nextPlanCode;
+    else next.nextPlanCode = destino.code;
+    await admin.organization.update({ where: { id: ctx.organizationId }, data: { settings: next as object } });
+    await this.prisma.withTenant(ctx.organizationId, (tx) =>
+      tx.auditLog.create({
+        data: {
+          organizationId: ctx.organizationId,
+          actorType: "user",
+          actorId: ctx.userId,
+          action: "billing.next_plan",
+          entityType: "subscription",
+          entityId: sub.id,
+          before: { planCode: planActual?.code ?? null, pedidoAntes: (prev.nextPlanCode as string) ?? null },
+          after: { nextPlanCode: vuelveAlSuyo ? null : destino.code } as object,
+        },
+      }),
+    );
+    return {
+      ok: true,
+      /** `null` = se canceló el cambio y sigue en su plan. */
+      nextPlanCode: vuelveAlSuyo ? null : destino.code,
+      /** Desde cuándo rige: el período pagado no se toca. */
+      desde: sub.periodEnd,
+      diasDelProximoPeriodo: diasDelPeriodo(destino),
+    };
   }
 
   /** Historial de cobros (intentos) + comprobantes. */
@@ -1154,8 +1234,10 @@ export class BillingController {
     const org = await this.prisma.admin.organization.findUnique({ where: { id: organizationId }, select: { currency: true } });
     const currency = org?.currency ?? "CLP";
     const amount = currency === "CLP" ? pkg.priceClp : Number(pkg.priceUsd);
-    const expiresAt = new Date();
-    expiresAt.setMonth(expiresAt.getMonth() + 12); // comprados: 12 meses
+    // Lo comprado dura 12 meses, y ese 12 vive en `@conversia/agents` junto al del cupo del
+    // plan: escrito a mano acá, el día que el dueño cambie una de las dos vigencias la otra
+    // se queda con el valor viejo y el cliente ve una fecha en la pantalla y otra en el lote.
+    const expiresAt = vencimientoDeLoComprado(new Date());
     await this.prisma.withTenant(organizationId, async (tx) => {
       // Idempotencia por pago (refId): no re-acreditar el mismo providerRef.
       if (providerRef) {
@@ -1607,8 +1689,17 @@ export class BillingController {
     // Si se pidió anual pero el plan no tiene precio anual, cae a mensual (defensivo).
     const useYearly = yearly && yearlyAmount > 0;
     const baseAmount = useYearly ? yearlyAmount : monthlyAmount;
-    const periodEnd = new Date();
-    periodEnd.setMonth(periodEnd.getMonth() + (useYearly ? 12 : 1));
+    // v3 — EL PERÍODO LO MANDA EL PLAN, en días (30/60/90). Antes era «+1 mes» para todo el
+    // mundo: al bimestral y al trimestral se les habría cobrado de nuevo a los 30 días de un
+    // período que el cliente pagó por 60 o 90, y su `validUntil` habría vencido a los 30.
+    // La cadencia anual legada sigue en meses de calendario: ahí «un año» sí quiere decir la
+    // misma fecha del año siguiente.
+    //
+    // `periodStart` se calcula UNA vez y se reutiliza. Antes había tres `new Date()` sueltos
+    // (el de `periodEnd` y los dos del upsert de la suscripción), así que el inicio guardado y
+    // el que sirvió para calcular el fin no eran exactamente el mismo instante.
+    const periodStart = new Date();
+    const periodEnd = finDelPeriodo(periodStart, plan, useYearly ? "yearly" : "monthly");
 
     const existing = await this.prisma.admin.subscription.findFirst({ where: { organizationId }, orderBy: { createdAt: "desc" } });
 
@@ -1623,9 +1714,9 @@ export class BillingController {
     // Grandfathering (F5/H12): se SELLA el precio del plan al contratar/cambiar. Si luego
     // sube el "precio de lanzamiento", esta suscripción conserva el precio sellado.
     if (existing) {
-      await this.prisma.admin.subscription.update({ where: { id: existing.id }, data: { planId: plan.id, status: "ACTIVE", interval: useYearly ? "yearly" : "monthly", periodStart: new Date(), periodEnd, lockedPriceClp: plan.priceClp, lockedPriceUsd: plan.priceUsd } });
+      await this.prisma.admin.subscription.update({ where: { id: existing.id }, data: { planId: plan.id, status: "ACTIVE", interval: useYearly ? "yearly" : "monthly", periodStart, periodEnd, lockedPriceClp: plan.priceClp, lockedPriceUsd: plan.priceUsd } });
     } else {
-      await this.prisma.admin.subscription.create({ data: { organizationId, planId: plan.id, status: "ACTIVE", interval: useYearly ? "yearly" : "monthly", periodStart: new Date(), periodEnd, lockedPriceClp: plan.priceClp, lockedPriceUsd: plan.priceUsd } });
+      await this.prisma.admin.subscription.create({ data: { organizationId, planId: plan.id, status: "ACTIVE", interval: useYearly ? "yearly" : "monthly", periodStart, periodEnd, lockedPriceClp: plan.priceClp, lockedPriceUsd: plan.priceUsd } });
     }
     // Al pagar, la VIGENCIA salta al fin del período pagado y la prueba queda
     // "convertida" (el ciclo de trial ya no la toca). Sin esto, un tenant que paga

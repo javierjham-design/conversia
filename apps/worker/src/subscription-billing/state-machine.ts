@@ -112,16 +112,34 @@ export function addMonths(d: Date, n: number): Date {
 }
 
 /**
+ * Suma días. Es lo que usa el catálogo v3, donde el período se mide en días (30/60/90) y no en
+ * meses: «dos meses» no es una duración, son 59, 60, 61 o 62 días según en qué mes caiga, y el
+ * cliente pagó 60 días de servicio. Con meses, dos clientes que pagan el mismo bimestral el
+ * mismo día de distintos meses reciben distinta cantidad de servicio por la misma plata.
+ */
+export function addDays(d: Date, n: number): Date {
+  return new Date(d.getTime() + n * 86_400_000);
+}
+
+/**
  * Cobro EXITOSO (automático o manual). Renueva el período, resetea el impago y marca
  * que hay que acreditar la bolsa. Vale desde ACTIVE (renovación), PAST_DUE (regulariza)
  * o SUSPENDED (reactivación inmediata sin pérdida).
  */
-export function onChargeSucceeded(s: BillingSnapshot, interval: "monthly" | "yearly"): Transition {
+export function onChargeSucceeded(
+  s: BillingSnapshot,
+  interval: "monthly" | "yearly",
+  periodDays?: number,
+): Transition {
   // Renovación/regularización (ACTIVE o PAST_DUE dentro de las 48 h): se preserva el
   // ANCLA de facturación extendiendo desde periodEnd, así el cliente no pierde días.
   // Reactivación tras SUSPENDED (pudo pasar mucho tiempo): período fresco desde ahora.
   const from = s.state === "SUSPENDED" || !s.periodEnd ? s.now : s.periodEnd;
-  const periodEnd = addMonths(from, interval === "yearly" ? 12 : 1);
+  // v3 — el período lo manda el PLAN, en días. La cadencia anual legada sigue en meses de
+  // calendario: ahí «un año» sí quiere decir la misma fecha del año siguiente, y 365 días
+  // correrían la fecha de cobro un día en cada bisiesto.
+  const dias = Number.isFinite(periodDays) && (periodDays as number) > 0 ? Math.floor(periodDays as number) : 30;
+  const periodEnd = interval === "yearly" ? addMonths(from, 12) : addDays(from, dias);
   return { state: "ACTIVE", pastDueSince: null, retriesDone: 0, periodEnd, dueAt: periodEnd, creditWallet: true };
 }
 

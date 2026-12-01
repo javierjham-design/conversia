@@ -21,16 +21,39 @@ function billablesTotal(settings: unknown): number {
 
 /** Construye un EngineSub (monto = base de la cadencia + facturables) desde la BD. */
 async function buildEngineSub(admin: ReturnType<typeof getAdminPrisma>, s: { id: string; organizationId: string; status: string; interval: string; periodEnd: Date | null; nextChargeAt: Date | null; pastDueSince: Date | null; retriesDone: number; cancelAtPeriodEnd: boolean; providerCustomerRef: string | null; planId: string; lockedPriceClp: unknown; lockedPriceUsd: unknown }): Promise<EngineSub | null> {
-  const plan = await admin.plan.findUnique({ where: { id: s.planId }, select: { name: true, priceClp: true, priceUsd: true, priceClpYearly: true, priceUsdYearly: true } });
+  const planActual = await admin.plan.findUnique({ where: { id: s.planId }, select: { name: true, priceClp: true, priceUsd: true, priceClpYearly: true, priceUsdYearly: true, periodDays: true, brand: true } });
   const org = await admin.organization.findUnique({ where: { id: s.organizationId }, select: { currency: true, settings: true } });
-  if (!plan || !org) return null;
+  if (!planActual || !org) return null;
+
+  // v3 — PLAN EFECTIVO. Si el cliente pidió otro plan para el próximo período, el cobro de la
+  // renovación es el PRIMERO de ese plan: el monto, los días y el concepto de la factura salen
+  // de él. Cobrarle el precio del plan viejo y entregarle el período del nuevo es cobrar una
+  // cosa y dar otra, y con el catálogo v3 la diferencia es de $40.000 y dos meses.
+  //
+  // Se exige que esté ACTIVO y que sea de la MISMA marca: un código guardado hace semanas pudo
+  // retirarse del catálogo, y un plan de otra marca no es algo que esta cuenta pueda contratar.
+  const pedido = (org.settings as Record<string, unknown> | null)?.nextPlanCode;
+  const planPedido =
+    typeof pedido === "string" && pedido.trim()
+      ? await admin.plan
+          .findUnique({
+            where: { code: pedido.trim() },
+            select: { name: true, priceClp: true, priceUsd: true, priceClpYearly: true, priceUsdYearly: true, periodDays: true, brand: true, active: true },
+          })
+          .catch(() => null)
+      : null;
+  const cambia = Boolean(planPedido?.active && planPedido.brand === planActual.brand);
+  const plan = cambia ? (planPedido as NonNullable<typeof planPedido>) : planActual;
   const currency = org.currency ?? "CLP";
   const yearly = s.interval === "yearly";
   // Grandfathering (F5/H12): si la suscripción tiene precio SELLADO, manda sobre el
   // precio actual del plan para la cadencia mensual (subir el "precio de lanzamiento"
   // no re-precia a los activos). El anual usa el precio vigente del plan (no se sella).
-  const lockedClp = s.lockedPriceClp != null ? Number(s.lockedPriceClp) : null;
-  const lockedUsd = s.lockedPriceUsd != null ? Number(s.lockedPriceUsd) : null;
+  // El precio SELLADO protege al que sigue en SU plan. Al cambiarse de plan el cliente elige
+  // el precio vigente del plan nuevo, así que el sello no se arrastra: si lo hiciera, alguien
+  // sellado en $24.990 se pasaría al Trimestral y seguiría pagando $24.990 por 1.200 créditos.
+  const lockedClp = cambia || s.lockedPriceClp == null ? null : Number(s.lockedPriceClp);
+  const lockedUsd = cambia || s.lockedPriceUsd == null ? null : Number(s.lockedPriceUsd);
   const base = currency === "CLP"
     ? (yearly && plan.priceClpYearly != null ? Number(plan.priceClpYearly) : lockedClp ?? Number(plan.priceClp))
     : (yearly && plan.priceUsdYearly != null ? Number(plan.priceUsdYearly) : lockedUsd ?? Number(plan.priceUsd));
@@ -48,6 +71,11 @@ async function buildEngineSub(admin: ReturnType<typeof getAdminPrisma>, s: { id:
     pastDueSince: s.pastDueSince,
     retriesDone: s.retriesDone,
     cancelAtPeriodEnd: s.cancelAtPeriodEnd,
+    // v3 — de acá sale cuánto se extiende el período al cobrar. Sin esto el motor renovaba
+    // «un mes» a todo el mundo: al bimestral y al trimestral les habría cobrado de nuevo a los
+    // 30 días de un período que el cliente pagó por 60 o 90.
+    periodDays: plan.periodDays,
+    nextPlanCode: cambia ? (pedido as string).trim() : null,
   };
 }
 
@@ -123,15 +151,59 @@ export function createDbBillingPort(): BillingPort {
     },
 
     async applySuccess(sub, periodEnd, dueAt) {
-      const plan = await admin.plan.findUnique({ where: { id: (await admin.subscription.findUnique({ where: { id: sub.id }, select: { planId: true } }))?.planId ?? "" }, select: { features: true, name: true } });
+      const actual = await admin.subscription.findUnique({ where: { id: sub.id }, select: { planId: true } });
+      // v3 — EL CAMBIO DE PLAN SE COMPROMETE ACÁ, o sea solo si el cobro entró. El monto y los
+      // días que trae `sub` ya son los del plan nuevo (`buildEngineSub`), así que lo que falta
+      // es mover la suscripción y volver a sellar el precio. Si el cobro hubiera fallado, nada
+      // de esto corre y el cliente se queda en su plan de siempre.
+      const nuevo = sub.nextPlanCode
+        ? await admin.plan
+            .findUnique({ where: { code: sub.nextPlanCode }, select: { id: true, features: true, name: true, priceClp: true, priceUsd: true } })
+            .catch(() => null)
+        : null;
+      const plan = nuevo
+        ? { features: nuevo.features, name: nuevo.name }
+        : await admin.plan.findUnique({ where: { id: actual?.planId ?? "" }, select: { features: true, name: true } });
       await withTenant(sub.organizationId, async (tx) => {
-        await tx.subscription.update({ where: { id: sub.id }, data: { status: "ACTIVE", periodStart: new Date(), periodEnd, nextChargeAt: dueAt, pastDueSince: null, retriesDone: 0 } });
+        await tx.subscription.update({
+          where: { id: sub.id },
+          data: {
+            status: "ACTIVE",
+            periodStart: new Date(),
+            periodEnd,
+            nextChargeAt: dueAt,
+            pastDueSince: null,
+            retriesDone: 0,
+            // El sello se rehace con el precio del plan nuevo: es el que el cliente acaba de
+            // aceptar, y es el que lo protege de aquí en adelante si ese plan sube.
+            ...(nuevo ? { planId: nuevo.id, lockedPriceClp: nuevo.priceClp, lockedPriceUsd: nuevo.priceUsd } : {}),
+          },
+        });
         // Limpia la marca de deuda (settings.billing): sin esto el panel seguía
         // mostrando "en deuda"/suspendido aunque el pago ya había entrado.
         const orgRow = await tx.organization.findUnique({ where: { id: sub.organizationId }, select: { settings: true } });
         const cleanSettings = { ...((orgRow?.settings as Record<string, unknown>) ?? {}) };
         delete cleanSettings.billing;
+        // El plan pedido ya se aplicó: se borra para que la renovación siguiente no vuelva a
+        // «cambiarlo» al mismo plan en el que ya está. Y se borra la marca del aviso de
+        // renovación, que era de la fecha vieja.
+        if (nuevo) delete cleanSettings.nextPlanCode;
+        delete cleanSettings.renewalNoticeAt;
         await tx.organization.update({ where: { id: sub.organizationId }, data: { status: "ACTIVE", settings: cleanSettings as object } });
+        if (nuevo) {
+          await tx.auditLog.create({
+            data: {
+              organizationId: sub.organizationId,
+              actorType: "system",
+              actorId: "billing",
+              action: "billing.plan_changed",
+              entityType: "subscription",
+              entityId: sub.id,
+              before: { planId: actual?.planId ?? null },
+              after: { planId: nuevo.id, planCode: sub.nextPlanCode, amount: sub.amount } as object,
+            },
+          });
+        }
         // Acreditar la bolsa del mes (mismo cálculo que el pago único / recarga anual).
         // §9.3/§9.5: una sola implementación compartida, y ATÓMICA (un UPDATE con LEAST)
         // para no pisar los débitos concurrentes del worker. Deja el asiento plan_renewal.

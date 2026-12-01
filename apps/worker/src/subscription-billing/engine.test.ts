@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyOutcome, reconcilePending, runBillingCycle, type BillingPort, type EngineSub } from "./engine";
 import { FakeSubscriptionProvider } from "./provider";
-import { addMonths } from "./state-machine";
+import { addDays } from "./state-machine";
 
 const T0 = new Date("2026-09-01T12:00:00Z");
 const hoursAfter = (d: Date, h: number) => new Date(d.getTime() + h * 3_600_000);
@@ -97,7 +97,7 @@ describe("runBillingCycle — ciclo de cobro con adaptador falso", () => {
     expect(r.charged).toBe(1);
     expect(f.attempts[0].kind).toBe("auto");
     expect(f.attempts[0].status).toBe("succeeded");
-    expect(f.successes[0].periodEnd).toEqual(addMonths(T0, 1));
+    expect(f.successes[0].periodEnd).toEqual(addDays(T0, 30));
     expect(f.notes.map((n) => n.kind)).toContain("payment_succeeded");
   });
 
@@ -206,7 +206,7 @@ describe("applyOutcome — resultado asíncrono (webhook / reconciliación)", ()
     const sub = baseSub({ state: "SUSPENDED", pastDueSince: T0, retriesDone: 2, periodEnd: T0 });
     const f = fakePort([sub]);
     await applyOutcome(f.port, sub, "sub-s1-manual", true, null, hoursAfter(T0, 100));
-    expect(f.successes[0].periodEnd).toEqual(addMonths(hoursAfter(T0, 100), 1)); // período fresco desde ahora
+    expect(f.successes[0].periodEnd).toEqual(addDays(hoursAfter(T0, 100), 30)); // período fresco desde ahora
     expect(f.notes.map((n) => n.kind)).toContain("reactivated");
   });
 

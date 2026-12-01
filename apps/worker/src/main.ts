@@ -48,6 +48,7 @@ import { startTrialLifecycle } from "./trial-lifecycle";
 import { startV2TrialLifecycle } from "./v2-trial-lifecycle";
 import { startAnnualWalletRefill } from "./annual-wallet-refill";
 import { startCreditosVencimiento } from "./creditos-vencimiento";
+import { startCambioPrecioAviso } from "./cambio-precio-aviso";
 import { startMediaRetention } from "./media-retention";
 import { startRetentionPurge } from "./retention-purge";
 import { startCatalogSync } from "./catalog/scheduler";
@@ -279,6 +280,7 @@ async function main() {
   // El cupo del plan vence a los 30 días: avisa antes y asienta lo vencido. `expireConversationLots`
   // existía desde la serie V2 y NO la llamaba nadie, así que el libro no registraba los vencimientos.
   const stopCreditosVencimiento = startCreditosVencimiento();
+  const stopCambioPrecioAviso = startCambioPrecioAviso(); // v3: avisa la subida que agendó planes-v3-migrar
   const stopMediaRetention = startMediaRetention(); // D4: borra del bucket los medios vencidos
   const stopRetentionPurge = startRetentionPurge(); // purga por política de retención
   const stopCatalogSync = startCatalogSync(); // sync incremental del catálogo cada 6 h
@@ -333,6 +335,7 @@ async function main() {
     stopV2TrialLifecycle();
     stopAnnualRefill();
     stopCreditosVencimiento();
+    stopCambioPrecioAviso();
     stopMediaRetention();
     stopRetentionPurge();
     stopCatalogSync();

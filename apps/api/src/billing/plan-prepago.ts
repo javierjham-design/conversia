@@ -32,6 +32,28 @@ export function diasDelPeriodo(plan: PlanPrepago): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 30;
 }
 
+/**
+ * CUÁNDO TERMINA EL PERÍODO que se acaba de pagar.
+ *
+ * Vive acá, pura, y no dentro de `activate()`, por dos razones: es la cuenta de la que dependen
+ * el próximo cobro, el `validUntil` de la cuenta y el vencimiento del cupo de créditos —las tres
+ * cosas que dejan al bot mudo si se calculan distinto— y es lo único de `activate()` que se
+ * puede probar sin levantar media aplicación.
+ *
+ * La cadencia ANUAL legada se mide en meses de calendario: ahí «un año» quiere decir la misma
+ * fecha del año siguiente. Todo lo demás se mide en DÍAS, que es como el catálogo v3 define los
+ * períodos (30/60/90). Medir «dos meses» en meses significa entregar 59, 60, 61 o 62 días de
+ * servicio por la misma plata según en qué mes caiga.
+ */
+export function finDelPeriodo(periodStart: Date, plan: PlanPrepago, interval: string): Date {
+  if (interval === "yearly") {
+    const x = new Date(periodStart);
+    x.setMonth(x.getMonth() + 12);
+    return x;
+  }
+  return new Date(periodStart.getTime() + diasDelPeriodo(plan) * 86_400_000);
+}
+
 /** Unidad en la que cobra el plan de prepago que está en venta. */
 export type UnidadPrepago = "conversation" | "credit";
 
