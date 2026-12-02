@@ -71,16 +71,22 @@ describe("estadoDelVisitante", () => {
  * Estas pantallas son componentes de React con `useEffect` y no se pueden ejercitar desde
  * vitest sin montar Next, así que se revisa el código fuente.
  */
-describe("la landing y el shell consultan el plazo", () => {
+describe("las páginas públicas y el shell consultan el plazo", () => {
   const leer = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
 
-  it("la landing pasa el plazo a estadoDelVisitante", () => {
-    // `app/page.tsx` quedó como componente de servidor (lee el catálogo de precios); la
-    // portada que decide el botón vive en `app/landing.tsx`. Este test se cayó solo cuando se
-    // hizo esa mudanza, que es exactamente para lo que está.
-    const src = leer("app/landing.tsx");
+  it("la cabecera pública pasa el plazo a estadoDelVisitante", () => {
+    // Fue mudándose: `app/page.tsx` es de servidor (lee el catálogo), la portada que decide el
+    // botón quedó en `app/landing.tsx`, y ahora el botón vive en la cabecera COMPARTIDA con
+    // `/precios`. El test se cayó solo en las dos mudanzas, que es exactamente para lo que está.
+    const src = leer("components/publico/Cabecera.tsx");
     expect(src).toContain("getSessionDeadline()");
     expect(src).toMatch(/estadoDelVisitante\(\s*getToken\(\),\s*getRefreshToken\(\),\s*getSessionDeadline\(\)\s*\)/);
+  });
+
+  it("y la portada ya no la decide por su cuenta: una sola cabecera, un solo criterio", () => {
+    // Dos copias del mismo chequeo es cómo se llega a que una página diga "Entrar" y la otra
+    // "Ir a mi panel" para la misma sesión.
+    expect(leer("app/landing.tsx")).not.toContain("estadoDelVisitante");
   });
 
   it("el shell del panel echa al login cuando el plazo venció", () => {

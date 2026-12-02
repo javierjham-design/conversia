@@ -144,7 +144,6 @@ export default function MiniSitio() {
             </div>
           </>
         )}
-        <style>{`.lp-spin { animation: lpspin 1s linear infinite; } @keyframes lpspin { to { transform: rotate(360deg); } }`}</style>
       </main>
     </AppShell>
   );

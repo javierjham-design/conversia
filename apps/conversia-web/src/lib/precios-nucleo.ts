@@ -107,6 +107,14 @@ export interface Precios {
   unidad: string;
   /** Precio del plan de entrada ya formateado, o **null si el catálogo no está confirmado**. */
   basePrice: string | null;
+  /**
+   * NOMBRE del plan de entrada, tal como lo llama el catálogo, o `null` sin confirmar.
+   *
+   * La portada lo tenía escrito a mano como «Base» y el catálogo v3 lo renombró a «Mensual»:
+   * la página que vende el plan lo llamaba de una forma y el checkout, la página de precios y
+   * el correo de cobro de otra. Un nombre de plan es un dato del catálogo, igual que su precio.
+   */
+  baseName: string | null;
   /** Cuánto incluye el plan de entrada en su período, o **null si no está confirmado**. */
   baseIncluded: number | null;
   /** Lo que regala la prueba, en `unidad`. */
@@ -128,6 +136,25 @@ export interface Precios {
 }
 
 export const clp = (n: number) => `$${Math.round(n).toLocaleString("es-CL")}`;
+
+/**
+ * Lo que una tarjeta puede decir del precio POR MES, o `null` si no puede decir nada.
+ *
+ * Cuelga del AHORRO y no del período, y esa es toda la regla. Colgado del período, el
+ * bimestral anunciaba «menos de $35.000 al mes» justo al lado de un mensual de $34.990: se
+ * lee como que sale más barato por mes y cuesta $10 MÁS que pagar dos mensuales. Es el
+ * señuelo del catálogo (§1 de la decisión del dueño) y por eso `ahorroVsMensual` ya viene en
+ * `null`; esto es lo que impide que la página lo anuncie igual por otra vía.
+ *
+ * La cifra se redondea HACIA ARRIBA al mil: «menos de $25.000 al mes» y nunca «$24.990»,
+ * que era el precio de un plan que ya no existe y verlo escrito haría pensar que sigue a la
+ * venta.
+ */
+export function porMesQueSePuedeAnunciar(plan: Pick<PlanDerivado, "ahorroVsMensual" | "porMesEquivalente">): string | null {
+  if (!plan.ahorroVsMensual || plan.ahorroVsMensual <= 0) return null;
+  if (!Number.isFinite(plan.porMesEquivalente) || plan.porMesEquivalente <= 0) return null;
+  return `Menos de ${clp(Math.ceil(plan.porMesEquivalente / 1000) * 1000)} al mes`;
+}
 
 const BASE_CREDITOS = "conversia_creditos_base";
 const BASE_V2 = "conversia_v2_base";
@@ -178,6 +205,7 @@ export function derivarPrecios(base: Plan | null, packs: Pack[], planes?: Plan[]
 
   const incluido = base ? incluidosDe(base) : null;
   const basePrice = base ? clp(base.priceClp) : null;
+  const baseName = base?.name ?? null;
   const baseIncluded = incluido;
 
   // El regalo de la prueba sale del PLAN: `features.signupGiftCredits` es el mismo campo que
@@ -246,6 +274,7 @@ export function derivarPrecios(base: Plan | null, packs: Pack[], planes?: Plan[]
     esCreditos,
     unidad,
     basePrice,
+    baseName,
     baseIncluded,
     pruebaGratis,
     porConversacion,

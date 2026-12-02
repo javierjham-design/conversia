@@ -11,6 +11,11 @@
 
 :root {
   /* Modo CLARO (porcelana luminosa cálida) — valores canónicos CONVERSIA_DISENO.md §2. */
+  /* `color-scheme` es lo único que entienden los controles NATIVOS del navegador: la pista de
+     un deslizador, la barra de scroll, el relleno automático de un campo y el calendario de un
+     `input type=date`. Sin esto, el deslizador de la calculadora se pintaba con pista NEGRA
+     sobre la página clara, que es lo que delató que faltaba. */
+  color-scheme: light;
   --bg: linear-gradient(176deg, #fbfaf7 0%, #f4f2ec 60%, #efede6 100%);
   --bg-tint: #f4f2ec;
   --surface: rgba(255, 255, 255, 0.74);
@@ -29,6 +34,7 @@
 
 [data-theme="dark"] {
   /* Modo OSCURO (grafito azulado profundo, jamás #000) — canónicos §2. */
+  color-scheme: dark;
   --bg: linear-gradient(176deg, #0d1016 0%, #090b0f 55%, #07080b 100%);
   --bg-tint: #0e1420;
   --surface: rgba(255, 255, 255, 0.04); /* vidrio esmerilado */
@@ -526,4 +532,322 @@ body::after {
   .topbar-fecha {
     flex-basis: 100%;
   }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════════════════
+   PÁGINAS PÚBLICAS (portada + /precios). Prefijo `lp-`.
+
+   VIVÍAN EN UN <style> DENTRO DE `landing.tsx`, y eso era el defecto: `/precios` usa estas
+   MISMAS clases —`lp-section`, `lp-price-grid`, `lp-check`, `lp-sub`…— y se servía sin UNA
+   SOLA de estas reglas. En producción eso se veía como tres tarjetas de precios apiladas a
+   lo ancho de la pantalla, sin cabecera, sin pie y sin rejilla: la página que lee justo quien
+   está decidiendo si paga. Ni `lp-wrap`, que la página usaba ocho veces, existía en ninguna
+   parte.
+
+   Acá no se puede olvidar: `globals.css` lo importa el layout RAÍZ, así que cualquier ruta
+   —presente o futura— que use una clase `lp-` la tiene definida. Lo vigila
+   `publico-estilos.test.ts`, que compara las clases USADAS en el código con las DEFINIDAS
+   acá y falla si alguna no está, y que además prohíbe volver a esconder reglas `lp-` dentro
+   de un `<style>` de un .tsx (que es exactamente cómo se perdieron).
+   ═══════════════════════════════════════════════════════════════════════════════════════ */
+.lp { --lp-max: 1120px; color: var(--ink); overflow-x: hidden; }
+/* Los enlaces heredan el color del texto que los rodea, pero como VALOR POR DEFECTO: va en
+   `:where()`, que no suma especificidad, así que cualquier regla posterior le gana con solo
+   nombrarla.
+   No es cosmético. `.lp a` (0,1,1) le ganaba a `.lp-btn` (0,1,0), así que dentro del bloque de
+   cierre —que fija `color: var(--acc-ink)` para su titular— el enlace del botón heredaba ese
+   color, que es EXACTAMENTE el fondo de `.lp-btn-invert`: el botón principal de la portada,
+   "Crear mi asistente gratis", se servía como una pastilla negra sin texto visible.
+   Esquivarlo con `:not(.lp-btn):not(.lp-ghost)` arregló el botón y rompió lo siguiente: cada
+   `:not()` suma como una clase, así que la regla subía a (0,3,1) y pasaba a ganarle también a
+   `.lp-price-note a`, dejando los enlaces de párrafo del color del texto otra vez. Con
+   `:where()` no hay carrera de especificidad que correr. Lo vigila `e2e/precios.spec.ts`. */
+:where(.lp a) { color: inherit; }
+.lp .display-italic { font-style: italic; }
+.lp-accent { color: var(--acc-deep); }
+
+/* NAV */
+.lp-nav { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 20px; padding: 14px clamp(16px,4vw,40px); backdrop-filter: blur(12px); background: color-mix(in srgb, var(--surface-solid) 82%, transparent); border-bottom: 1px solid var(--hairline); }
+.lp-logo { font-size: 22px; text-decoration: none; color: var(--ink); }
+.lp-links { display: flex; gap: 22px; margin-left: 18px; }
+.lp-links a { font-size: 14px; text-decoration: none; color: var(--ink-dim); }
+.lp-links a:hover { color: var(--ink); }
+.lp-nav-cta { margin-left: 12px; display: flex; align-items: center; gap: 12px; }
+.lp-burger { display: none; margin-left: 10px; background: none; border: none; color: var(--ink); cursor: pointer; }
+.lp-mobile { position: sticky; top: 56px; z-index: 29; display: flex; flex-direction: column; gap: 4px; padding: 10px 16px 16px; background: var(--surface-solid); border-bottom: 1px solid var(--hairline); }
+.lp-mobile a { padding: 10px; text-decoration: none; color: var(--ink); border-radius: 10px; }
+
+/* Botones */
+.lp-btn { display: inline-flex; align-items: center; gap: 8px; background: var(--acc); color: var(--acc-ink); border: none; border-radius: 12px; padding: 10px 18px; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer; transition: transform .15s, filter .15s; }
+.lp-btn:hover { transform: translateY(-1px); filter: brightness(1.05); }
+.lp-btn-lg { padding: 14px 24px; font-size: 15.5px; border-radius: 14px; }
+.lp-btn-invert { background: var(--acc-ink); color: var(--acc-deep); }
+.lp-ghost { display: inline-flex; align-items: center; gap: 8px; text-decoration: none; color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 10px 18px; font-size: 14px; font-weight: 600; background: transparent; }
+.lp-ghost:hover { border-color: var(--acc); color: var(--acc-deep); }
+.lp-ghost-lg { padding: 13px 22px; font-size: 15px; border-radius: 14px; }
+.lp-full { width: 100%; justify-content: center; margin-top: auto; }
+
+/* Interruptor de tema. En el telefono va FUERA del menu, al lado de la hamburguesa: es lo
+   primero que alguien toca si la pagina le llega del color que no lee bien, y escondido
+   detras de un menu no existe. */
+.lp-tema { display: inline-grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; border: 1px solid var(--line); background: transparent; color: var(--ink-dim); cursor: pointer; transition: color .15s, border-color .15s; }
+.lp-tema:hover { color: var(--acc-deep); border-color: var(--acc); }
+.lp-tema-slot { margin-left: auto; display: inline-flex; align-items: center; }
+
+/* HERO */
+.lp-hero { position: relative; padding: clamp(40px,7vw,90px) clamp(16px,4vw,40px) clamp(30px,5vw,60px); max-width: var(--lp-max); margin: 0 auto; }
+.lp-hero-grid { display: grid; grid-template-columns: 1.1fr .9fr; gap: 40px; align-items: center; }
+.lp-hero-copy h1 { font-size: clamp(32px,5.2vw,54px); line-height: 1.05; margin: 16px 0 0; font-weight: 600; letter-spacing: -0.5px; }
+.lp-eyebrow { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; color: var(--acc-deep); background: var(--acc-dim); border-radius: 999px; padding: 6px 13px; }
+.lp-sub { font-size: clamp(15px,1.6vw,18px); color: var(--ink-dim); line-height: 1.6; margin: 18px 0 0; max-width: 46ch; }
+/* M0 — el mensaje de los anuncios, repetido tal cual al aterrizar. Se lee como una línea
+   sola en desktop y envuelve en celular (de donde viene casi todo el tráfico de Meta). */
+.lp-claim { display: inline-block; font-size: clamp(14px,1.5vw,16.5px); color: var(--ink); line-height: 1.55; margin: 16px 0 0; padding: 10px 15px; border: 1px solid var(--acc-dim); border-radius: 12px; background: var(--acc-dim); max-width: 46ch; }
+.lp-claim strong { color: var(--acc-deep); font-weight: 650; }
+.lp-hero-ctas { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0 0; }
+.lp-trust { display: flex; flex-wrap: wrap; gap: 16px; list-style: none; padding: 0; margin: 22px 0 0; }
+.lp-trust li { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-dim); }
+.lp-trust svg { color: var(--ok); }
+.lp-blob { position: absolute; border-radius: 50%; filter: blur(70px); opacity: .5; z-index: -1; pointer-events: none; }
+.lp-blob-1 { width: 420px; height: 420px; background: radial-gradient(circle, var(--acc) 0%, transparent 70%); top: -80px; right: -60px; }
+.lp-blob-2 { width: 360px; height: 360px; background: radial-gradient(circle, var(--acc-deep) 0%, transparent 70%); bottom: -120px; left: -80px; opacity: .3; }
+
+/* Teléfono */
+.lp-hero-visual { display: flex; justify-content: center; }
+.lp-phone { position: relative; width: 300px; max-width: 86vw; background: var(--surface-solid); border: 1px solid var(--line); border-radius: 36px; padding: 14px 12px; box-shadow: 0 30px 70px -30px rgba(0,0,0,.45); }
+/* La muesca es parte del APARATO, no de la interfaz: pintada con `--line` quedaba de un gris
+   translucido sobre la cabecera verde del chat, o sea una mancha. En oscuro se disimulaba; en
+   claro saltaba a la vista. */
+.lp-phone-notch { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); width: 110px; height: 22px; background: color-mix(in srgb, var(--acc-deep) 45%, #05080a); border-radius: 0 0 14px 14px; z-index: 1; }
+.lp-chat { border-radius: 24px; overflow: hidden; background: color-mix(in srgb, var(--acc) 7%, var(--surface-solid)); }
+.lp-chat-top { display: flex; align-items: center; gap: 10px; padding: 26px 14px 12px; background: var(--acc-deep); color: var(--acc-ink); }
+.lp-chat-av { width: 34px; height: 34px; border-radius: 50%; background: color-mix(in srgb, var(--acc-ink) 25%, transparent); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+.lp-chat-name { margin: 0; font-size: 14px; font-weight: 700; }
+.lp-chat-on { margin: 0; font-size: 11px; opacity: .85; }
+.lp-chat-body { padding: 14px 12px 18px; display: flex; flex-direction: column; gap: 9px; min-height: 300px; }
+.lp-bub { max-width: 82%; padding: 9px 12px; border-radius: 14px; font-size: 13px; line-height: 1.45; }
+.lp-in { align-self: flex-start; background: var(--surface-solid); border: 1px solid var(--hairline); border-bottom-left-radius: 4px; }
+.lp-out { align-self: flex-end; background: var(--acc); color: var(--acc-ink); border-bottom-right-radius: 4px; }
+.lp-typing { align-self: flex-start; display: inline-flex; gap: 4px; padding: 10px 12px; background: var(--surface-solid); border: 1px solid var(--hairline); border-radius: 14px; }
+.lp-typing span { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-dim); opacity: .5; animation: lpblink 1.2s infinite; }
+.lp-typing span:nth-child(2){ animation-delay: .2s } .lp-typing span:nth-child(3){ animation-delay: .4s }
+@keyframes lpblink { 0%,60%,100%{ opacity:.25; transform: translateY(0) } 30%{ opacity:.9; transform: translateY(-2px) } }
+
+/* Tira */
+.lp-strip { max-width: var(--lp-max); margin: 10px auto 0; padding: 24px clamp(16px,4vw,40px); display: grid; grid-template-columns: repeat(4,1fr); gap: 18px; }
+.lp-strip-item { display: flex; gap: 12px; align-items: flex-start; }
+.lp-strip-ic { flex-shrink: 0; width: 40px; height: 40px; border-radius: 11px; background: var(--acc-dim); color: var(--acc-deep); display: grid; place-items: center; }
+.lp-strip-t { margin: 0; font-size: 14px; font-weight: 600; }
+.lp-strip-d { margin: 2px 0 0; font-size: 12.5px; color: var(--ink-dim); line-height: 1.4; }
+
+/* Secciones */
+.lp-section { max-width: var(--lp-max); margin: 0 auto; padding: clamp(50px,7vw,88px) clamp(16px,4vw,40px); }
+.lp-section-alt { max-width: none; background: color-mix(in srgb, var(--acc) 4%, transparent); }
+.lp-section-alt > * { max-width: var(--lp-max); margin-left: auto; margin-right: auto; }
+.lp-head { text-align: center; max-width: 640px; margin: 0 auto 44px; }
+.lp-head h1, .lp-head h2, .lp-split h2, .lp-cta h2 { font-size: clamp(26px,3.6vw,38px); margin: 12px 0 0; font-weight: 600; letter-spacing: -0.3px; }
+.lp-head .lp-sub { margin: 14px auto 0; }
+.lp-center { text-align: center; margin-top: 36px; display: flex; justify-content: center; }
+/* `.lp-center` es flex porque centra BOTONES. Sobre un párrafo, en cambio, cada trozo de
+   texto y cada <strong> se vuelven items de flex y el navegador se come el espacio entre
+   ellos: la portada decía «Escríbenos por el planGestionado», pegado, como un error de
+   tipeo. Un párrafo centrado se centra con `text-align`, no con flex. */
+.lp-fineprint.lp-center { display: block; }
+
+/* Pasos */
+.lp-steps { display: grid; grid-template-columns: repeat(3,1fr); gap: 20px; }
+.lp-step { padding: 26px 22px; position: relative; }
+.lp-step-n { position: absolute; top: 18px; right: 20px; font-size: 40px; font-weight: 700; color: var(--acc); opacity: .18; }
+.lp-step-ic { width: 46px; height: 46px; border-radius: 13px; background: var(--acc-dim); color: var(--acc-deep); display: grid; place-items: center; }
+.lp-step h3 { font-size: 18px; margin: 16px 0 6px; } .lp-step p { margin: 0; font-size: 14px; color: var(--ink-dim); line-height: 1.55; }
+
+/* Funciones */
+/* Flex y no rejilla a proposito: la lista tiene 6 o 7 tarjetas segun si Meta ya aprobo el
+   multicanal, y con 7 en una rejilla de tres columnas la ultima quedaba huerfana pegada a la
+   izquierda. Asi la fila incompleta queda CENTRADA y se ve intencional con cualquier numero. */
+.lp-feats { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; }
+.lp-feat { flex: 1 1 288px; max-width: calc(33.3333% - 12px); padding: 24px 22px; }
+.lp-feat-ic { width: 46px; height: 46px; border-radius: 13px; background: var(--acc-dim); color: var(--acc-deep); display: grid; place-items: center; }
+.lp-feat h3 { font-size: 17px; margin: 15px 0 6px; } .lp-feat p { margin: 0; font-size: 14px; color: var(--ink-dim); line-height: 1.55; }
+
+/* Split "se arma solo" */
+.lp-split { display: grid; grid-template-columns: 1fr 1fr; gap: 44px; align-items: center; }
+/* Las dos columnas del split. Estaban en el HTML sin ninguna regla detras: `min-width: 0`
+   es lo que de verdad hacia falta, porque una columna de rejilla mide `auto` por defecto y
+   un titular largo la desborda en vez de envolver. */
+.lp-split-copy, .lp-split-visual { min-width: 0; }
+.lp-check { list-style: none; padding: 0; margin: 20px 0; display: flex; flex-direction: column; gap: 10px; }
+.lp-check li { display: flex; align-items: center; gap: 9px; font-size: 14.5px; color: var(--ink-dim); } .lp-check svg { color: var(--ok); flex-shrink: 0; }
+.lp-builder { padding: 22px; }
+.lp-builder-row { display: flex; justify-content: space-between; align-items: center; padding: 11px 0; border-bottom: 1px solid var(--hairline); font-size: 14px; }
+.lp-builder-lb { color: var(--ink-dim); } .lp-builder-val { font-weight: 600; }
+.lp-chip { background: var(--acc-dim); color: var(--acc-deep); border-radius: 999px; padding: 4px 11px; font-size: 12.5px; font-weight: 600; }
+.lp-builder-steps { margin: 16px 0; display: flex; flex-direction: column; gap: 9px; }
+.lp-builder-steps p { margin: 0; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
+.lp-builder-steps .done { color: var(--ink-dim); } .lp-builder-steps .done svg { color: var(--ok); }
+.lp-builder-steps .live { color: var(--acc-deep); font-weight: 600; }
+.lp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); animation: lppulse 1.6s infinite; }
+@keyframes lppulse { 0%{ box-shadow: 0 0 0 0 color-mix(in srgb,var(--ok) 60%,transparent) } 70%{ box-shadow: 0 0 0 8px transparent } 100%{ box-shadow: 0 0 0 0 transparent } }
+
+/* Precios */
+.lp-price-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 20px; align-items: stretch; }
+.lp-price { padding: 26px 24px; display: flex; flex-direction: column; }
+.lp-price-feat { border-color: var(--acc); box-shadow: 0 20px 50px -28px color-mix(in srgb,var(--acc) 80%,transparent); position: relative; }
+.lp-price-tag { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; font-size: 11.5px; font-weight: 700; color: var(--acc-deep); background: var(--acc-dim); border-radius: 999px; padding: 4px 11px; }
+.lp-price-tag-free { color: var(--ok); background: color-mix(in srgb,var(--ok) 15%,transparent); }
+/* El bono de un pack ("+10% extra") y los carteles de pack destacado. Van dentro del <li>
+   de la lista de recargas, así que se dimensionan en relación al texto de la línea. */
+.lp-bono { color: var(--ok); font-weight: 700; }
+.lp-pack-tag { display: inline-block; margin-left: 6px; font-size: 11px; font-style: normal; font-weight: 700; color: var(--acc-deep); background: var(--acc-dim); border-radius: 999px; padding: 2px 8px; vertical-align: 1px; }
+.lp-price h3 { font-size: 20px; margin: 14px 0 4px; }
+.lp-price-amount { font-size: 34px; margin: 0; font-weight: 600; } .lp-price-amount span { font-size: 15px; color: var(--ink-dim); font-weight: 400; }
+/* Cuando el catálogo no se pudo confirmar: texto, no una cifra, y al tamaño del texto. */
+.lp-price-sin-dato { font-size: 22px; color: var(--ink-dim); }
+.lp-price-note { margin: 6px 0 4px; font-size: 13px; color: var(--ink-dim); }
+.lp-price .lp-check { margin: 14px 0 20px; } .lp-price .lp-check li { font-size: 13.5px; }
+.lp-fineprint { font-size: 13.5px; color: var(--ink-dim); margin-top: 28px; }
+/* Un enlace DENTRO de un párrafo tiene que verse como un enlace: con `color: inherit` del
+   reset, «Ver todos los planes y qué incluye cada uno» se servía del mismo gris que el texto
+   que lo rodea, o sea invisible como enlace en la tarjeta que manda a `/precios`. */
+.lp-price-note a, .lp-fineprint a, .lp-cierre a, .lp-calc-tope a, .lp-qa a, .lp-sub a { color: var(--acc-deep); text-decoration: underline; text-underline-offset: 2px; }
+
+/* FAQ */
+.lp-faq { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+.lp-faq-item { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--surface-solid); }
+.lp-faq-item button { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 18px; background: none; border: none; color: var(--ink); font-size: 15px; font-weight: 600; text-align: left; cursor: pointer; }
+.lp-faq-item svg { transition: transform .2s; color: var(--acc-deep); flex-shrink: 0; }
+.lp-faq-item.open svg { transform: rotate(180deg); }
+.lp-faq-a { max-height: 0; overflow: hidden; transition: max-height .25s ease; }
+.lp-faq-item.open .lp-faq-a { max-height: 240px; }
+.lp-faq-a p { margin: 0; padding: 0 18px 16px; font-size: 14px; color: var(--ink-dim); line-height: 1.6; }
+
+/* CTA final */
+.lp-cta { padding: clamp(40px,6vw,70px) clamp(16px,4vw,40px); }
+.lp-cta-inner { max-width: 860px; margin: 0 auto; text-align: center; background: linear-gradient(135deg, var(--acc-deep), var(--acc)); color: var(--acc-ink); border-radius: 28px; padding: clamp(36px,5vw,60px); }
+.lp-cta-inner h2 { color: var(--acc-ink); margin: 0; } .lp-cta-inner .display-italic { opacity: .9; }
+.lp-cta-inner p { font-size: 16px; margin: 14px 0 26px; opacity: .92; }
+
+/* Footer */
+.lp-footer { border-top: 1px solid var(--hairline); padding: 48px clamp(16px,4vw,40px) 28px; max-width: var(--lp-max); margin: 0 auto; }
+.lp-footer-grid { display: grid; grid-template-columns: 1.6fr 1fr 1fr 1fr; gap: 28px; }
+.lp-foot-tag { font-size: 13px; color: var(--ink-dim); margin: 8px 0 0; max-width: 30ch; line-height: 1.5; }
+.lp-foot-h { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-dim); margin: 0 0 12px; }
+.lp-footer-grid a { display: block; font-size: 14px; color: var(--ink-dim); text-decoration: none; padding: 4px 0; }
+.lp-footer-grid a:hover { color: var(--acc-deep); }
+.lp-foot-bottom { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-top: 34px; padding-top: 20px; border-top: 1px solid var(--hairline); font-size: 12.5px; color: var(--ink-dim); }
+
+/* Animación de entrada */
+.lp-fade { animation: lpup .6s ease both; } .lp-fade-2 { animation-delay: .12s; }
+@keyframes lpup { from { opacity: 0; transform: translateY(14px) } to { opacity: 1; transform: none } }
+
+/* Responsive */
+@media (max-width: 900px) {
+  .lp-hero-grid, .lp-split { grid-template-columns: 1fr; }
+  .lp-hero-visual { order: -1; }
+  .lp-strip { grid-template-columns: repeat(2,1fr); }
+  .lp-steps, .lp-price-grid { grid-template-columns: 1fr; }
+  .lp-feat { max-width: none; flex-basis: 100%; }
+  .lp-footer-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 680px) {
+  .lp-links, .lp-nav-cta { display: none; }
+  .lp-burger { display: inline-flex; }
+  .lp-strip { grid-template-columns: 1fr; }
+  .lp-footer-grid { grid-template-columns: 1fr; }
+}
+
+/* ---- el spinner de carga (panel y paginas publicas) ---- */
+/* Estaba repetido en cuatro <style> identicos —NotificationsSettings, PasskeysSettings,
+   /canales y /mini-sitio—, o sea cuatro copias y una quinta pantalla que use la clase sin
+   acordarse de copiar el bloque muestra un icono quieto. Es el mismo defecto que dejo
+   /precios sin estilos, en chico. */
+.lp-spin { animation: lpspin 1s linear infinite; }
+@keyframes lpspin { to { transform: rotate(360deg); } }
+
+/* ---- /precios: la rejilla de planes ---- */
+/* Las tres tarjetas llevan SIEMPRE su cartel (el destacado dice el ahorro; los otros, cada
+   cuánto se paga). Sin cartel en dos de tres, los títulos arrancaban a tres alturas
+   distintas y la rejilla se veía desarmada. */
+.lp-price-grid { margin-top: 8px; }
+.lp-price-tag-plain { color: var(--ink-dim); background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.lp-price-por-mes { margin: 2px 0 0; min-height: 18px; font-size: 13.5px; color: var(--acc-deep); font-weight: 650; }
+.lp-price-foot { margin-top: auto; }
+.lp-price-foot .lp-btn, .lp-price-foot .lp-ghost { width: 100%; justify-content: center; }
+
+/* En /precios los items de la lista son FRASES, no «icono + etiqueta» como en la portada.
+   Con el `display:flex` de `.lp-check li`, el <b> del numero se vuelve un item de flex
+   aparte y la frase se parte en dos columnas («1.200 | creditos incluidos»), o el precio de
+   la recarga se va solo al borde derecho de la tarjeta como si fuera otra cosa. */
+.lp-price .lp-check-texto li { display: block; position: relative; padding-left: 19px; line-height: 1.5; }
+.lp-price .lp-check-texto li::before { content: "✓"; position: absolute; left: 0; top: 0; color: var(--ok); font-weight: 700; }
+
+/* ---- la grafica de planes (portada y /precios) ---- */
+/* Barras de CSS: ni librería de gráficos ni un pixel descargado. Los colores salen de los
+   tokens, asi que la misma grafica sirve en claro y en Nocturna. */
+.lp-grafica { margin: 0; padding: 22px clamp(16px,3vw,26px); max-width: 760px; margin-inline: auto; }
+.lp-grafica-titulo { font-size: 15px; font-weight: 650; color: var(--ink); margin: 0 0 16px; }
+.lp-grafica-filas { list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; }
+.lp-g-fila { display: grid; grid-template-columns: minmax(74px,auto) 1fr auto; gap: 3px 12px; align-items: center; }
+.lp-g-nombre { font-size: 13.5px; font-weight: 600; }
+.lp-g-pista { height: 12px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 8%, transparent); overflow: hidden; }
+.lp-g-barra { display: block; height: 100%; border-radius: 999px; background: color-mix(in srgb, var(--ink) 26%, transparent); }
+.lp-g-mejor .lp-g-barra { background: linear-gradient(90deg, var(--acc-deep), var(--acc)); }
+.lp-g-valor { font-size: 14.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.lp-g-mejor .lp-g-valor { color: var(--acc-deep); }
+.lp-g-pie { grid-column: 2 / -1; font-size: 12px; color: var(--ink-dim); }
+.lp-g-ahorro { color: var(--acc-deep); font-weight: 650; }
+.lp-grafica-nota { margin: 16px 0 0; font-size: 12.5px; color: var(--ink-dim); }
+
+/* ---- /precios: la barra proporcional dentro de la calculadora ---- */
+.lp-calc-pista { grid-column: 1 / -1; height: 8px; border-radius: 999px; margin: 6px 0 2px; background: color-mix(in srgb, var(--ink) 8%, transparent); overflow: hidden; }
+.lp-calc-pista > span { display: block; height: 100%; border-radius: 999px; background: color-mix(in srgb, var(--ink) 26%, transparent); }
+.lp-calc-row.on .lp-calc-pista > span { background: linear-gradient(90deg, var(--acc-deep), var(--acc)); }
+
+/* ---- /precios: la calculadora ---- */
+.lp-calc { max-width: 760px; margin: 0 auto; padding: 24px clamp(16px,3vw,26px); }
+.lp-calc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; }
+.lp-calc-head p { margin: 0; font-size: 14.5px; }
+.lp-calc-n { font-size: clamp(26px,4vw,34px); font-weight: 650; color: var(--acc-deep); font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap; }
+/* El deslizador se dibuja ENTERO con los tokens. Con el control nativo, Chromium pinta la
+   pista por su cuenta y en la pagina clara salia casi NEGRA —ni `accent-color` ni
+   `color-scheme` se la quitan—, que es lo que delataba que la seccion no estaba terminada.
+   El relleno viaja como variable (`--relleno`) porque `::-webkit-slider-runnable-track` no
+   sabe en que valor va el input. */
+.lp-calc input[type="range"] { display: block; width: 100%; height: 22px; margin: 12px 0 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; }
+.lp-calc input[type="range"]::-webkit-slider-runnable-track { height: 6px; border-radius: 999px; background: linear-gradient(90deg, var(--acc) var(--relleno, 0%), color-mix(in srgb, var(--ink) 13%, transparent) var(--relleno, 0%)); }
+.lp-calc input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; margin-top: -7px; border-radius: 50%; background: var(--acc-deep); border: 3px solid var(--surface-solid); box-shadow: 0 1px 5px rgba(0,0,0,.28); }
+.lp-calc input[type="range"]::-moz-range-track { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 13%, transparent); }
+.lp-calc input[type="range"]::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--acc); }
+.lp-calc input[type="range"]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 50%; background: var(--acc-deep); border: 3px solid var(--surface-solid); }
+.lp-calc input[type="range"]:focus-visible { outline: none; }
+.lp-calc input[type="range"]:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--acc-deep); outline-offset: 2px; }
+.lp-calc input[type="range"]:focus-visible::-moz-range-thumb { outline: 2px solid var(--acc-deep); outline-offset: 2px; }
+.lp-calc-escala { display: flex; justify-content: space-between; margin: 4px 0 0; font-size: 11.5px; color: var(--ink-dim); }
+.lp-calc-rows { display: grid; gap: 9px; margin: 22px 0 0; }
+.lp-calc-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 14px; align-items: baseline; padding: 13px 15px; border: 1px solid var(--line); border-radius: 13px; }
+.lp-calc-row.on { border-color: transparent; background: var(--acc-dim); box-shadow: inset 0 0 0 1.5px var(--acc); }
+.lp-calc-plan { font-size: 15px; font-weight: 650; display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.lp-calc-mes { font-size: 15.5px; font-weight: 650; text-align: right; white-space: nowrap; }
+.lp-calc-mes span { font-size: 12.5px; font-weight: 400; color: var(--ink-dim); }
+.lp-calc-det { grid-column: 1 / -1; margin: 2px 0 0; font-size: 12.5px; color: var(--ink-dim); line-height: 1.5; }
+.lp-calc-nota { margin: 16px 0 0; font-size: 12.5px; color: var(--ink-dim); line-height: 1.55; }
+.lp-calc-tope { margin: 14px 0 0; padding: 12px 14px; border-radius: 12px; background: var(--acc-dim); font-size: 13px; line-height: 1.5; }
+
+.lp-cierre { max-width: 64ch; margin: 30px auto 0; text-align: center; font-size: 13.5px; color: var(--ink-dim); line-height: 1.6; }
+
+/* ---- /precios: las recargas y las preguntas ---- */
+.lp-recargas { display: grid; grid-template-columns: repeat(3,1fr); gap: 14px; margin: 26px 0 0; }
+.lp-recarga { padding: 18px 20px; }
+.lp-recarga-plan { margin: 0; font-size: 12.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-dim); }
+.lp-recarga-precio { margin: 6px 0 0; font-size: 26px; font-weight: 600; }
+.lp-recarga-det { margin: 4px 0 0; font-size: 13px; color: var(--ink-dim); }
+.lp-qa { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 32px; margin: 32px 0 0; }
+.lp-qa h3 { margin: 0 0 6px; font-size: 15.5px; font-weight: 650; }
+.lp-qa p { margin: 0; font-size: 14px; color: var(--ink-dim); line-height: 1.6; }
+
+@media (max-width: 900px) {
+  /* En el teléfono la tarjeta destacada va PRIMERA: apilada en orden de catálogo quedaba
+     tercera, o sea después de dos pantallas de scroll. */
+  .lp-price-feat { order: -1; }
+  .lp-recargas, .lp-qa { grid-template-columns: 1fr; }
 }

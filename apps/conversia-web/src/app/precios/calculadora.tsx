@@ -1,15 +1,32 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { AVISO_DEL_ESTIMADO, costoPorPlan, planSugerido, type PlanParaCalcular } from "@/lib/calculadora-costo";
+import {
+  AVISO_DEL_ESTIMADO,
+  MENSAJES_POR_CONVERSACION,
+  arranqueDelDeslizador,
+  costoPorPlan,
+  planSugerido,
+  topeDelDeslizador,
+  type PlanParaCalcular,
+} from "@/lib/calculadora-costo";
 
 /**
- * M3.7 — LA CALCULADORA DE COSTO.
+ * LA CALCULADORA DE COSTO de `/precios`.
  *
- * Contesta la única pregunta que alguien se hace antes de pagar: «con los mensajes que recibo al
- * día, ¿cuánto me va a costar esto?». Sin ella hay que adivinarlo, y las dos direcciones cuestan:
- * adivinar de menos deja al cliente sin créditos a mitad del período —y sintiendo que lo que
- * compró no alcanzaba—, y adivinar de más es no vender.
+ * Contesta la única pregunta que alguien se hace antes de pagar: «con los clientes que me
+ * escriben al día, ¿cuánto me va a costar esto?». Sin ella hay que adivinarlo, y las dos
+ * direcciones cuestan: adivinar de menos deja al cliente sin créditos a mitad del período —y
+ * sintiendo que lo que compró no alcanzaba—, y adivinar de más es no vender.
+ *
+ * ## Lo que cambió, y por qué importaba
+ *
+ * Preguntaba por MENSAJES y multiplicaba por los créditos de una CONVERSACIÓN, así que
+ * cuadruplicaba el consumo de cualquiera: con 5 mensajes al día declaraba que el plan Mensual
+ * no alcanzaba y le sumaba una recarga, o sea $69.980 impresos justo debajo de las tarjetas que
+ * anuncian $34.990. Lo primero que leía un visitante era que el precio de la vitrina no era el
+ * precio. Ahora pregunta por lo que de verdad se cobra —el cliente que escribe, con todos sus
+ * mensajes dentro— y ofrece la traducción a mensajes como ayuda, no como unidad de cuenta.
  *
  * ## Lo que no hace, a propósito
  *
@@ -17,99 +34,125 @@ import { AVISO_DEL_ESTIMADO, costoPorPlan, planSugerido, type PlanParaCalcular }
  * plazo se siente cómodo comprometiendo plata es una decisión suya, no un cálculo.
  *
  * **No escribe ningún número.** Los precios, los créditos y los días llegan del catálogo como
- * props (la página es de servidor); la aritmética vive en `@conversia/agents` con sus pruebas. Un
- * número copiado acá se desincroniza del catálogo y entonces la calculadora miente con total
- * seguridad.
+ * props (la página es de servidor); la aritmética y los extremos del deslizador viven en
+ * `@/lib/calculadora-costo` con sus pruebas. Un número copiado acá se desincroniza del catálogo
+ * y entonces la calculadora miente con total seguridad.
  *
- * El deslizador llega hasta 30 mensajes al día porque es donde se decide la venta: más arriba la
- * conversación es «hablemos», no «cuánto me cuesta».
+ * **No llega hasta el infinito.** El deslizador termina donde el autoservicio deja de ser la
+ * respuesta, y ahí invita a hablar en vez de imprimir un total de seis cifras.
  */
 
-const MAX_MENSAJES = 30;
 const clp = (n: number) => `$${Math.round(n).toLocaleString("es-CL")}`;
+const miles = (n: number) => Math.round(n).toLocaleString("es-CL");
 
 export function Calculadora({ planes }: { planes: PlanParaCalcular[] }) {
-  // 5 al día: un negocio chico de verdad, que es quien llega de los anuncios. Arrancar en 1
-  // haría que la primera cifra sea la de alguien que no necesita el producto.
-  const [mensajes, setMensajes] = useState(5);
-  const costos = useMemo(() => costoPorPlan({ planes, mensajesPorDia: mensajes }), [planes, mensajes]);
+  // Los dos extremos salen del catálogo: el arranque es el volumen que cubren los créditos
+  // incluidos del plan más corto (así la primera cifra que se ve es el precio de la vitrina) y
+  // el tope, cinco veces eso.
+  const arranque = useMemo(() => arranqueDelDeslizador(planes), [planes]);
+  const tope = useMemo(() => topeDelDeslizador(planes), [planes]);
+  const [cuantos, setCuantos] = useState(arranque);
+  const costos = useMemo(() => costoPorPlan({ planes, conversacionesPorDia: cuantos }), [planes, cuantos]);
   const sugerido = useMemo(() => planSugerido(costos), [costos]);
+  // Para la barra de cada fila: el costo mensual equivalente contra el más caro. Comparar los
+  // totales del período no serviría —son 30, 60 y 90 días— y daría la barra más larga al plan
+  // más barato por mes, que es exactamente al revés.
+  const techo = Math.max(1, ...costos.map((c) => c.porMesClp));
 
   if (planes.length === 0) return null;
+  const enElTope = cuantos >= tope;
 
   return (
-    <section className="card" style={{ padding: 20, marginTop: 28 }} data-testid="calculadora-costo">
-      <h2 style={{ fontSize: 19, margin: "0 0 4px" }}>¿Cuánto te costaría?</h2>
-      <p className="text-dim" style={{ margin: "0 0 16px", fontSize: 13.5 }}>
-        Mueve el deslizador según los mensajes de clientes que recibes al día.
-      </p>
-
-      <label style={{ display: "block", fontSize: 13.5 }}>
-        <span style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
-          <span>¿Cuántos mensajes de clientes recibes al día?</span>
-          <strong style={{ fontSize: 17 }} data-testid="calculadora-mensajes">
-            {mensajes}
-            {mensajes === MAX_MENSAJES ? "+" : ""}
-          </strong>
-        </span>
-        <input
-          type="range"
-          min={1}
-          max={MAX_MENSAJES}
-          step={1}
-          value={mensajes}
-          onChange={(e) => setMensajes(Number(e.target.value))}
-          style={{ width: "100%", marginTop: 10, accentColor: "var(--acc)" }}
-          aria-label="Mensajes de clientes al día"
-        />
-      </label>
-
-      <div style={{ display: "grid", gap: 10, marginTop: 18 }}>
-        {costos.map((c) => {
-          const esSugerido = sugerido?.code === c.code;
-          return (
-            <div
-              key={c.code}
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                gap: "4px 14px",
-                alignItems: "baseline",
-                padding: "12px 14px",
-                borderRadius: 12,
-                border: esSugerido ? "none" : "1px solid var(--line)",
-                background: esSugerido ? "var(--acc-dim)" : "transparent",
-                boxShadow: esSugerido ? "inset 0 0 0 2px var(--acc)" : "none",
-              }}
-              data-testid={`calculadora-plan-${c.code}`}
-            >
-              <strong style={{ fontSize: 14.5, minWidth: 92 }}>{c.name}</strong>
-              <span style={{ fontSize: 14.5 }}>
-                {clp(c.totalDelPeriodoClp)} <span className="text-dim">por {c.periodDays} días</span>
-              </span>
-              <span className="text-dim" style={{ fontSize: 13 }}>
-                ≈ {clp(c.porMesClp)}/mes · {clp(c.porConversacionClp)} por conversación
-              </span>
-              <span className="text-dim" style={{ fontSize: 12.5, flexBasis: "100%" }}>
-                {/* Se dice QUÉ se está sumando: un total más alto sin explicación parece un error
-                    de la página o un cobro escondido. */}
-                {c.recargas > 0
-                  ? `Incluye ${c.recargas} recarga${c.recargas > 1 ? "s" : ""}: con ${mensajes} mensajes al día usarías ~${c.creditosDelPeriodo.toLocaleString("es-CL")} créditos y el plan trae ${c.creditosIncluidos.toLocaleString("es-CL")}.`
-                  : `Te alcanza sin recargar: usarías ~${c.creditosDelPeriodo.toLocaleString("es-CL")} de los ${c.creditosIncluidos.toLocaleString("es-CL")} créditos que trae.`}
-              </span>
-              {esSugerido ? (
-                <span style={{ fontSize: 12, fontWeight: 600, color: "var(--acc-deep)", flexBasis: "100%" }}>
-                  El más conveniente con este volumen
-                </span>
-              ) : null}
-            </div>
-          );
-        })}
+    <section className="lp-section" id="calculadora">
+      <div className="lp-head">
+        <span className="lp-eyebrow">Tu caso</span>
+        <h2 className="display">
+          ¿Cuánto te costaría <span className="display-italic lp-accent">a ti</span>?
+        </h2>
+        <p className="lp-sub">
+          Cada cliente que te escribe es una conversación: tu asistente le contesta las veces que haga falta y se cobra
+          una sola vez.
+        </p>
       </div>
 
-      <p className="text-dim" style={{ margin: "14px 0 0", fontSize: 12.5 }}>
-        {AVISO_DEL_ESTIMADO} Los créditos del plan duran lo que dura el período.
-      </p>
+      <div className="lp-calc card" data-testid="calculadora-costo">
+        <div className="lp-calc-head">
+          <p>
+            <label htmlFor="calc-clientes">Clientes que te escriben al día</label>
+          </p>
+          <span className="lp-calc-n" data-testid="calculadora-conversaciones">
+            {cuantos}
+            {enElTope ? "+" : ""}
+          </span>
+        </div>
+        <input
+          id="calc-clientes"
+          type="range"
+          min={1}
+          max={tope}
+          step={1}
+          value={cuantos}
+          onChange={(e) => setCuantos(Number(e.target.value))}
+          // La pista nativa no sabe en qué valor va el deslizador, así que el relleno viaja
+          // como variable y el degradado del CSS la usa como punto de corte.
+          style={{ ["--relleno" as string]: `${tope > 1 ? Math.round(((cuantos - 1) / (tope - 1)) * 100) : 0}%` } as React.CSSProperties}
+        />
+        <div className="lp-calc-escala">
+          <span>1</span>
+          <span>{tope}+</span>
+        </div>
+        {/* La traducción a mensajes va como AYUDA, no como unidad: hay gente que cuenta
+            mensajes y no personas, y es la forma de que no tenga que adivinar la conversión. */}
+        <p className="lp-calc-nota">
+          Son ~{miles(cuantos * MENSAJES_POR_CONVERSACION)} mensajes suyos al día, si los cuentas de a mensajes.
+        </p>
+
+        <div className="lp-calc-rows">
+          {costos.map((c) => {
+            const esSugerido = sugerido?.code === c.code;
+            return (
+              <div
+                key={c.code}
+                className={esSugerido ? "lp-calc-row on" : "lp-calc-row"}
+                data-testid={`calculadora-plan-${c.code}`}
+              >
+                <span className="lp-calc-plan">
+                  {c.name}
+                  {esSugerido ? <span className="lp-price-tag">El más conveniente</span> : null}
+                </span>
+                <span className="lp-calc-mes">
+                  {clp(c.porMesClp)} <span>al mes</span>
+                </span>
+                <span className="lp-calc-pista" aria-hidden>
+                  <span style={{ width: `${Math.round((c.porMesClp / techo) * 100)}%` }} />
+                </span>
+                <p className="lp-calc-det">
+                  {/* Se dice QUÉ se está sumando: un total más alto sin explicación parece un
+                      error de la página o un cobro escondido. */}
+                  Pagas {clp(c.totalDelPeriodoClp)} cada {c.periodDays} días
+                  {c.recargas > 0
+                    ? `, con ${c.recargas} recarga${c.recargas > 1 ? "s" : ""} incluida${c.recargas > 1 ? "s" : ""}: usarías ~${miles(c.creditosDelPeriodo)} créditos y el plan trae ${miles(c.creditosIncluidos)}`
+                    : `: te alcanza sin recargar, usarías ~${miles(c.creditosDelPeriodo)} de los ${miles(c.creditosIncluidos)} créditos que trae`}
+                  . Te sale <b>{clp(c.porConversacionClp)} por cliente atendido</b>.
+                </p>
+              </div>
+            );
+          })}
+        </div>
+
+        {enElTope ? (
+          <p className="lp-calc-tope">
+            Con ese movimiento conviene que lo veamos contigo: hay que mirar el tope de recarga automática y qué
+            conversaciones vale la pena que atienda una persona. <a href="mailto:contacto@conversia.cl">Escríbenos</a> y
+            lo calculamos con tus números.
+          </p>
+        ) : null}
+
+        <p className="lp-calc-nota">
+          {AVISO_DEL_ESTIMADO} Los créditos del plan duran lo que dura el período, y los mensajes de WhatsApp los cobra
+          Meta aparte.
+        </p>
+      </div>
     </section>
   );
 }

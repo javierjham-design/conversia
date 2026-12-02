@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { derivarPrecios, type Plan } from "@/lib/precios-nucleo";
+import { derivarPrecios, porMesQueSePuedeAnunciar, type Plan } from "@/lib/precios-nucleo";
 
 /**
  * LA PÁGINA DE PRECIOS NO ESCRIBE NINGÚN PRECIO.
@@ -116,6 +116,26 @@ describe("la derivación que alimenta la página", () => {
     // Es el señuelo, a propósito. Un «ahorras -$10» en una tarjeta de precios es peor que nada.
     const p = derivarPrecios(TRES[0], [], TRES);
     expect(p.planes.find((x) => x.periodDays === 60)!.ahorroVsMensual).toBeNull();
+  });
+
+  it("el «al mes» de la tarjeta: la TABLA de los tres planes reales", () => {
+    // Colgado del PERÍODO, el bimestral anunciaba «menos de $35.000 al mes» al lado de un
+    // mensual de $34.990: se lee más barato y cuesta $10 más. Cuelga del ahorro.
+    const p = derivarPrecios(TRES[0], [], TRES);
+    const dicho = p.planes.map((x) => [x.name, porMesQueSePuedeAnunciar(x)]);
+    expect(dicho).toEqual([
+      ["Mensual", null],
+      ["Bimestral", null],
+      ["Trimestral", "Menos de $25.000 al mes"],
+    ]);
+  });
+
+  it("y nunca escribe el precio redondo de un plan que ya no existe", () => {
+    // $74.990 / 3 = $24.996,67. Redondeado hacia abajo daría «$24.990», que era el plan Base
+    // retirado: verlo en la tarjeta haría pensar que sigue a la venta.
+    const p = derivarPrecios(TRES[0], [], TRES);
+    const tri = p.planes.find((x) => x.periodDays === 90)!;
+    expect(porMesQueSePuedeAnunciar(tri)).not.toContain("24.990");
   });
 
   it("SIN catálogo confirmado no hay precio que mostrar", () => {

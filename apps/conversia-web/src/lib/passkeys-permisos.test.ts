@@ -81,11 +81,16 @@ describe("el componente usa la API de WebAuthn como corresponde", () => {
     expect(componente).toContain("browserSupportsWebAuthn");
   });
 
-  it("declara la animación del spinner que usa (la clase no existe en globals.css)", () => {
-    // `className="lp-spin"` sin el `<style>` local deja el ícono quieto, y eso no lo caza
-    // ningún tipo ni ningún test de comportamiento: se ve, o no se ve.
+  it("usa el spinner de `globals.css` y no vuelve a declararlo", () => {
+    // `className="lp-spin"` sin la regla deja el ícono quieto, y eso no lo caza ningún tipo ni
+    // ningún test de comportamiento: se ve, o no se ve. La regla estaba repetida en cuatro
+    // `<style>` locales; ahora vive UNA vez en `globals.css`, que lo carga el layout raíz, y
+    // `publico-estilos.test.ts` vigila que ninguna clase `lp-` vuelva a esconderse ahí.
     if (!componente.includes("lp-spin")) return;
-    expect(componente).toMatch(/@keyframes lpspin/);
+    expect(componente).not.toMatch(/@keyframes lpspin/);
+    const css = readFileSync(join(__dirname, "..", "app", "globals.css"), "utf8");
+    expect(css).toMatch(/@keyframes lpspin/);
+    expect(css).toMatch(/\.lp-spin \{/);
   });
 
   it("trata la cancelación del diálogo como algo normal, no como una falla", () => {

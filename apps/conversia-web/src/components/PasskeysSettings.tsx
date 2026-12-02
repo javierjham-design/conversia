@@ -39,15 +39,6 @@ function nombreSugerido(): string {
   return "Este dispositivo";
 }
 
-/**
- * La animación del `Loader2` va declarada EN EL COMPONENTE, igual que en
- * `NotificationsSettings`, `canales` y `mini-sitio`: la clase no existe en `globals.css`, así
- * que usarla sin declararla deja el ícono quieto — y eso no lo cazan ni los tipos ni un test.
- */
-const EstiloSpin = () => (
-  <style>{`.lp-spin { animation: lpspin 1s linear infinite; } @keyframes lpspin { to { transform: rotate(360deg); } }`}</style>
-);
-
 function fecha(iso: string): string {
   try {
     return new Date(iso).toLocaleDateString("es-CL", { day: "numeric", month: "short", year: "numeric" });
@@ -163,7 +154,6 @@ export function PasskeysSettings() {
         <p className="text-dim" style={{ fontSize: 13, margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
           <Loader2 size={14} className="lp-spin" /> Revisando este dispositivo…
         </p>
-        <EstiloSpin />
       </div>
     );
   }
@@ -294,7 +284,6 @@ export function PasskeysSettings() {
           ) : null}
         </>
       )}
-      <EstiloSpin />
     </div>
   );
 }

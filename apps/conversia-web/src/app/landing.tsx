@@ -1,11 +1,12 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
-  ArrowRight, CalendarCheck, Check, ChevronDown, CreditCard, Gift, Globe, LayoutDashboard, Menu, MessageSquare,
-  MessagesSquare, ShieldCheck, Sparkles, UserCheck, Users, Wand2, X, Zap,
+  ArrowRight, CalendarCheck, Check, ChevronDown, CreditCard, Gift, Globe, MessageSquare,
+  MessagesSquare, ShieldCheck, Sparkles, UserCheck, Users, Wand2, Zap,
 } from "lucide-react";
-import { getToken, getRefreshToken, getSessionDeadline, clearToken } from "@/lib/api";
-import { estadoDelVisitante } from "@/lib/sesion";
+import { Cabecera } from "@/components/publico/Cabecera";
+import { Pie } from "@/components/publico/Pie";
+import { GraficaPlanes } from "@/components/publico/GraficaPlanes";
 import { clp, usarPrecios, type CatalogoInicial } from "@/lib/usar-precios";
 
 /**
@@ -15,27 +16,14 @@ import { clp, usarPrecios, type CatalogoInicial } from "@/lib/usar-precios";
  *
  * NO REDIRIGE AL PANEL. Antes sí: con cualquier cosa en localStorage mandaba a /inicio, así que
  * quien tenía cuenta no podía ver la página pública de su propio producto —precios, cómo
- * funciona, preguntas— sin cerrar sesión. La sesión solo cambia el botón del menú.
+ * funciona, preguntas— sin cerrar sesión. Lo único que mira la sesión es el botón de la
+ * cabecera ("Ir a mi panel" en vez de "Entrar"), y eso vive en `Cabecera`, que es la MISMA
+ * de `/precios`: la cabecera, el pie y los estilos `lp-` se compartían a punta de copiar, y
+ * así fue como `/precios` terminó sin ninguno de los tres.
  */
 
 export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInicial | null; multicanal?: boolean }) {
-  // Arranca SIEMPRE en "anónimo" y solo cambia en el efecto: leer localStorage para el primer
-  // render rompería la hidratación (el servidor no lo tiene) — es el React #418 que ya nos costó
-  // una pantalla. Como consecuencia, el botón del panel aparece un instante después del paint.
-  const [visitante, setVisitante] = useState<"anonimo" | "con-sesion">("anonimo");
-  const [menu, setMenu] = useState(false);
   const [faq, setFaq] = useState<number | null>(0);
-
-  // La landing se renderiza siempre (SSR → SEO + primer paint) y se queda. Lo único que decide
-  // la sesión es el botón: "Ir a mi panel" en vez de "Entrar". Una sesión MUERTA (access vencido
-  // y sin refresh con qué renovarla) se limpia acá mismo, para no dejar basura que después
-  // mande al login con un aviso de expiración que el visitante no pidió.
-  useEffect(() => {
-    const estado = estadoDelVisitante(getToken(), getRefreshToken(), getSessionDeadline());
-    if (estado === "muerta") clearToken();
-    setVisitante(estado === "con-sesion" ? "con-sesion" : "anonimo");
-  }, []);
-  const conSesion = visitante === "con-sesion";
 
   // M0 — precios y prueba salen de `usarPrecios()`, la fuente ÚNICA para todas las páginas
   // públicas. Antes esto vivía acá y `/crear` tenía "30 conversaciones" escrito a mano: dos
@@ -44,47 +32,11 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
   // `inicial` es el catálogo que ya leyó el servidor, así que el precio sale en el HTML y no
   // un instante después. `basePrice` es `null` cuando NO se pudo confirmar: en ese caso no se
   // muestra ningún precio (ver `precios-nucleo.ts`).
-  const { esCreditos, unidad, basePrice, baseIncluded, pruebaGratis, porConversacion, packs, conv, aprox, destacado } = usarPrecios(inicial);
+  const { esCreditos, unidad, basePrice, baseName, baseIncluded, pruebaGratis, porConversacion, packs, planes, conv, aprox, destacado } = usarPrecios(inicial);
 
   return (
     <div className="lp">
-      {/* ===================== NAV ===================== */}
-      <header className="lp-nav">
-        <a href="#top" className="lp-logo display">Conversia</a>
-        <nav className="lp-links">
-          <a href="#como">Cómo funciona</a>
-          <a href="#funciones">Funciones</a>
-          <a href="/precios">Precios</a>
-          <a href="#faq">Preguntas</a>
-        </nav>
-        <div className="lp-nav-cta">
-          {conSesion ? (
-            <a href="/inicio" className="lp-btn"><LayoutDashboard size={16} /> Ir a mi panel</a>
-          ) : (
-            <>
-              <a href="/login" className="lp-ghost">Entrar</a>
-              <a href="/crear" className="lp-btn">Crear gratis</a>
-            </>
-          )}
-        </div>
-        <button className="lp-burger" aria-label="Menú" onClick={() => setMenu((v) => !v)}>{menu ? <X size={22} /> : <Menu size={22} />}</button>
-      </header>
-      {menu ? (
-        <div className="lp-mobile">
-          <a href="#como" onClick={() => setMenu(false)}>Cómo funciona</a>
-          <a href="#funciones" onClick={() => setMenu(false)}>Funciones</a>
-          <a href="/precios" onClick={() => setMenu(false)}>Precios</a>
-          <a href="#faq" onClick={() => setMenu(false)}>Preguntas</a>
-          {conSesion ? (
-            <a href="/inicio" className="lp-btn" onClick={() => setMenu(false)}>Ir a mi panel</a>
-          ) : (
-            <>
-              <a href="/login" onClick={() => setMenu(false)}>Entrar</a>
-              <a href="/crear" className="lp-btn" onClick={() => setMenu(false)}>Crear mi asistente gratis</a>
-            </>
-          )}
-        </div>
-      ) : null}
+      <Cabecera enLaPortada />
 
       {/* ===================== HERO ===================== */}
       <section className="lp-hero" id="top">
@@ -260,7 +212,12 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
             {/* M0 — era "El más elegido": no tenemos con qué sostenerlo y el dueño lo prohibió.
                 "El plan principal" es un hecho del catálogo (`esPlanBase: true`). */}
             <span className="lp-price-tag"><Sparkles size={14} /> El plan principal</span>
-            <h3 className="display">Base</h3>
+            {/* El nombre del plan es un dato del catálogo. Escrito a mano decía «Base», que
+                es como se llamaba antes de v3: la portada vendía un «plan Base» y el
+                checkout, `/precios` y el correo de cobro hablaban del «Mensual». Sin
+                catálogo confirmado la tarjeta ya dice «Consulta el precio», así que un
+                rótulo genérico es lo honesto. */}
+            <h3 className="display">{baseName ?? "El plan"}</h3>
             {/* Sin catálogo confirmado la tarjeta queda sin cifra, no con una inventada. */}
             {basePrice ? <p className="lp-price-amount display">{basePrice}<span>/mes</span></p> : <p className="lp-price-amount display lp-price-sin-dato">Consulta el precio</p>}
             {/* El adjetivo CONCUERDA con la unidad: la frase estaba escrita para "créditos
@@ -299,7 +256,20 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
                   edición y la página pasa a prometer un extra que el pack no da. El respaldo
                   (cuando la llamada no llega) vive en `@/lib/precios-respaldo` y lo compara un
                   test contra el catálogo. */}
-              {packs.map((p) => (
+              {/* v3 — cada recarga va CON SU PLAN. Las tres son de 400 créditos y dos valen
+                  lo mismo, así que la lista salía con dos filas idénticas una sobre otra y
+                  una tercera más barata sin decir por qué: se lee como un error de la página.
+                  Nombrando el plan, la misma lista es el argumento del trimestral. */}
+              {planes.length
+                ? planes
+                    .filter((x) => x.recarga)
+                    .map((x) => (
+                      <li key={x.code}>
+                        <Check size={15} /> Plan {x.name}: {x.recarga!.credits.toLocaleString("es-CL")} {unidad} ·{" "}
+                        {clp(x.recarga!.priceClp)}
+                      </li>
+                    ))
+                : packs.map((p) => (
                 <li key={p.code}>
                   <Check size={15} /> {p.credits.toLocaleString("es-CL")} {unidad}{aprox(p.credits)} · {clp(p.priceClp)}
                   {esCreditos && (p.bonoPct ?? 0) > 0 ? <strong className="lp-bono"> +{p.bonoPct}% extra</strong> : null}
@@ -317,6 +287,12 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
             <a href="/crear" className="lp-ghost lp-ghost-lg lp-full">Empezar gratis</a>
           </div>
         </div>
+        {/* La portada mostraba UN precio y un enlace; los otros dos planes —incluido el
+            trimestral, que es el que financia la pauta— no aparecían por ninguna parte. La
+            gráfica los pone a los tres sin repetir las tarjetas de `/precios`. */}
+        <GraficaPlanes
+          planes={planes.map((x) => ({ code: x.code, name: x.name, priceClp: x.priceClp, periodDays: x.periodDays, destacado: x.destacado }))}
+        />
         <p className="lp-center lp-fineprint">¿Tienes un equipo y prefieres que lo dejemos todo listo por ti? Escríbenos por el plan <strong>Gestionado</strong>.</p>
       </section>
 
@@ -344,37 +320,7 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
         </div>
       </section>
 
-      {/* ===================== FOOTER ===================== */}
-      <footer className="lp-footer">
-        <div className="lp-footer-grid">
-          <div>
-            <p className="lp-logo display">Conversia</p>
-            <p className="lp-foot-tag">Atención por WhatsApp con inteligencia artificial para tu negocio.</p>
-          </div>
-          <div>
-            <p className="lp-foot-h">Producto</p>
-            <a href="/crear">Crear asistente</a>
-            <a href="#funciones">Funciones</a>
-            <a href="/precios">Precios</a>
-            {conSesion ? <a href="/inicio">Ir a mi panel</a> : <a href="/login">Entrar</a>}
-          </div>
-          <div>
-            <p className="lp-foot-h">Legal</p>
-            <a href="/legal/terminos">Términos</a>
-            <a href="/legal/privacidad">Privacidad</a>
-          </div>
-          <div>
-            <p className="lp-foot-h">Contacto</p>
-            <a href="mailto:contacto@conversia.cl">contacto@conversia.cl</a>
-          </div>
-        </div>
-        <div className="lp-foot-bottom">
-          <span>© {new Date().getFullYear()} Conversia</span>
-          <span>Hecho en Chile 🇨🇱</span>
-        </div>
-      </footer>
-
-      <LandingStyles />
+      <Pie enLaPortada />
     </div>
   );
 }
@@ -446,7 +392,7 @@ function faqs(ctx: { esCreditos: boolean; pruebaGratis: number; conv: (c: number
     // hecho) y la respuesta sigue al modelo activo: con Créditos IA la unidad de cobro ya no
     // es la conversación, así que explicarla como la unidad sería falso.
     esCreditos
-      ? { q: "¿Qué me cuesta atender a un cliente?", a: `Se cobra por respuesta de tu asistente: una respuesta normal es 1 crédito. Medimos que una conversación completa sale en promedio ${ctx.porConversacion} créditos, así que ${pruebaGratis.toLocaleString("es-CL")} créditos alcanzan para unas ${conv(pruebaGratis).toLocaleString("es-CL")} conversaciones. Depende de cuánto conversen tus clientes.` }
+      ? { q: "¿Qué me cuesta atender a un cliente?", a: `Se cobra por respuesta de tu asistente: una respuesta normal es 1 crédito. Medimos que una conversación completa sale en promedio ${ctx.porConversacion.toLocaleString("es-CL")} créditos, así que ${pruebaGratis.toLocaleString("es-CL")} créditos alcanzan para unas ${conv(pruebaGratis).toLocaleString("es-CL")} conversaciones. Depende de cuánto conversen tus clientes.` }
       : { q: "¿Qué cuenta como una “conversación”?", a: "Toda la atención a un mismo cliente dentro de una ventana de 24 horas, sin importar cuántos mensajes se intercambien." },
     { q: "¿Necesito tarjeta para probar?", a: `No. Creas tu asistente y tienes ${regalo} para probarlo con clientes reales. La tarjeta se pide al activar un plan, no para probar.` },
     { q: "¿Cómo se paga?", a: "El plan y las recargas se cobran con Flow. Para el cobro automático necesitas una tarjeta de CRÉDITO: las de débito y prepago (incluida Redcompra) no permiten cargos automáticos, y con ellas se paga con un link cada vez." },
@@ -469,179 +415,4 @@ function faqs(ctx: { esCreditos: boolean; pruebaGratis: number; conv: (c: number
     // "cancelas desde el panel" y se puede sumar "cancelas cuando quieras" a los anuncios.
     { q: "¿Puedo cancelar cuando quiera?", a: "Sí, no hay contrato ni plazo mínimo. Nos escribes y damos de baja tu plan: tu cuenta sigue activa hasta el fin del período que ya pagaste y no se cobra nada más. Estamos dejando la baja disponible también desde el panel." },
   ];
-}
-
-/* ---------------- Estilos de la landing (Nocturna + gráficas) ---------------- */
-function LandingStyles() {
-  return (
-    <style>{`
-.lp { --lp-max: 1120px; color: var(--ink); overflow-x: hidden; }
-.lp a { color: inherit; }
-.lp .display-italic { font-style: italic; }
-.lp-accent { color: var(--acc-deep); }
-
-/* NAV */
-.lp-nav { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 20px; padding: 14px clamp(16px,4vw,40px); backdrop-filter: blur(12px); background: color-mix(in srgb, var(--surface-solid) 82%, transparent); border-bottom: 1px solid var(--hairline); }
-.lp-logo { font-size: 22px; text-decoration: none; color: var(--ink); }
-.lp-links { display: flex; gap: 22px; margin-left: 18px; }
-.lp-links a { font-size: 14px; text-decoration: none; color: var(--ink-dim); }
-.lp-links a:hover { color: var(--ink); }
-.lp-nav-cta { margin-left: auto; display: flex; align-items: center; gap: 12px; }
-.lp-burger { display: none; margin-left: auto; background: none; border: none; color: var(--ink); cursor: pointer; }
-.lp-mobile { position: sticky; top: 56px; z-index: 29; display: flex; flex-direction: column; gap: 4px; padding: 10px 16px 16px; background: var(--surface-solid); border-bottom: 1px solid var(--hairline); }
-.lp-mobile a { padding: 10px; text-decoration: none; color: var(--ink); border-radius: 10px; }
-
-/* Botones */
-.lp-btn { display: inline-flex; align-items: center; gap: 8px; background: var(--acc); color: var(--acc-ink); border: none; border-radius: 12px; padding: 10px 18px; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer; transition: transform .15s, filter .15s; }
-.lp-btn:hover { transform: translateY(-1px); filter: brightness(1.05); }
-.lp-btn-lg { padding: 14px 24px; font-size: 15.5px; border-radius: 14px; }
-.lp-btn-invert { background: var(--acc-ink); color: var(--acc-deep); }
-.lp-ghost { display: inline-flex; align-items: center; gap: 8px; text-decoration: none; color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 10px 18px; font-size: 14px; font-weight: 600; background: transparent; }
-.lp-ghost:hover { border-color: var(--acc); color: var(--acc-deep); }
-.lp-ghost-lg { padding: 13px 22px; font-size: 15px; border-radius: 14px; }
-.lp-full { width: 100%; justify-content: center; margin-top: auto; }
-
-/* HERO */
-.lp-hero { position: relative; padding: clamp(40px,7vw,90px) clamp(16px,4vw,40px) clamp(30px,5vw,60px); max-width: var(--lp-max); margin: 0 auto; }
-.lp-hero-grid { display: grid; grid-template-columns: 1.1fr .9fr; gap: 40px; align-items: center; }
-.lp-hero-copy h1 { font-size: clamp(32px,5.2vw,54px); line-height: 1.05; margin: 16px 0 0; font-weight: 600; letter-spacing: -0.5px; }
-.lp-eyebrow { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; color: var(--acc-deep); background: var(--acc-dim); border-radius: 999px; padding: 6px 13px; }
-.lp-sub { font-size: clamp(15px,1.6vw,18px); color: var(--ink-dim); line-height: 1.6; margin: 18px 0 0; max-width: 46ch; }
-/* M0 — el mensaje de los anuncios, repetido tal cual al aterrizar. Se lee como una línea
-   sola en desktop y envuelve en celular (de donde viene casi todo el tráfico de Meta). */
-.lp-claim { display: inline-block; font-size: clamp(14px,1.5vw,16.5px); color: var(--ink); line-height: 1.55; margin: 16px 0 0; padding: 10px 15px; border: 1px solid var(--acc-dim); border-radius: 12px; background: var(--acc-dim); max-width: 46ch; }
-.lp-claim strong { color: var(--acc-deep); font-weight: 650; }
-.lp-hero-ctas { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0 0; }
-.lp-trust { display: flex; flex-wrap: wrap; gap: 16px; list-style: none; padding: 0; margin: 22px 0 0; }
-.lp-trust li { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-dim); }
-.lp-trust svg { color: var(--ok); }
-.lp-blob { position: absolute; border-radius: 50%; filter: blur(70px); opacity: .5; z-index: -1; pointer-events: none; }
-.lp-blob-1 { width: 420px; height: 420px; background: radial-gradient(circle, var(--acc) 0%, transparent 70%); top: -80px; right: -60px; }
-.lp-blob-2 { width: 360px; height: 360px; background: radial-gradient(circle, var(--acc-deep) 0%, transparent 70%); bottom: -120px; left: -80px; opacity: .3; }
-
-/* Teléfono */
-.lp-hero-visual { display: flex; justify-content: center; }
-.lp-phone { position: relative; width: 300px; max-width: 86vw; background: var(--surface-solid); border: 1px solid var(--line); border-radius: 36px; padding: 14px 12px; box-shadow: 0 30px 70px -30px rgba(0,0,0,.45); }
-.lp-phone-notch { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); width: 110px; height: 22px; background: var(--line); border-radius: 0 0 14px 14px; }
-.lp-chat { border-radius: 24px; overflow: hidden; background: color-mix(in srgb, var(--acc) 7%, var(--surface-solid)); }
-.lp-chat-top { display: flex; align-items: center; gap: 10px; padding: 26px 14px 12px; background: var(--acc-deep); color: var(--acc-ink); }
-.lp-chat-av { width: 34px; height: 34px; border-radius: 50%; background: color-mix(in srgb, var(--acc-ink) 25%, transparent); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
-.lp-chat-name { margin: 0; font-size: 14px; font-weight: 700; }
-.lp-chat-on { margin: 0; font-size: 11px; opacity: .85; }
-.lp-chat-body { padding: 14px 12px 18px; display: flex; flex-direction: column; gap: 9px; min-height: 300px; }
-.lp-bub { max-width: 82%; padding: 9px 12px; border-radius: 14px; font-size: 13px; line-height: 1.45; }
-.lp-in { align-self: flex-start; background: var(--surface-solid); border: 1px solid var(--hairline); border-bottom-left-radius: 4px; }
-.lp-out { align-self: flex-end; background: var(--acc); color: var(--acc-ink); border-bottom-right-radius: 4px; }
-.lp-typing { align-self: flex-start; display: inline-flex; gap: 4px; padding: 10px 12px; background: var(--surface-solid); border: 1px solid var(--hairline); border-radius: 14px; }
-.lp-typing span { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-dim); opacity: .5; animation: lpblink 1.2s infinite; }
-.lp-typing span:nth-child(2){ animation-delay: .2s } .lp-typing span:nth-child(3){ animation-delay: .4s }
-@keyframes lpblink { 0%,60%,100%{ opacity:.25; transform: translateY(0) } 30%{ opacity:.9; transform: translateY(-2px) } }
-
-/* Tira */
-.lp-strip { max-width: var(--lp-max); margin: 10px auto 0; padding: 24px clamp(16px,4vw,40px); display: grid; grid-template-columns: repeat(4,1fr); gap: 18px; }
-.lp-strip-item { display: flex; gap: 12px; align-items: flex-start; }
-.lp-strip-ic { flex-shrink: 0; width: 40px; height: 40px; border-radius: 11px; background: var(--acc-dim); color: var(--acc-deep); display: grid; place-items: center; }
-.lp-strip-t { margin: 0; font-size: 14px; font-weight: 600; }
-.lp-strip-d { margin: 2px 0 0; font-size: 12.5px; color: var(--ink-dim); line-height: 1.4; }
-
-/* Secciones */
-.lp-section { max-width: var(--lp-max); margin: 0 auto; padding: clamp(50px,7vw,88px) clamp(16px,4vw,40px); }
-.lp-section-alt { max-width: none; background: color-mix(in srgb, var(--acc) 4%, transparent); }
-.lp-section-alt > * { max-width: var(--lp-max); margin-left: auto; margin-right: auto; }
-.lp-head { text-align: center; max-width: 640px; margin: 0 auto 44px; }
-.lp-head h2, .lp-split h2, .lp-cta h2 { font-size: clamp(26px,3.6vw,38px); margin: 12px 0 0; font-weight: 600; letter-spacing: -0.3px; }
-.lp-head .lp-sub { margin: 14px auto 0; }
-.lp-center { text-align: center; margin-top: 36px; display: flex; justify-content: center; }
-
-/* Pasos */
-.lp-steps { display: grid; grid-template-columns: repeat(3,1fr); gap: 20px; }
-.lp-step { padding: 26px 22px; position: relative; }
-.lp-step-n { position: absolute; top: 18px; right: 20px; font-size: 40px; font-weight: 700; color: var(--acc); opacity: .18; }
-.lp-step-ic { width: 46px; height: 46px; border-radius: 13px; background: var(--acc-dim); color: var(--acc-deep); display: grid; place-items: center; }
-.lp-step h3 { font-size: 18px; margin: 16px 0 6px; } .lp-step p { margin: 0; font-size: 14px; color: var(--ink-dim); line-height: 1.55; }
-
-/* Funciones */
-.lp-feats { display: grid; grid-template-columns: repeat(3,1fr); gap: 18px; }
-.lp-feat { padding: 24px 22px; }
-.lp-feat-ic { width: 46px; height: 46px; border-radius: 13px; background: var(--acc-dim); color: var(--acc-deep); display: grid; place-items: center; }
-.lp-feat h3 { font-size: 17px; margin: 15px 0 6px; } .lp-feat p { margin: 0; font-size: 14px; color: var(--ink-dim); line-height: 1.55; }
-
-/* Split "se arma solo" */
-.lp-split { display: grid; grid-template-columns: 1fr 1fr; gap: 44px; align-items: center; }
-.lp-check { list-style: none; padding: 0; margin: 20px 0; display: flex; flex-direction: column; gap: 10px; }
-.lp-check li { display: flex; align-items: center; gap: 9px; font-size: 14.5px; color: var(--ink-dim); } .lp-check svg { color: var(--ok); flex-shrink: 0; }
-.lp-builder { padding: 22px; }
-.lp-builder-row { display: flex; justify-content: space-between; align-items: center; padding: 11px 0; border-bottom: 1px solid var(--hairline); font-size: 14px; }
-.lp-builder-lb { color: var(--ink-dim); } .lp-builder-val { font-weight: 600; }
-.lp-chip { background: var(--acc-dim); color: var(--acc-deep); border-radius: 999px; padding: 4px 11px; font-size: 12.5px; font-weight: 600; }
-.lp-builder-steps { margin: 16px 0; display: flex; flex-direction: column; gap: 9px; }
-.lp-builder-steps p { margin: 0; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
-.lp-builder-steps .done { color: var(--ink-dim); } .lp-builder-steps .done svg { color: var(--ok); }
-.lp-builder-steps .live { color: var(--acc-deep); font-weight: 600; }
-.lp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); animation: lppulse 1.6s infinite; }
-@keyframes lppulse { 0%{ box-shadow: 0 0 0 0 color-mix(in srgb,var(--ok) 60%,transparent) } 70%{ box-shadow: 0 0 0 8px transparent } 100%{ box-shadow: 0 0 0 0 transparent } }
-
-/* Precios */
-.lp-price-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 20px; align-items: stretch; }
-.lp-price { padding: 26px 24px; display: flex; flex-direction: column; }
-.lp-price-feat { border-color: var(--acc); box-shadow: 0 20px 50px -28px color-mix(in srgb,var(--acc) 80%,transparent); position: relative; }
-.lp-price-tag { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; font-size: 11.5px; font-weight: 700; color: var(--acc-deep); background: var(--acc-dim); border-radius: 999px; padding: 4px 11px; }
-.lp-price-tag-free { color: var(--ok); background: color-mix(in srgb,var(--ok) 15%,transparent); }
-/* El bono de un pack ("+10% extra") y los carteles de pack destacado. Van dentro del <li>
-   de la lista de recargas, así que se dimensionan en relación al texto de la línea. */
-.lp-bono { color: var(--ok); font-weight: 700; }
-.lp-pack-tag { display: inline-block; margin-left: 6px; font-size: 11px; font-style: normal; font-weight: 700; color: var(--acc-deep); background: var(--acc-dim); border-radius: 999px; padding: 2px 8px; vertical-align: 1px; }
-.lp-price h3 { font-size: 20px; margin: 14px 0 4px; }
-.lp-price-amount { font-size: 34px; margin: 0; font-weight: 600; } .lp-price-amount span { font-size: 15px; color: var(--ink-dim); font-weight: 400; }
-/* Cuando el catálogo no se pudo confirmar: texto, no una cifra, y al tamaño del texto. */
-.lp-price-sin-dato { font-size: 22px; color: var(--ink-dim); }
-.lp-price-note { margin: 6px 0 4px; font-size: 13px; color: var(--ink-dim); }
-.lp-price .lp-check { margin: 14px 0 20px; } .lp-price .lp-check li { font-size: 13.5px; }
-.lp-fineprint { font-size: 13.5px; color: var(--ink-dim); margin-top: 28px; }
-
-/* FAQ */
-.lp-faq { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
-.lp-faq-item { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--surface-solid); }
-.lp-faq-item button { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 18px; background: none; border: none; color: var(--ink); font-size: 15px; font-weight: 600; text-align: left; cursor: pointer; }
-.lp-faq-item svg { transition: transform .2s; color: var(--acc-deep); flex-shrink: 0; }
-.lp-faq-item.open svg { transform: rotate(180deg); }
-.lp-faq-a { max-height: 0; overflow: hidden; transition: max-height .25s ease; }
-.lp-faq-item.open .lp-faq-a { max-height: 240px; }
-.lp-faq-a p { margin: 0; padding: 0 18px 16px; font-size: 14px; color: var(--ink-dim); line-height: 1.6; }
-
-/* CTA final */
-.lp-cta { padding: clamp(40px,6vw,70px) clamp(16px,4vw,40px); }
-.lp-cta-inner { max-width: 860px; margin: 0 auto; text-align: center; background: linear-gradient(135deg, var(--acc-deep), var(--acc)); color: var(--acc-ink); border-radius: 28px; padding: clamp(36px,5vw,60px); }
-.lp-cta-inner h2 { color: var(--acc-ink); margin: 0; } .lp-cta-inner .display-italic { opacity: .9; }
-.lp-cta-inner p { font-size: 16px; margin: 14px 0 26px; opacity: .92; }
-
-/* Footer */
-.lp-footer { border-top: 1px solid var(--hairline); padding: 48px clamp(16px,4vw,40px) 28px; max-width: var(--lp-max); margin: 0 auto; }
-.lp-footer-grid { display: grid; grid-template-columns: 1.6fr 1fr 1fr 1fr; gap: 28px; }
-.lp-foot-tag { font-size: 13px; color: var(--ink-dim); margin: 8px 0 0; max-width: 30ch; line-height: 1.5; }
-.lp-foot-h { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-dim); margin: 0 0 12px; }
-.lp-footer-grid a { display: block; font-size: 14px; color: var(--ink-dim); text-decoration: none; padding: 4px 0; }
-.lp-footer-grid a:hover { color: var(--acc-deep); }
-.lp-foot-bottom { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-top: 34px; padding-top: 20px; border-top: 1px solid var(--hairline); font-size: 12.5px; color: var(--ink-dim); }
-
-/* Animación de entrada */
-.lp-fade { animation: lpup .6s ease both; } .lp-fade-2 { animation-delay: .12s; }
-@keyframes lpup { from { opacity: 0; transform: translateY(14px) } to { opacity: 1; transform: none } }
-
-/* Responsive */
-@media (max-width: 900px) {
-  .lp-hero-grid, .lp-split { grid-template-columns: 1fr; }
-  .lp-hero-visual { order: -1; }
-  .lp-strip { grid-template-columns: repeat(2,1fr); }
-  .lp-steps, .lp-feats, .lp-price-grid { grid-template-columns: 1fr; }
-  .lp-footer-grid { grid-template-columns: 1fr 1fr; }
-}
-@media (max-width: 680px) {
-  .lp-links, .lp-nav-cta { display: none; }
-  .lp-burger { display: inline-flex; }
-  .lp-strip { grid-template-columns: 1fr; }
-  .lp-footer-grid { grid-template-columns: 1fr; }
-}
-    `}</style>
-  );
 }
