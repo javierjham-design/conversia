@@ -3,6 +3,7 @@ import { leerCatalogo } from "@/lib/precios-servidor";
 import { clp, derivarPrecios, porMesQueSePuedeAnunciar } from "@/lib/precios-nucleo";
 import { Cabecera } from "@/components/publico/Cabecera";
 import { Pie } from "@/components/publico/Pie";
+import { GraficaPlanes } from "@/components/publico/GraficaPlanes";
 import { ComprarPlan } from "./comprar-plan";
 import { Calculadora } from "./calculadora";
 
@@ -86,9 +87,16 @@ export default async function Precios() {
               Cada plan incluye créditos para que tu asistente atienda por WhatsApp. Mientras más tiempo pagas de una
               vez, menos te cuesta el mes y más barata te sale la recarga si se te acaban antes.
             </p>
-            {!p.desdeElServidor ? (
-              // Sin catálogo confirmado NO se muestran precios. Una página de precios vacía es
+            {planes.length === 0 ? (
+              // Sin planes que mostrar NO se muestran precios. Una página de precios vacía es
               // honesta; un precio que el servidor no respaldó, no.
+              //
+              // La condición es «no hay planes» y no «no hubo respuesta», y la diferencia es
+              // una página MUDA: con el catálogo viejo (el de conversaciones) activo, el
+              // servidor sí contesta y sí hay un plan de entrada, pero ninguno es de la
+              // familia de créditos, así que las tarjetas, la gráfica, la calculadora y las
+              // recargas desaparecían las cuatro… y el aviso tampoco salía, porque el
+              // catálogo «estaba confirmado». Quedaba un titular, las preguntas y nada más.
               <p className="lp-price-note">
                 Estamos actualizando los precios. Vuelve en un momento o{" "}
                 <a href="/crear">pruébalo gratis mientras tanto</a>.
@@ -161,6 +169,18 @@ export default async function Precios() {
               })}
             </div>
           ) : null}
+
+          {/* La comparación que no se puede hacer de cabeza: tres períodos con tres precios.
+              Sobre un horizonte donde los tres se compran enteros es una resta, y se VE. */}
+          <GraficaPlanes
+            planes={planes.map((x) => ({
+              code: x.code,
+              name: x.name,
+              priceClp: x.priceClp,
+              periodDays: x.periodDays,
+              destacado: x.destacado,
+            }))}
+          />
 
           {/* UNA invitación a probar, no una por tarjeta: el botón «probar gratis» repetido
               tres veces debajo de tres botones de pago era la mitad del desorden. */}

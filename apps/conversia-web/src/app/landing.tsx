@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { Cabecera } from "@/components/publico/Cabecera";
 import { Pie } from "@/components/publico/Pie";
+import { GraficaPlanes } from "@/components/publico/GraficaPlanes";
 import { clp, usarPrecios, type CatalogoInicial } from "@/lib/usar-precios";
 
 /**
@@ -286,6 +287,12 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
             <a href="/crear" className="lp-ghost lp-ghost-lg lp-full">Empezar gratis</a>
           </div>
         </div>
+        {/* La portada mostraba UN precio y un enlace; los otros dos planes —incluido el
+            trimestral, que es el que financia la pauta— no aparecían por ninguna parte. La
+            gráfica los pone a los tres sin repetir las tarjetas de `/precios`. */}
+        <GraficaPlanes
+          planes={planes.map((x) => ({ code: x.code, name: x.name, priceClp: x.priceClp, periodDays: x.periodDays, destacado: x.destacado }))}
+        />
         <p className="lp-center lp-fineprint">¿Tienes un equipo y prefieres que lo dejemos todo listo por ti? Escríbenos por el plan <strong>Gestionado</strong>.</p>
       </section>
 
@@ -385,7 +392,7 @@ function faqs(ctx: { esCreditos: boolean; pruebaGratis: number; conv: (c: number
     // hecho) y la respuesta sigue al modelo activo: con Créditos IA la unidad de cobro ya no
     // es la conversación, así que explicarla como la unidad sería falso.
     esCreditos
-      ? { q: "¿Qué me cuesta atender a un cliente?", a: `Se cobra por respuesta de tu asistente: una respuesta normal es 1 crédito. Medimos que una conversación completa sale en promedio ${ctx.porConversacion} créditos, así que ${pruebaGratis.toLocaleString("es-CL")} créditos alcanzan para unas ${conv(pruebaGratis).toLocaleString("es-CL")} conversaciones. Depende de cuánto conversen tus clientes.` }
+      ? { q: "¿Qué me cuesta atender a un cliente?", a: `Se cobra por respuesta de tu asistente: una respuesta normal es 1 crédito. Medimos que una conversación completa sale en promedio ${ctx.porConversacion.toLocaleString("es-CL")} créditos, así que ${pruebaGratis.toLocaleString("es-CL")} créditos alcanzan para unas ${conv(pruebaGratis).toLocaleString("es-CL")} conversaciones. Depende de cuánto conversen tus clientes.` }
       : { q: "¿Qué cuenta como una “conversación”?", a: "Toda la atención a un mismo cliente dentro de una ventana de 24 horas, sin importar cuántos mensajes se intercambien." },
     { q: "¿Necesito tarjeta para probar?", a: `No. Creas tu asistente y tienes ${regalo} para probarlo con clientes reales. La tarjeta se pide al activar un plan, no para probar.` },
     { q: "¿Cómo se paga?", a: "El plan y las recargas se cobran con Flow. Para el cobro automático necesitas una tarjeta de CRÉDITO: las de débito y prepago (incluida Redcompra) no permiten cargos automáticos, y con ellas se paga con un link cada vez." },

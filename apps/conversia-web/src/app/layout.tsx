@@ -5,6 +5,7 @@ import localFont from "next/font/local";
 import { PROD_API_FALLBACK } from "@/lib/api-base";
 import AvisoCookies from "@/components/AvisoCookies";
 import MarketingPixel from "@/components/MarketingPixel";
+import { guionDeArranque } from "@/lib/tema-publico";
 
 // M3 — origen de la API (cross-origin) para preconectar y acelerar el primer fetch.
 const API_ORIGIN = (() => {
@@ -74,13 +75,16 @@ export const viewport: Viewport = { themeColor: "#0f2027", viewportFit: "cover",
 // A9 — registro del service worker (PWA instalable). Se ejecuta tras cargar; sin skipWaiting.
 const swRegister = `if('serviceWorker' in navigator){window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){});});}`;
 
-// Aplica modo (claro/oscuro) y acento ANTES del paint para evitar flash. Default:
-// "Nocturna" (oscuro) + acento menta; el valor real lo fija la preferencia del usuario.
-const bootstrap = `(function(){try{var t=localStorage.getItem('conversia_theme')||'dark';var a=localStorage.getItem('conversia_accent')||'menta';var r=document.documentElement;r.setAttribute('data-theme',t);r.setAttribute('data-accent',a);}catch(e){}})();`;
+// Aplica modo (claro/oscuro) y acento ANTES del paint para evitar flash. El panel nace en
+// "Nocturna" y las páginas públicas en claro; la preferencia del visitante manda sobre las dos.
+// La regla y la lista de rutas viven en `@/lib/tema-publico`, que además las PRUEBA ejecutando
+// este mismo guion: una copia parecida escrita acá se desincroniza y la página sale del color
+// equivocado sin que nada falle.
+const bootstrap = guionDeArranque();
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="es" data-theme="dark" data-accent="menta" className={`${fraunces.variable} ${inter.variable}`}>
+    <html lang="es" data-accent="menta" className={`${fraunces.variable} ${inter.variable}`}>
       <head>
         {API_ORIGIN ? (
           <>

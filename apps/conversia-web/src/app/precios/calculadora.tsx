@@ -54,6 +54,10 @@ export function Calculadora({ planes }: { planes: PlanParaCalcular[] }) {
   const [cuantos, setCuantos] = useState(arranque);
   const costos = useMemo(() => costoPorPlan({ planes, conversacionesPorDia: cuantos }), [planes, cuantos]);
   const sugerido = useMemo(() => planSugerido(costos), [costos]);
+  // Para la barra de cada fila: el costo mensual equivalente contra el más caro. Comparar los
+  // totales del período no serviría —son 30, 60 y 90 días— y daría la barra más larga al plan
+  // más barato por mes, que es exactamente al revés.
+  const techo = Math.max(1, ...costos.map((c) => c.porMesClp));
 
   if (planes.length === 0) return null;
   const enElTope = cuantos >= tope;
@@ -115,6 +119,9 @@ export function Calculadora({ planes }: { planes: PlanParaCalcular[] }) {
                 </span>
                 <span className="lp-calc-mes">
                   {clp(c.porMesClp)} <span>al mes</span>
+                </span>
+                <span className="lp-calc-pista" aria-hidden>
+                  <span style={{ width: `${Math.round((c.porMesClp / techo) * 100)}%` }} />
                 </span>
                 <p className="lp-calc-det">
                   {/* Se dice QUÉ se está sumando: un total más alto sin explicación parece un

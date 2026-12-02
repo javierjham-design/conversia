@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { LayoutDashboard, Menu, X } from "lucide-react";
+import { LayoutDashboard, Menu, Moon, Sun, X } from "lucide-react";
 import { clearToken, getRefreshToken, getSessionDeadline, getToken } from "@/lib/api";
 import { estadoDelVisitante } from "@/lib/sesion";
 
@@ -46,6 +46,35 @@ export function Cabecera({ enLaPortada = false }: { enLaPortada?: boolean }) {
   const conSesion = visitante === "con-sesion";
   const href = (e: (typeof ENLACES)[number]) => (e.esRuta || enLaPortada ? e.href : `/${e.href}`);
 
+  // El interruptor de tema. Arranca en `null` y lo resuelve el efecto por la misma razón que
+  // la sesión: el servidor no sabe qué tema puso el guion de arranque, así que pintarlo en el
+  // primer render rompe la hidratación. Mientras no lo sepa, no dibuja ningún icono.
+  const [tema, setTema] = useState<"light" | "dark" | null>(null);
+  useEffect(() => {
+    setTema(document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
+  }, []);
+  function cambiarTema() {
+    const siguiente = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", siguiente);
+    try {
+      localStorage.setItem("conversia_theme", siguiente);
+    } catch {
+      /* ventana privada: el tema vale para esta visita y no se guarda */
+    }
+    setTema(siguiente);
+  }
+  const interruptor = tema ? (
+    <button
+      type="button"
+      className="lp-tema"
+      onClick={cambiarTema}
+      aria-label={tema === "dark" ? "Cambiar a tema claro" : "Cambiar a tema oscuro"}
+      title={tema === "dark" ? "Tema claro" : "Tema oscuro"}
+    >
+      {tema === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+    </button>
+  ) : null;
+
   return (
     <>
       <header className="lp-nav">
@@ -59,6 +88,11 @@ export function Cabecera({ enLaPortada = false }: { enLaPortada?: boolean }) {
             </a>
           ))}
         </nav>
+        {/* UN solo interruptor, no uno por tamaño de pantalla: dos botones con la misma
+            etiqueta son dos controles para un lector de pantalla aunque el CSS esconda uno.
+            El hueco se mueve con `margin-left:auto` y queda al lado de los botones en
+            escritorio y al lado de la hamburguesa en el teléfono. */}
+        <span className="lp-tema-slot">{interruptor}</span>
         <div className="lp-nav-cta">
           {conSesion ? (
             <a href="/inicio" className="lp-btn">

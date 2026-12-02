@@ -11,6 +11,11 @@
 
 :root {
   /* Modo CLARO (porcelana luminosa cálida) — valores canónicos CONVERSIA_DISENO.md §2. */
+  /* `color-scheme` es lo único que entienden los controles NATIVOS del navegador: la pista de
+     un deslizador, la barra de scroll, el relleno automático de un campo y el calendario de un
+     `input type=date`. Sin esto, el deslizador de la calculadora se pintaba con pista NEGRA
+     sobre la página clara, que es lo que delató que faltaba. */
+  color-scheme: light;
   --bg: linear-gradient(176deg, #fbfaf7 0%, #f4f2ec 60%, #efede6 100%);
   --bg-tint: #f4f2ec;
   --surface: rgba(255, 255, 255, 0.74);
@@ -29,6 +34,7 @@
 
 [data-theme="dark"] {
   /* Modo OSCURO (grafito azulado profundo, jamás #000) — canónicos §2. */
+  color-scheme: dark;
   --bg: linear-gradient(176deg, #0d1016 0%, #090b0f 55%, #07080b 100%);
   --bg-tint: #0e1420;
   --surface: rgba(255, 255, 255, 0.04); /* vidrio esmerilado */
@@ -545,13 +551,18 @@ body::after {
    de un `<style>` de un .tsx (que es exactamente cómo se perdieron).
    ═══════════════════════════════════════════════════════════════════════════════════════ */
 .lp { --lp-max: 1120px; color: var(--ink); overflow-x: hidden; }
-/* Los enlaces heredan el color del texto que los rodea… MENOS los que son botones, y la
-   excepción no es cosmética: `.lp a` (0,1,1) le gana a `.lp-btn` (0,1,0), así que dentro del
-   bloque de cierre —que fija `color: var(--acc-ink)` para su titular— el enlace del botón
-   heredaba ese color, que es EXACTAMENTE el fondo de `.lp-btn-invert`. El botón principal de
-   la portada, "Crear mi asistente gratis", se servía como una pastilla negra sin texto
-   visible. Lo vigila `publico-estilos.test.ts`. */
-.lp a:not(.lp-btn):not(.lp-ghost) { color: inherit; }
+/* Los enlaces heredan el color del texto que los rodea, pero como VALOR POR DEFECTO: va en
+   `:where()`, que no suma especificidad, así que cualquier regla posterior le gana con solo
+   nombrarla.
+   No es cosmético. `.lp a` (0,1,1) le ganaba a `.lp-btn` (0,1,0), así que dentro del bloque de
+   cierre —que fija `color: var(--acc-ink)` para su titular— el enlace del botón heredaba ese
+   color, que es EXACTAMENTE el fondo de `.lp-btn-invert`: el botón principal de la portada,
+   "Crear mi asistente gratis", se servía como una pastilla negra sin texto visible.
+   Esquivarlo con `:not(.lp-btn):not(.lp-ghost)` arregló el botón y rompió lo siguiente: cada
+   `:not()` suma como una clase, así que la regla subía a (0,3,1) y pasaba a ganarle también a
+   `.lp-price-note a`, dejando los enlaces de párrafo del color del texto otra vez. Con
+   `:where()` no hay carrera de especificidad que correr. Lo vigila `e2e/precios.spec.ts`. */
+:where(.lp a) { color: inherit; }
 .lp .display-italic { font-style: italic; }
 .lp-accent { color: var(--acc-deep); }
 
@@ -561,8 +572,8 @@ body::after {
 .lp-links { display: flex; gap: 22px; margin-left: 18px; }
 .lp-links a { font-size: 14px; text-decoration: none; color: var(--ink-dim); }
 .lp-links a:hover { color: var(--ink); }
-.lp-nav-cta { margin-left: auto; display: flex; align-items: center; gap: 12px; }
-.lp-burger { display: none; margin-left: auto; background: none; border: none; color: var(--ink); cursor: pointer; }
+.lp-nav-cta { margin-left: 12px; display: flex; align-items: center; gap: 12px; }
+.lp-burger { display: none; margin-left: 10px; background: none; border: none; color: var(--ink); cursor: pointer; }
 .lp-mobile { position: sticky; top: 56px; z-index: 29; display: flex; flex-direction: column; gap: 4px; padding: 10px 16px 16px; background: var(--surface-solid); border-bottom: 1px solid var(--hairline); }
 .lp-mobile a { padding: 10px; text-decoration: none; color: var(--ink); border-radius: 10px; }
 
@@ -575,6 +586,13 @@ body::after {
 .lp-ghost:hover { border-color: var(--acc); color: var(--acc-deep); }
 .lp-ghost-lg { padding: 13px 22px; font-size: 15px; border-radius: 14px; }
 .lp-full { width: 100%; justify-content: center; margin-top: auto; }
+
+/* Interruptor de tema. En el telefono va FUERA del menu, al lado de la hamburguesa: es lo
+   primero que alguien toca si la pagina le llega del color que no lee bien, y escondido
+   detras de un menu no existe. */
+.lp-tema { display: inline-grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; border: 1px solid var(--line); background: transparent; color: var(--ink-dim); cursor: pointer; transition: color .15s, border-color .15s; }
+.lp-tema:hover { color: var(--acc-deep); border-color: var(--acc); }
+.lp-tema-slot { margin-left: auto; display: inline-flex; align-items: center; }
 
 /* HERO */
 .lp-hero { position: relative; padding: clamp(40px,7vw,90px) clamp(16px,4vw,40px) clamp(30px,5vw,60px); max-width: var(--lp-max); margin: 0 auto; }
@@ -597,7 +615,10 @@ body::after {
 /* Teléfono */
 .lp-hero-visual { display: flex; justify-content: center; }
 .lp-phone { position: relative; width: 300px; max-width: 86vw; background: var(--surface-solid); border: 1px solid var(--line); border-radius: 36px; padding: 14px 12px; box-shadow: 0 30px 70px -30px rgba(0,0,0,.45); }
-.lp-phone-notch { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); width: 110px; height: 22px; background: var(--line); border-radius: 0 0 14px 14px; }
+/* La muesca es parte del APARATO, no de la interfaz: pintada con `--line` quedaba de un gris
+   translucido sobre la cabecera verde del chat, o sea una mancha. En oscuro se disimulaba; en
+   claro saltaba a la vista. */
+.lp-phone-notch { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); width: 110px; height: 22px; background: color-mix(in srgb, var(--acc-deep) 45%, #05080a); border-radius: 0 0 14px 14px; z-index: 1; }
 .lp-chat { border-radius: 24px; overflow: hidden; background: color-mix(in srgb, var(--acc) 7%, var(--surface-solid)); }
 .lp-chat-top { display: flex; align-items: center; gap: 10px; padding: 26px 14px 12px; background: var(--acc-deep); color: var(--acc-ink); }
 .lp-chat-av { width: 34px; height: 34px; border-radius: 50%; background: color-mix(in srgb, var(--acc-ink) 25%, transparent); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
@@ -641,8 +662,11 @@ body::after {
 .lp-step h3 { font-size: 18px; margin: 16px 0 6px; } .lp-step p { margin: 0; font-size: 14px; color: var(--ink-dim); line-height: 1.55; }
 
 /* Funciones */
-.lp-feats { display: grid; grid-template-columns: repeat(3,1fr); gap: 18px; }
-.lp-feat { padding: 24px 22px; }
+/* Flex y no rejilla a proposito: la lista tiene 6 o 7 tarjetas segun si Meta ya aprobo el
+   multicanal, y con 7 en una rejilla de tres columnas la ultima quedaba huerfana pegada a la
+   izquierda. Asi la fila incompleta queda CENTRADA y se ve intencional con cualquier numero. */
+.lp-feats { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; }
+.lp-feat { flex: 1 1 288px; max-width: calc(33.3333% - 12px); padding: 24px 22px; }
 .lp-feat-ic { width: 46px; height: 46px; border-radius: 13px; background: var(--acc-dim); color: var(--acc-deep); display: grid; place-items: center; }
 .lp-feat h3 { font-size: 17px; margin: 15px 0 6px; } .lp-feat p { margin: 0; font-size: 14px; color: var(--ink-dim); line-height: 1.55; }
 
@@ -721,7 +745,8 @@ body::after {
   .lp-hero-grid, .lp-split { grid-template-columns: 1fr; }
   .lp-hero-visual { order: -1; }
   .lp-strip { grid-template-columns: repeat(2,1fr); }
-  .lp-steps, .lp-feats, .lp-price-grid { grid-template-columns: 1fr; }
+  .lp-steps, .lp-price-grid { grid-template-columns: 1fr; }
+  .lp-feat { max-width: none; flex-basis: 100%; }
   .lp-footer-grid { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 680px) {
@@ -755,6 +780,28 @@ body::after {
    la recarga se va solo al borde derecho de la tarjeta como si fuera otra cosa. */
 .lp-price .lp-check-texto li { display: block; position: relative; padding-left: 19px; line-height: 1.5; }
 .lp-price .lp-check-texto li::before { content: "✓"; position: absolute; left: 0; top: 0; color: var(--ok); font-weight: 700; }
+
+/* ---- la grafica de planes (portada y /precios) ---- */
+/* Barras de CSS: ni librería de gráficos ni un pixel descargado. Los colores salen de los
+   tokens, asi que la misma grafica sirve en claro y en Nocturna. */
+.lp-grafica { margin: 0; padding: 22px clamp(16px,3vw,26px); max-width: 760px; margin-inline: auto; }
+.lp-grafica-titulo { font-size: 15px; font-weight: 650; color: var(--ink); margin: 0 0 16px; }
+.lp-grafica-filas { list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; }
+.lp-g-fila { display: grid; grid-template-columns: minmax(74px,auto) 1fr auto; gap: 3px 12px; align-items: center; }
+.lp-g-nombre { font-size: 13.5px; font-weight: 600; }
+.lp-g-pista { height: 12px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 8%, transparent); overflow: hidden; }
+.lp-g-barra { display: block; height: 100%; border-radius: 999px; background: color-mix(in srgb, var(--ink) 26%, transparent); }
+.lp-g-mejor .lp-g-barra { background: linear-gradient(90deg, var(--acc-deep), var(--acc)); }
+.lp-g-valor { font-size: 14.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.lp-g-mejor .lp-g-valor { color: var(--acc-deep); }
+.lp-g-pie { grid-column: 2 / -1; font-size: 12px; color: var(--ink-dim); }
+.lp-g-ahorro { color: var(--acc-deep); font-weight: 650; }
+.lp-grafica-nota { margin: 16px 0 0; font-size: 12.5px; color: var(--ink-dim); }
+
+/* ---- /precios: la barra proporcional dentro de la calculadora ---- */
+.lp-calc-pista { grid-column: 1 / -1; height: 8px; border-radius: 999px; margin: 6px 0 2px; background: color-mix(in srgb, var(--ink) 8%, transparent); overflow: hidden; }
+.lp-calc-pista > span { display: block; height: 100%; border-radius: 999px; background: color-mix(in srgb, var(--ink) 26%, transparent); }
+.lp-calc-row.on .lp-calc-pista > span { background: linear-gradient(90deg, var(--acc-deep), var(--acc)); }
 
 /* ---- /precios: la calculadora ---- */
 .lp-calc { max-width: 760px; margin: 0 auto; padding: 24px clamp(16px,3vw,26px); }
