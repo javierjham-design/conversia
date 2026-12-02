@@ -157,7 +157,6 @@ export function NotificationsSettings() {
           {msg ? <p style={{ margin: "12px 0 0", fontSize: 13, color: "var(--ink)" }}>{msg}</p> : null}
         </>
       )}
-      <style>{`.lp-spin { animation: lpspin 1s linear infinite; } @keyframes lpspin { to { transform: rotate(360deg); } }`}</style>
     </div>
   );
 }

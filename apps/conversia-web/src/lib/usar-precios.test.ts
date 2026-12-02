@@ -126,3 +126,28 @@ describe("el respaldo de precio no puede volver por la ventana", () => {
     expect(src).not.toContain("BASE_RESPALDO");
   });
 });
+
+describe("la portada tampoco escribe el NOMBRE del plan", () => {
+  /** El fuente sin comentarios: un comentario que nombra un plan viejo no lo anuncia. */
+  const sinComentarios = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+  const portada = sinComentarios(readFileSync(resolve(__dirname, "..", "app", "landing.tsx"), "utf8"));
+
+  it("el nombre del plan de entrada sale del catálogo", () => {
+    // Un nombre de plan es un dato del catálogo, igual que su precio. La portada lo tenía
+    // escrito como «Base» y v3 lo renombró a «Mensual»: la página que vende el plan lo
+    // llamaba distinto que el checkout, `/precios` y el correo de cobro.
+    expect(derivarPrecios({ ...CREDITOS, name: "Mensual" }, []).baseName).toBe("Mensual");
+    expect(derivarPrecios(null, []).baseName).toBeNull();
+  });
+
+  it("y la tarjeta lo lee de ahí, no lo escribe", () => {
+    expect(portada).toMatch(/<h3 className="display">\{baseName/);
+    expect(portada, "hay un nombre de plan escrito a mano en la portada").not.toMatch(/>\s*Base\s*</);
+  });
+
+  it("cada recarga se muestra CON SU PLAN", () => {
+    // Las tres recargas son de 400 créditos y dos cuestan lo mismo: sin el nombre del plan,
+    // la lista son dos filas idénticas y una más barata sin explicación.
+    expect(portada).toMatch(/Plan \{x\.name\}/);
+  });
+});

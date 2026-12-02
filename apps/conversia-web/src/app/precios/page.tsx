@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { leerCatalogo } from "@/lib/precios-servidor";
-import { clp, derivarPrecios } from "@/lib/precios-nucleo";
+import { clp, derivarPrecios, porMesQueSePuedeAnunciar } from "@/lib/precios-nucleo";
+import { Cabecera } from "@/components/publico/Cabecera";
+import { Pie } from "@/components/publico/Pie";
 import { ComprarPlan } from "./comprar-plan";
 import { Calculadora } from "./calculadora";
 
@@ -23,6 +25,24 @@ import { Calculadora } from "./calculadora";
  * **Ningún número está escrito acá.** Todos salen del catálogo activo (`/public/plans`), así que
  * esta página dice la verdad del modelo que esté encendido y cambia sola el día que el dueño
  * corra `creditos-golive.mjs`. Si la lectura falla, se muestra sin precios en vez de inventarlos.
+ *
+ * ## La página se servía SIN ESTILOS, y eso duró desde que se publicó
+ *
+ * Usaba las clases de la portada —`lp-section`, `lp-price-grid`, `lp-check`, `lp-sub`— pero esas
+ * reglas vivían dentro de un `<style>` de `landing.tsx`, o sea que solo existían EN la portada.
+ * En producción esta página se veía como lo que era: tres tarjetas de precios apiladas a lo
+ * ancho de la pantalla, sin rejilla, sin cabecera, sin pie y sin los enlaces legales. Encima
+ * usaba ocho veces un `lp-wrap` que no estaba definido en ninguna parte. Ahora las reglas viven
+ * en `globals.css` (lo carga el layout RAÍZ, así que ninguna ruta se queda sin ellas) y la
+ * cabecera y el pie son los mismos componentes de la portada. Lo vigila
+ * `publico-estilos.test.ts`.
+ *
+ * ## El orden de la página
+ *
+ * Planes → calculadora → recargas → preguntas → invitación. Primero se ve QUÉ hay, después
+ * cuánto costaría con el volumen propio, y recién entonces de qué se trata una recarga: al
+ * revés, la recarga es un precio suelto sin contexto. Las secciones alternan fondo para que se
+ * lean como secciones y no como una lista larga.
  *
  * ## Sobre la bandera `CATALOGO_V3_PUBLICO` que pedía la especificación
  *
@@ -48,57 +68,78 @@ export default async function Precios() {
   const inicial = await leerCatalogo();
   const p = derivarPrecios(inicial?.base ?? null, inicial?.packs ?? [], inicial?.planes ?? null);
   const planes = p.planes;
-  const mensual = planes.find((x) => x.periodDays === 30) ?? null;
+  const recargaTipo = planes.find((x) => x.recarga)?.recarga ?? null;
 
   return (
-    <main className="lp">
-      <section className="lp-section">
-        <div className="lp-wrap" style={{ textAlign: "center" }}>
-          <span className="lp-eyebrow">Precios</span>
-          <h1 className="display">
-            Pagas por adelantado y <span className="display-italic lp-accent">eliges cuánto</span>.
-          </h1>
-          <p className="lp-sub">
-            Cada plan incluye créditos para que tu asistente atienda por WhatsApp. Mientras más tiempo pagas de una vez,
-            menos te cuesta el mes y más barata te sale la recarga si se te acaban antes.
-          </p>
-          {!p.desdeElServidor ? (
-            // Sin catálogo confirmado NO se muestran precios. Una página de precios vacía es
-            // honesta; un precio que el servidor no respaldó, no.
-            <p className="lp-price-note" style={{ marginTop: 24 }}>
-              Estamos actualizando los precios. Vuelve en un momento o{" "}
-              <a href="/crear">pruébalo gratis mientras tanto</a>.
-            </p>
-          ) : null}
-        </div>
-      </section>
+    <div className="lp">
+      <Cabecera />
 
-      {planes.length ? (
+      <main>
+        {/* ===================== ENCABEZADO Y PLANES ===================== */}
         <section className="lp-section lp-section-alt">
-          <div className="lp-wrap">
+          <div className="lp-head">
+            <span className="lp-eyebrow">Precios</span>
+            <h1 className="display">
+              Pagas por adelantado y <span className="display-italic lp-accent">eliges cuánto</span>.
+            </h1>
+            <p className="lp-sub">
+              Cada plan incluye créditos para que tu asistente atienda por WhatsApp. Mientras más tiempo pagas de una
+              vez, menos te cuesta el mes y más barata te sale la recarga si se te acaban antes.
+            </p>
+            {!p.desdeElServidor ? (
+              // Sin catálogo confirmado NO se muestran precios. Una página de precios vacía es
+              // honesta; un precio que el servidor no respaldó, no.
+              <p className="lp-price-note">
+                Estamos actualizando los precios. Vuelve en un momento o{" "}
+                <a href="/crear">pruébalo gratis mientras tanto</a>.
+              </p>
+            ) : null}
+          </div>
+
+          {/* ===================== LOS TRES PLANES ===================== */}
+          {/* En la MISMA sección que el titular: separadas, el relleno de una y el de la otra
+              sumaban casi una pantalla de vacío entre «Pagas por adelantado» y las tarjetas. */}
+          {planes.length ? (
             <div className="lp-price-grid">
               {planes.map((plan) => {
                 const ahorro = plan.ahorroVsMensual;
-                const alDia = plan.creditos != null && plan.periodDays > 0 ? Math.round(plan.creditos / plan.periodDays) : null;
+                const alDia =
+                  plan.creditos != null && plan.periodDays > 0 ? Math.round(plan.creditos / plan.periodDays) : null;
                 return (
                   <div key={plan.code} className={plan.destacado ? "lp-price card lp-price-feat" : "lp-price card"}>
+                    {/* Las TRES tarjetas llevan cartel. Con cartel en una sola, los títulos
+                        arrancaban a dos alturas distintas y la rejilla se veía desarmada; y el
+                        texto sale del período, no escrito a mano por plan. */}
                     {plan.destacado ? (
-                      <span className="lp-price-tag">
-                        Más conveniente{ahorro ? ` · ahorras ${clp(ahorro)}` : ""}
+                      <span className="lp-price-tag">Más conveniente{ahorro ? ` · ahorras ${clp(ahorro)}` : ""}</span>
+                    ) : (
+                      <span className="lp-price-tag lp-price-tag-plain">
+                        {plan.meses > 1 ? `Cada ${plan.meses} meses` : "Mes a mes"}
                       </span>
-                    ) : null}
+                    )}
                     <h3 className="display">{plan.name}</h3>
                     <p className="lp-price-amount display">{plan.precio}</p>
-                    <p className="lp-price-note">
-                      por {plan.periodDays} días
-                      {/* «menos de $25.000 al mes» y NUNCA «$24.990»: ese era el precio de un plan
-                          que ya no existe, y escribirlo haría pensar que sigue a la venta. */}
-                      {plan.meses > 1 ? <> · menos de {clp(Math.ceil(plan.porMesEquivalente / 1000) * 1000)} al mes</> : null}
-                    </p>
-                    <ul className="lp-check">
+                    <p className="lp-price-note">por {plan.periodDays} días, de una vez</p>
+                    {/* El «al mes» SOLO cuando el plan de verdad sale más barato que pagar el
+                        mismo tiempo mes a mes. El bimestral cuesta $10 MÁS que dos mensuales (es
+                        el señuelo, a propósito) y anunciarle un «menos de $35.000 al mes» al lado
+                        de un mensual de $34.990 lo hacía ver más barato que el plan al que pierde.
+                        Por eso la condición es el ahorro y no el período.
+                        La cifra va redondeada hacia arriba al mil: «menos de $25.000 al mes» y
+                        NUNCA «$24.990», que era el precio de un plan que ya no existe y escribirlo
+                        haría pensar que sigue a la venta.
+                        El párrafo se dibuja igual aunque esté vacío: reserva su línea y así las
+                        tres tarjetas alinean las listas en vez de arrancar a distinta altura. */}
+                    <p className="lp-price-por-mes">{porMesQueSePuedeAnunciar(plan)}</p>
+                    <ul className="lp-check lp-check-texto">
                       <li>
                         <b>{plan.creditos?.toLocaleString("es-CL")}</b> créditos incluidos
-                        {plan.conversaciones ? <> · ≈ {plan.conversaciones.toLocaleString("es-CL")} conversaciones</> : null}
+                        {plan.conversaciones ? (
+                          <>
+                            {" "}
+                            · ≈ {plan.conversaciones.toLocaleString("es-CL")} conversaciones
+                          </>
+                        ) : null}
                       </li>
                       <li>
                         Válidos los {plan.periodDays} días del período
@@ -112,82 +153,105 @@ export default async function Precios() {
                       ) : null}
                       <li>Renovación automática: la cancelas cuando quieras antes del siguiente período</li>
                     </ul>
-                    <ComprarPlan planCode={plan.code} planName={plan.name} consentTexto={plan.consentTexto ?? null} />
-                    <a href="/crear" className="lp-ghost lp-full" style={{ marginTop: 8 }}>
-                      Probar gratis primero
-                    </a>
+                    <div className="lp-price-foot">
+                      <ComprarPlan planCode={plan.code} planName={plan.name} consentTexto={plan.consentTexto ?? null} />
+                    </div>
                   </div>
                 );
               })}
             </div>
+          ) : null}
 
-            <p className="lp-price-note" style={{ marginTop: 28, textAlign: "center" }}>
-              Estos son todos los planes que hay. No vendemos paquetes de volumen: lo que cambia entre uno y otro es
-              cuánto tiempo pagas por adelantado.
+          {/* UNA invitación a probar, no una por tarjeta: el botón «probar gratis» repetido
+              tres veces debajo de tres botones de pago era la mitad del desorden. */}
+          {planes.length ? (
+            <p className="lp-cierre">
+              Estos son todos los planes que hay: no vendemos paquetes de volumen, lo que cambia es cuánto tiempo pagas
+              por adelantado. ¿Prefieres verlo antes? <a href="/crear">Armas tu asistente gratis</a> con{" "}
+              {p.pruebaGratis} créditos de prueba y sin tarjeta.
             </p>
-          </div>
+          ) : null}
         </section>
-      ) : null}
 
-      {/* M3.7 — LA CALCULADORA. Va DESPUÉS de los planes y ANTES de las recargas: primero se ve
-          qué hay, después cuánto costaría con el volumen propio, y recién entonces de qué se
-          trata una recarga. Al revés, la recarga es un precio suelto sin contexto.
-          Los planes le llegan ya derivados del catálogo: ningún número se escribe en el
-          componente, y si el catálogo no se pudo leer la calculadora no se dibuja. */}
-      {planes.length > 0 ? (
-        <Calculadora
-          planes={planes.map((x) => ({
-            code: x.code,
-            name: x.name,
-            priceClp: x.priceClp,
-            periodDays: x.periodDays,
-            creditos: x.creditos ?? 0,
-            recarga: x.recarga ? { code: x.recarga.code, credits: x.recarga.credits, priceClp: x.recarga.priceClp } : null,
-          }))}
-        />
-      ) : null}
+        {/* ===================== LA CALCULADORA ===================== */}
+        {/* Los planes le llegan ya derivados del catálogo: ningún número se escribe en el
+            componente, y si el catálogo no se pudo leer la calculadora no se dibuja. */}
+        {planes.length > 0 ? (
+          <Calculadora
+            planes={planes.map((x) => ({
+              code: x.code,
+              name: x.name,
+              priceClp: x.priceClp,
+              periodDays: x.periodDays,
+              creditos: x.creditos ?? 0,
+              recarga: x.recarga
+                ? { code: x.recarga.code, credits: x.recarga.credits, priceClp: x.recarga.priceClp }
+                : null,
+            }))}
+          />
+        ) : null}
 
-      {/* LAS RECARGAS, una fila por plan. Son todas del mismo tamaño y lo único que cambia es el
-          precio según el plan: ponerlas juntas es lo que hace entender el argumento del
-          trimestral sin tener que explicarlo. */}
-      {planes.some((x) => x.recarga) ? (
-        <section className="lp-section">
-          <div className="lp-wrap">
-            <h2 className="display">Si se te acaban los créditos</h2>
-            <p className="lp-sub">
-              Recargas {planes.find((x) => x.recarga)?.recarga?.credits.toLocaleString("es-CL")} créditos cuando quieras.
-              El precio depende de tu plan:
-            </p>
-            <ul className="lp-check">
+        {/* ===================== LAS RECARGAS ===================== */}
+        {/* Una tarjeta por plan. Son todas del mismo tamaño y lo único que cambia es el precio
+            según el plan: ponerlas lado a lado es lo que hace entender el argumento del
+            trimestral sin tener que explicarlo. */}
+        {recargaTipo ? (
+          <section className="lp-section lp-section-alt">
+            <div className="lp-head">
+              <span className="lp-eyebrow">Recargas</span>
+              <h2 className="display">
+                Si se te acaban los <span className="display-italic lp-accent">créditos</span>
+              </h2>
+              <p className="lp-sub">
+                Recargas {recargaTipo.credits.toLocaleString("es-CL")} créditos cuando quieras. El precio depende de tu
+                plan:
+              </p>
+            </div>
+            <div className="lp-recargas">
               {planes
                 .filter((x) => x.recarga)
-                .map((x) => (
-                  <li key={x.code}>
-                    Plan {x.name}: <b>{clp(x.recarga!.priceClp)}</b> por {x.recarga!.credits.toLocaleString("es-CL")} créditos
-                  </li>
-                ))}
-            </ul>
-            <p className="lp-price-note">
+                .map((x) => {
+                  const rec = x.recarga!;
+                  // `conv()` puede dar 0 con un catálogo raro, y dividir por eso imprimiría
+                  // "Infinity pesos por conversación" en la página de precios.
+                  const conversaciones = p.conv(rec.credits);
+                  return (
+                    <div key={x.code} className={x.destacado ? "lp-recarga card lp-price-feat" : "lp-recarga card"}>
+                      <p className="lp-recarga-plan">Plan {x.name}</p>
+                      <p className="lp-recarga-precio display">{clp(rec.priceClp)}</p>
+                      <p className="lp-recarga-det">
+                        por {rec.credits.toLocaleString("es-CL")} créditos
+                        {conversaciones > 0 ? <> · {clp(rec.priceClp / conversaciones)} por conversación</> : null}
+                      </p>
+                    </div>
+                  );
+                })}
+            </div>
+            <p className="lp-cierre">
               Puedes dejar la recarga automática encendida para que tu asistente no se corte. Tiene un tope mensual que
               tú eliges, y la apagas cuando quieras.
             </p>
-          </div>
-        </section>
-      ) : null}
+          </section>
+        ) : null}
 
-      <section className="lp-section lp-section-alt">
-        <div className="lp-wrap">
-          <h2 className="display">Preguntas</h2>
-          <div style={{ display: "grid", gap: 20, marginTop: 20 }}>
+        {/* ===================== PREGUNTAS ===================== */}
+        <section className="lp-section">
+          <div className="lp-head">
+            <span className="lp-eyebrow">Preguntas</span>
+            <h2 className="display">
+              Lo que todos <span className="display-italic lp-accent">se preguntan</span>
+            </h2>
+          </div>
+          <div className="lp-qa">
             <Pregunta q="¿Qué pasa con los créditos que no uso?">
               Los créditos incluidos valen por el período que pagaste. Lo que no uses no se acumula para el siguiente:
               el cupo es del período que compraste.
             </Pregunta>
             <Pregunta q="¿Y si se me acaban antes de terminar el período?">
-              Recargas {planes.find((x) => x.recarga)?.recarga?.credits.toLocaleString("es-CL") ?? "400"} créditos al
-              precio de tu plan, o dejas la recarga automática encendida con un tope mensual que tú fijas. Tu asistente
-              nunca se corta de golpe: antes de quedarte en cero te avisamos, y hay un saldo de cortesía para que
-              alcances a reaccionar.
+              Recargas {recargaTipo ? recargaTipo.credits.toLocaleString("es-CL") : "más"} créditos al precio de tu
+              plan, o dejas la recarga automática encendida con un tope mensual que tú fijas. Tu asistente nunca se
+              corta de golpe: antes de quedarte en cero te avisamos, y hay un saldo de cortesía para que alcances a
+              reaccionar.
             </Pregunta>
             <Pregunta q="¿Los mensajes de WhatsApp están incluidos?">
               {/* Es lo que más reclamos evita: el cliente recibe DOS cobros y hasta ahora solo
@@ -208,19 +272,32 @@ export default async function Precios() {
               ya pagaste hasta que se termine.
             </Pregunta>
           </div>
-        </div>
-      </section>
-    </main>
+        </section>
+
+        {/* ===================== INVITACIÓN FINAL ===================== */}
+        <section className="lp-cta">
+          <div className="lp-cta-inner">
+            <h2 className="display">
+              Pruébalo con tus clientes de verdad. <span className="display-italic">Después eliges plan.</span>
+            </h2>
+            <p>Armas tu asistente en minutos y lo conectas a tu WhatsApp. Sin tarjeta y sin contrato.</p>
+            <a href="/crear" className="lp-btn lp-btn-lg lp-btn-invert">
+              Crear mi asistente gratis
+            </a>
+          </div>
+        </section>
+      </main>
+
+      <Pie />
+    </div>
   );
 }
 
 function Pregunta({ q, children }: { q: string; children: React.ReactNode }) {
   return (
     <div>
-      <h3 style={{ fontSize: 16, margin: "0 0 6px" }}>{q}</h3>
-      <p className="lp-sub" style={{ margin: 0, fontSize: 14.5 }}>
-        {children}
-      </p>
+      <h3>{q}</h3>
+      <p>{children}</p>
     </div>
   );
 }

@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "test:e2e:pwa": "playwright test pwa admin-login aviso-cookies canales-reporte convi-historial chat-medios"
+    "test:e2e:pwa": "playwright test pwa admin-login aviso-cookies canales-reporte convi-historial chat-medios precios"
   },
   "dependencies": {
     "@simplewebauthn/browser": "^13.3.0",
