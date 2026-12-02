@@ -93,6 +93,9 @@ export function Calculadora({ planes }: { planes: PlanParaCalcular[] }) {
           step={1}
           value={cuantos}
           onChange={(e) => setCuantos(Number(e.target.value))}
+          // La pista nativa no sabe en qué valor va el deslizador, así que el relleno viaja
+          // como variable y el degradado del CSS la usa como punto de corte.
+          style={{ ["--relleno" as string]: `${tope > 1 ? Math.round(((cuantos - 1) / (tope - 1)) * 100) : 0}%` } as React.CSSProperties}
         />
         <div className="lp-calc-escala">
           <span>1</span>

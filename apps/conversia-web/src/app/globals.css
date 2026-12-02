@@ -808,7 +808,20 @@ body::after {
 .lp-calc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; }
 .lp-calc-head p { margin: 0; font-size: 14.5px; }
 .lp-calc-n { font-size: clamp(26px,4vw,34px); font-weight: 650; color: var(--acc-deep); font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap; }
-.lp-calc input[type="range"] { display: block; width: 100%; margin: 14px 0 0; accent-color: var(--acc); }
+/* El deslizador se dibuja ENTERO con los tokens. Con el control nativo, Chromium pinta la
+   pista por su cuenta y en la pagina clara salia casi NEGRA —ni `accent-color` ni
+   `color-scheme` se la quitan—, que es lo que delataba que la seccion no estaba terminada.
+   El relleno viaja como variable (`--relleno`) porque `::-webkit-slider-runnable-track` no
+   sabe en que valor va el input. */
+.lp-calc input[type="range"] { display: block; width: 100%; height: 22px; margin: 12px 0 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; }
+.lp-calc input[type="range"]::-webkit-slider-runnable-track { height: 6px; border-radius: 999px; background: linear-gradient(90deg, var(--acc) var(--relleno, 0%), color-mix(in srgb, var(--ink) 13%, transparent) var(--relleno, 0%)); }
+.lp-calc input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; margin-top: -7px; border-radius: 50%; background: var(--acc-deep); border: 3px solid var(--surface-solid); box-shadow: 0 1px 5px rgba(0,0,0,.28); }
+.lp-calc input[type="range"]::-moz-range-track { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 13%, transparent); }
+.lp-calc input[type="range"]::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--acc); }
+.lp-calc input[type="range"]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 50%; background: var(--acc-deep); border: 3px solid var(--surface-solid); }
+.lp-calc input[type="range"]:focus-visible { outline: none; }
+.lp-calc input[type="range"]:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--acc-deep); outline-offset: 2px; }
+.lp-calc input[type="range"]:focus-visible::-moz-range-thumb { outline: 2px solid var(--acc-deep); outline-offset: 2px; }
 .lp-calc-escala { display: flex; justify-content: space-between; margin: 4px 0 0; font-size: 11.5px; color: var(--ink-dim); }
 .lp-calc-rows { display: grid; gap: 9px; margin: 22px 0 0; }
 .lp-calc-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 14px; align-items: baseline; padding: 13px 15px; border: 1px solid var(--line); border-radius: 13px; }
