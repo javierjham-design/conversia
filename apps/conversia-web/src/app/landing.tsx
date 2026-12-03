@@ -279,6 +279,11 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
             </div>
           )}
         </div>
+        {/* El camino a /precios bajo las tarjetas: ahí están los tres planes, la calculadora y las
+            recargas (la tarjeta "Recarga" que hacía de enlace se fue de la portada). */}
+        <p className="lp-price-note" style={{ textAlign: "center", marginTop: 18 }}>
+          ¿Quieres compararlos? <a href="/precios">Mira los tres planes, la calculadora y las recargas</a>.
+        </p>
         {/* La portada mostraba UN precio y un enlace; los otros dos planes —incluido el
             trimestral, que es el que financia la pauta— no aparecían por ninguna parte. La
             gráfica los pone a los tres sin repetir las tarjetas de `/precios`. */}

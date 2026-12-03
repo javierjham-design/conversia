@@ -24,4 +24,8 @@ regexes = [
   # JWT forjado a propósito (firma="firma-invalida") del arnés de seguridad del sim:
   # se usa para probar que un token inválido devuelve 401. NO es un secreto real.
   '''firma-invalida''',
+  # Tokens del Flow DE JUGUETE del sim (tools/sim/mock-flow.mjs): `simtok.` + base64 de un JSON
+  # de prueba ({commerceOrder, amount, status}). Las pruebas del link de pago exacto los usan
+  # para reproducir el token corrompido por el modelo. NO son secretos: no existen en Flow.
+  '''simtok\.[A-Za-z0-9_-]+''',
 ]
