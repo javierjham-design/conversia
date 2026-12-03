@@ -1,3 +1,4 @@
+import { conHerramientasDeAtencion, negocioAgenda } from "@conversia/database";
 import type { AIToolSpec, AssistantAction } from "@conversia/types";
 import { ESTADOS_DE_SUSCRIPCION_VIVA, evaluarVigencia, fetchWebPageText, ritmoDelPeriodo } from "@conversia/agents";
 import type { PrismaService } from "../prisma.service";
@@ -13,6 +14,7 @@ import { runQaBattery, type QaResult } from "../agents/agent-qa";
 import { defaultAgentModel } from "../agents/model-policy";
 import {
   accionesParaPaso,
+  bloquesDelProfesional,
   construirHorario,
   diagnosticarCuenta,
   diagnosticarCanal,
@@ -1919,7 +1921,7 @@ export async function runSetupTool(
     const { hours, descartados } = construirHorario(tramos);
     // El horario es el punto del paso: un profesional sin horario no genera NINGUNA hora
     // ofrecible, y el checklist lo seguiría contando como pendiente sin decir por qué.
-    const workingHours = Object.entries(hours).flatMap(([dia, lista]) => lista.map((t) => ({ day: dia, start: t.from, end: t.to })));
+    const workingHours = bloquesDelProfesional(hours);
     if (!workingHours.length) {
       return { content: `Necesito el horario de ${nombre} para que el asistente pueda ofrecer sus horas${descartados.length ? ` (no entendí: ${descartados.join("; ")})` : ""}.`, isError: true };
     }
@@ -1927,7 +1929,7 @@ export async function runSetupTool(
     const created = await prisma.withTenant(ctx.organizationId, async (tx) => {
       const dup = await tx.professional.findFirst({ where: { name: { equals: nombre, mode: "insensitive" }, active: true }, select: { id: true } });
       if (dup) return null;
-      return tx.professional.create({
+      const nuevo = await tx.professional.create({
         data: {
           organizationId: ctx.organizationId,
           name: nombre,
@@ -1937,6 +1939,10 @@ export async function runSetupTool(
         },
         select: { id: true },
       });
+      // El "Recurso de ejemplo" que siembra el paquete del rubro se retira apenas hay una persona
+      // de verdad: si no, en el panel y en la agenda conviven el ejemplo y el real.
+      await tx.professional.updateMany({ where: { active: true, id: { not: nuevo.id }, meta: { path: ["isExample"], equals: true } }, data: { active: false } });
+      return nuevo;
     });
     if (!created) return { content: `Ya tienes a "${nombre}" cargado. Si quieres cambiarle el horario, dímelo.`, isError: true };
     await audit(prisma, ctx, "assistant.create_professional", "professional", created.id, { nombre, workingHours });
@@ -1990,6 +1996,7 @@ export async function runSetupTool(
     // la plantilla: una plantilla vieja con un modelo caro le cambiaría el costo al cliente.
     const model = await defaultAgentModel();
     const basePrompt = plantilla?.systemPrompt?.trim() || DEFAULT_PROMPT;
+    const agendaDelNegocio = negocioAgenda(await readSettings(prisma, ctx.organizationId));
     const systemPrompt = comoAtiende ? `${basePrompt}\n\nINDICACIONES DEL NEGOCIO:\n${comoAtiende}` : basePrompt;
     const created = await prisma.withTenant(ctx.organizationId, async (tx) => {
       let slug = slugify(nombre) || "asistente";
@@ -2009,7 +2016,9 @@ export async function runSetupTool(
           status: "DRAFT",
           systemPrompt,
           config: { ...prevConfig, model, maxTokens: 400, maxToolRounds: 5, language: "es" } as object,
-          tools: (Array.isArray(plantilla?.tools) ? plantilla.tools : ["getServices", "getServicePrice", "searchKnowledgeBase", "transferToHuman"]) as object,
+          // Con las herramientas para ATENDER (y agendar, si el negocio agenda): las plantillas de
+          // rubro solo traían las del modo dueño y el asistente salía sin poder ver horas.
+          tools: conHerramientasDeAtencion(Array.isArray(plantilla?.tools) ? plantilla.tools : [], agendaDelNegocio) as object,
           changelog: "Creado por el copiloto de montaje",
           createdById: ctx.userId,
         },
@@ -2261,12 +2270,12 @@ export async function runSetupTool(
     const datos: Record<string, unknown> = {};
     if (p.data.nombre) datos.name = p.data.nombre;
     if (p.data.especialidad !== undefined) datos.specialty = p.data.especialidad || null;
-    let horarioNuevo: { day: string; start: string; end: string }[] | null = null;
+    let horarioNuevo: { day: number; start: string; end: string }[] | null = null;
     let descartados: string[] = [];
     if (p.data.tramos) {
       const { hours, descartados: d } = construirHorario(p.data.tramos as unknown as TramoEntrada[]);
       descartados = d;
-      horarioNuevo = Object.entries(hours).flatMap(([dia, lista]) => lista.map((t) => ({ day: dia, start: t.from, end: t.to })));
+      horarioNuevo = bloquesDelProfesional(hours);
       // Un horario que no se entendio NO se guarda vacio: dejaria al profesional sin ninguna
       // hora ofrecible y el checklist lo seguiria contando como pendiente, sin decir por que.
       if (!horarioNuevo.length) {
@@ -2276,10 +2285,13 @@ export async function runSetupTool(
     if (!Object.keys(datos).length && !horarioNuevo) return { content: "Dime que quieres cambiarle.", isError: true };
 
     await prisma.withTenant(ctx.organizationId, async (tx) => {
-      if (horarioNuevo) {
-        const actual = await tx.professional.findUnique({ where: { id: encontrado.id }, select: { meta: true } });
-        const meta = ((actual?.meta as Record<string, unknown> | null) ?? {}) as Record<string, unknown>;
-        datos.meta = { ...meta, workingHours: horarioNuevo } as object;
+      const actual = await tx.professional.findUnique({ where: { id: encontrado.id }, select: { meta: true } });
+      const meta = ((actual?.meta as Record<string, unknown> | null) ?? {}) as Record<string, unknown>;
+      // Editarlo es adoptarlo: un recurso de ejemplo que el dueño ajusta deja de ser de ejemplo
+      // (la agenda que ve el cliente excluye los de ejemplo).
+      if (horarioNuevo || meta.isExample === true) {
+        const { isExample: _ejemplo, ...resto } = meta;
+        datos.meta = { ...resto, ...(horarioNuevo ? { workingHours: horarioNuevo } : {}) } as object;
       }
       await tx.professional.update({ where: { id: encontrado.id }, data: datos });
     });

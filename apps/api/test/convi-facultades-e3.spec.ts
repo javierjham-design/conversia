@@ -312,7 +312,8 @@ describe("nada se inventa", () => {
     expect(r!.didWrite).toBe(true);
     const meta = escrito.find((e) => e.tabla === "professional")!.data.meta;
     expect(meta.type, "el resto del meta se conserva").toBe("persona");
-    expect(meta.workingHours).toEqual([{ day: "tue", start: "10:00", end: "14:00" }]);
+    // Día NÚMERO (2 = martes): con "tue" la agenda no le ofrecía ninguna hora (3-dic-2026).
+    expect(meta.workingHours).toEqual([{ day: 2, start: "10:00", end: "14:00" }]);
   });
 });
 

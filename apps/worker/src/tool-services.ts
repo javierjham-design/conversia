@@ -18,8 +18,9 @@ function hashRedeemCode(raw: string): string {
 import { enqueueEscalationEmail } from "./mailer";
 import { enqueueCalendarSync } from "./google-calendar";
 import { emitPlatformEvent } from "./platform-events";
+import { AgendaNativa, HORA_TOMADA, bloquesDeTrabajo, chocaConOtraCita, ocupadasDeCitas, profesionalesQueAtienden } from "./agenda-nativa";
 import { dispatchEvent, scheduleAppointmentReminders, startWorkflowByName } from "./workflow-runtime";
-import { fetchWebPageText, type ToolServices } from "@conversia/agents";
+import { fetchWebPageText, montoCobrable, type ToolServices } from "@conversia/agents";
 import { ClarivaSchedulingProvider, CustomSchedulingProvider, DentalinkSchedulingProvider, NativeSchedulingProvider, ZONA_POR_DEFECTO, withAppointmentDuration } from "@conversia/scheduling";
 import { decryptCredential } from "./credentials";
 import type { SchedAppointment, SchedulingProvider } from "@conversia/types";
@@ -113,9 +114,11 @@ export async function getSchedulingProviderFor(orgId: string): Promise<Schedulin
       tx.clinic.findMany({ where: { active: true, deletedAt: null } }),
       tx.professional.findMany({ where: { active: true } }),
       tx.service.findMany({ where: { active: true } }),
+      // `meta` también: las citas que agendaba el bot guardaban el profesional SOLO ahí (ver
+      // `ocupadasDeCitas`). Y por el FIN, no por el inicio: una cita en curso sigue ocupando.
       tx.appointment.findMany({
-        where: { startsAt: { gte: now }, status: { notIn: ["CANCELLED", "NO_SHOW"] } },
-        select: { professionalId: true, startsAt: true, endsAt: true },
+        where: { endsAt: { gt: now }, status: { notIn: ["CANCELLED", "NO_SHOW", "RESCHEDULED"] } },
+        select: { professionalId: true, startsAt: true, endsAt: true, meta: true },
       }),
     ]);
     return { org, clinics, professionals, services, appts };
@@ -130,27 +133,27 @@ export async function getSchedulingProviderFor(orgId: string): Promise<Schedulin
     console.warn("⚠ [gcal] no se pudo preparar la lectura de horas ocupadas:", (err as Error).message);
     return undefined;
   });
-  return new NativeSchedulingProvider({
+  const motor = new NativeSchedulingProvider({
     clinics: data.clinics.map((c) => ({ id: c.id, name: c.name, address: c.address ?? undefined, timezone: c.timezone })),
-    professionals: data.professionals.map((p) => {
+    // Sin el "Recurso de ejemplo" del paquete del rubro, y con el horario leído como venga
+    // guardado (Convi lo guardaba con días en texto). Ver `agenda-nativa.ts`.
+    professionals: profesionalesQueAtienden(data.professionals).map((p) => {
       const m = (p.meta as any) ?? {};
-      const wh = m.workingHours;
       return {
         id: p.id,
         name: p.name,
         specialty: p.specialty ?? undefined,
-        workingHours: Array.isArray(wh) ? (wh as { day: number; start: string; end: string }[]) : [],
+        workingHours: bloquesDeTrabajo(m.workingHours),
         defaultDurationMin: typeof m.durationMin === "number" ? m.durationMin : undefined,
       };
     }),
     services: data.services.map((s) => ({ id: s.code, name: s.name, durationMin: s.durationMin, price: s.price ? Number(s.price) : undefined, currency: s.currency })),
-    busy: data.appts
-      .filter((a) => a.professionalId)
-      .map((a) => ({ professionalId: a.professionalId as string, start: a.startsAt.toISOString(), end: a.endsAt.toISOString() })),
+    busy: ocupadasDeCitas(data.appts),
     // La zona de la cuenta decide la hora local de CADA día (Chile cambia de hora).
     config: { slotStepMin: agenda.slotStepMin, bufferMin: agenda.bufferMin, minAdvanceMin: agenda.minAdvanceMin, timeZone: data.org?.timezone || ZONA_POR_DEFECTO },
     externalBusy,
   });
+  return new AgendaNativa(motor, orgId);
 }
 
 export interface ToolTargets {
@@ -530,6 +533,12 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
       const STATUS_MAP = { pending: "PENDING", confirmed: "CONFIRMED", cancelled: "CANCELLED", rescheduled: "RESCHEDULED", completed: "COMPLETED", no_show: "NO_SHOW" } as const;
       const incoming = (STATUS_MAP as Record<string, string>)[appt.status] ?? "PENDING";
       const resolved = new Set(["CONFIRMED", "COMPLETED", "CANCELLED", "NO_SHOW"]);
+      // AGENDA NATIVA: acá se RESERVA de verdad. El motor validó contra las citas cargadas al
+      // armar el turno, pero entre ese momento y este otro cliente pudo quedarse con la hora:
+      // el chequeo definitivo va en ESTA transacción, con el candado del profesional, justo antes
+      // de escribir. Y la cita guarda su profesional y su servicio en las columnas: antes iban
+      // solo en `meta` y ninguna hora agendada por el bot quedaba ocupada (ver agenda-nativa.ts).
+      const esNativa = scheduling.kind === "native";
       const result = await withTenant(orgId, async (tx) => {
         // UPSERT por (provider, externalId): sin esto, al CONFIRMAR o re-registrar una cita YA existente
         // (p. ej. confirmAppointment vía texto libre) se creaba una fila DUPLICADA a la misma hora en
@@ -541,6 +550,14 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
         // (organization_id, provider, external_id) WHERE external_id IS NOT NULL.
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${orgId}), hashtext(${appt.id}))`;
         const existing = await tx.appointment.findFirst({ where: { provider: provider as any, externalId: appt.id } });
+        const profNativo = esNativa && appt.professionalId ? (await tx.professional.findFirst({ where: { id: appt.professionalId }, select: { id: true } }))?.id ?? null : null;
+        if (
+          profNativo &&
+          (!existing || existing.startsAt.getTime() !== new Date(appt.start).getTime() || existing.endsAt.getTime() !== new Date(appt.end).getTime()) &&
+          (await chocaConOtraCita(tx, { organizationId: orgId, professionalId: profNativo, inicio: new Date(appt.start), fin: new Date(appt.end), excluirId: existing?.id ?? null }))
+        ) {
+          throw new Error(HORA_TOMADA);
+        }
         if (existing) {
           const mergedMeta = { ...((existing.meta as Record<string, any> | null) ?? {}) };
           const incMeta: Record<string, unknown> = { professionalExternalId: appt.professionalId, serviceExternalId: appt.serviceId ?? null };
@@ -549,17 +566,20 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
           const nextStatus = incoming === "PENDING" && resolved.has(String(existing.status)) ? existing.status : (incoming as typeof existing.status);
           const row = await tx.appointment.update({
             where: { id: existing.id },
-            data: { status: nextStatus, startsAt: new Date(appt.start), endsAt: new Date(appt.end), meta: mergedMeta as object },
+            data: { status: nextStatus, startsAt: new Date(appt.start), endsAt: new Date(appt.end), meta: mergedMeta as object, ...(profNativo ? { professionalId: profNativo } : {}) },
           });
           await tx.auditLog.create({ data: { organizationId: orgId, actorType: "agent", action: "appointment.update", entityType: "appointment", entityId: appt.id, after: appt as object } });
           return { row, created: false };
         }
+        // El servicio de la agenda nativa viaja por su CÓDIGO (es el id que ve el motor).
+        const servicioNativo = esNativa && appt.serviceId ? (await tx.service.findFirst({ where: { code: appt.serviceId }, select: { id: true } }))?.id ?? null : null;
         const row = await tx.appointment.create({
           data: {
             organizationId: orgId,
             clinicId: t.clinicId ?? null,
             contactId: t.contactId,
-            serviceId: null,
+            serviceId: servicioNativo,
+            professionalId: profNativo,
             provider: provider as any,
             externalId: appt.id,
             status: incoming as any,
@@ -1047,16 +1067,36 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
       // Config + credenciales del tenant (RLS). Trae las de AMBOS proveedores; se usa la del
       // proveedor elegido en la configuración de cobros (charging.provider: flow|getnet).
       const setup = await withTenant(orgId, async (tx) => {
-        const [org, flowCred, getnetCred, contact] = await Promise.all([
-          tx.organization.findUnique({ where: { id: orgId }, select: { settings: true, currency: true } }),
+        const [org, flowCred, getnetCred, contact, servicios, conCatalogo] = await Promise.all([
+          tx.organization.findUnique({ where: { id: orgId }, select: { settings: true, currency: true, brand: true } }),
           tx.integrationCredential.findFirst({ where: { organizationId: orgId, provider: "flow_charge" } }),
           tx.integrationCredential.findFirst({ where: { organizationId: orgId, provider: "getnet_charge" } }),
           t.contactId ? tx.contact.findUnique({ where: { id: t.contactId }, select: { email: true } }) : Promise.resolve(null),
+          tx.service.findMany({ where: { active: true }, select: { price: true } }),
+          tx.catalogItem.count({ where: { active: true } }),
         ]);
-        const charging = ((org?.settings as Record<string, unknown> | null)?.charging as { enabled?: boolean; sandbox?: boolean; provider?: string }) ?? {};
-        return { charging, flowCred, getnetCred, currency: org?.currency ?? "CLP", email: contact?.email ?? null };
+        const charging = ((org?.settings as Record<string, unknown> | null)?.charging as { enabled?: boolean; sandbox?: boolean; provider?: string; instructions?: string }) ?? {};
+        return {
+          charging,
+          flowCred,
+          getnetCred,
+          currency: org?.currency ?? "CLP",
+          email: contact?.email ?? null,
+          brand: org?.brand ?? null,
+          precios: servicios.map((x) => Number(x.price ?? 0)),
+          conCatalogo: conCatalogo > 0,
+        };
       });
       const provider = setup.charging.provider === "getnet" ? "getnet" : "flow";
+      // SOLO SE COBRA LO QUE EXISTE (Conversia). Visto con IA real el 3-dic-2026: el bot de un
+      // servicio a domicilio cobró $50.000 por una "limpieza profunda" que el negocio no ofrece.
+      // TuBot queda igual: sus negocios arman pedidos con cantidades que no se pueden adivinar.
+      if (setup.charging.enabled && setup.brand === "conversia" && !montoCobrable(monto, { precios: setup.precios, instrucciones: setup.charging.instructions, conCatalogo: setup.conCatalogo })) {
+        return {
+          ok: false,
+          error: `El monto $${monto.toLocaleString("es-CL")} no coincide con ningún precio cargado del negocio. NO envíes un link de pago: dile al cliente, con calidez, que una persona del equipo le confirma el valor, y usa transferToHuman.`,
+        };
+      }
       if (!setup.charging.enabled) {
         return { ok: false, error: "El cobro no está configurado para esta cuenta. Avísale al cliente que en un momento le confirmas el medio de pago (NO inventes un link)." };
       }

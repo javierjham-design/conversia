@@ -1,4 +1,5 @@
-import { raiseException } from "@conversia/database";
+import { conHerramientasDeAtencion, negocioAgenda, raiseException } from "@conversia/database";
+import { assignPublishedAgentToChannelsSafe } from "./assign-agent-to-channels";
 import type { PrismaService } from "../prisma.service";
 import { runAgentTest } from "./agent-test";
 
@@ -97,60 +98,104 @@ export async function runQaBattery(prisma: PrismaService, orgId: string, agentId
 }
 
 async function correrBateria(prisma: PrismaService, orgId: string, agentId: string, opts?: { autoPublish?: boolean }): Promise<QaResult> {
-  return prisma.withTenant(orgId, async (tx) => {
+  // 1) LEER (y sanar el borrador) en una transacción CORTA.
+  //
+  // Antes la batería entera corría dentro de `withTenant`, IA incluida. Una transacción
+  // interactiva vence a los 5 s y cada escenario es una llamada al modelo: con IA de verdad la
+  // batería tarda 8 s o más y la transacción se cerraba en el medio ("Transaction already
+  // closed") → 500 al publicar desde el montaje asistido, y "no lo publiqué" desde Convi.
+  // Visto en la prueba funcional del 3-dic-2026; con el proveedor de juguete nunca pasaba.
+  const leido = await prisma.withTenant(orgId, async (tx) => {
     const draft = await tx.agentVersion.findFirst({ where: { agentId, status: "DRAFT" }, orderBy: { version: "desc" } });
     const version = draft ?? (await tx.agentVersion.findFirst({ where: { agentId, status: "PUBLISHED" }, orderBy: { version: "desc" } }));
-    if (!version) return { ok: false, passed: false, published: false, corrected: false, results: [], error: "sin versión del agente" };
-    const cfg = (version.config ?? {}) as Record<string, any>;
-    // Escenarios universales (+ los del paquete vertical si la config del borrador los define).
-    const scenarios = loadScenarios(cfg.verticalDefinition ?? cfg.qa);
-
-    const toolsArr = Array.isArray(version.tools) ? (version.tools as string[]) : [];
-    const buildInput = (prompt: string) => ({
-      systemPrompt: prompt,
-      config: { model: typeof cfg.model === "string" ? cfg.model : "gpt-4o-mini", maxTokens: 400, maxToolRounds: typeof cfg.maxToolRounds === "number" ? cfg.maxToolRounds : 3 },
-      tools: toolsArr,
-      actions: cfg.actions && typeof cfg.actions === "object" ? cfg.actions : undefined,
-      messages: [] as { role: "user" | "assistant"; content: string }[],
-    });
-
-    const run = async (prompt: string, list: QaScenario[]) => {
-      const out: { name: string; pass: boolean; reason?: string }[] = [];
-      for (const s of list) {
-        const r = (await runAgentTest(prisma, orgId, agentId, { ...buildInput(prompt), messages: s.messages } as any).catch((e: any) => ({ ok: false, error: String(e?.message ?? e) }))) as QaReply;
-        const a = r.ok ? s.assert(r) : { pass: false, reason: r.error ?? "error del probador" };
-        out.push({ name: s.name, pass: a.pass, reason: a.pass ? undefined : a.reason });
-      }
-      return out;
-    };
-
-    let results = await run(version.systemPrompt, scenarios);
-    let corrected = false;
-    let failing = results.filter((r) => !r.pass);
-
-    // UNA autocorrección acotada: refuerza el prompt y re-corre SOLO los que fallaron.
-    if (failing.length) {
-      const correctedPrompt = version.systemPrompt + QA_CORRECTION;
-      const reran = await run(correctedPrompt, scenarios.filter((s) => failing.some((f) => f.name === s.name)));
-      if (reran.every((r) => r.pass)) {
-        await tx.agentVersion.update({ where: { id: version.id }, data: { systemPrompt: correctedPrompt } });
-        corrected = true;
-        results = results.map((r) => (failing.some((f) => f.name === r.name) ? { name: r.name, pass: true } : r));
-        failing = [];
-      } else {
-        results = results.map((r) => reran.find((x) => x.name === r.name) ?? r);
-        failing = results.filter((r) => !r.pass);
+    if (!version) return null;
+    const org = await tx.organization.findUnique({ where: { id: orgId }, select: { brand: true, settings: true } });
+    // Solo Conversia: los asistentes de TuBot los arma el equipo con sus propias herramientas.
+    const agenda = org?.brand === "conversia" && negocioAgenda(org?.settings);
+    let tools = Array.isArray(version.tools) ? (version.tools as string[]) : [];
+    // El asistente de un negocio de Conversia tiene que poder ATENDER: si el borrador nació sin
+    // las herramientas (los paquetes de rubro lo hacían), se completan antes de probarlo, así la
+    // batería prueba lo que de verdad va a salir a atender.
+    if (draft && org?.brand === "conversia") {
+      const completas = conHerramientasDeAtencion(tools, agenda);
+      if (completas.length !== tools.length) {
+        await tx.agentVersion.update({ where: { id: draft.id }, data: { tools: completas as object } });
+        tools = completas;
       }
     }
+    return { draftId: draft?.id ?? null, versionId: version.id, systemPrompt: version.systemPrompt, config: (version.config ?? {}) as Record<string, any>, tools, agenda };
+  });
+  if (!leido) return { ok: false, passed: false, published: false, corrected: false, results: [], error: "sin versión del agente" };
 
-    const passed = failing.length === 0;
-    let published = false;
-    if (passed && opts?.autoPublish !== false && draft) {
-      const pub = await tx.agentVersion.update({ where: { id: draft.id }, data: { status: "PUBLISHED", publishedAt: new Date() } });
+  const cfg = leido.config;
+  // Escenarios universales (+ los del paquete vertical si la config del borrador los define).
+  const scenarios = loadScenarios(cfg.verticalDefinition ?? cfg.qa);
+  const buildInput = (prompt: string) => ({
+    systemPrompt: prompt,
+    config: { model: typeof cfg.model === "string" ? cfg.model : "gpt-4o-mini", maxTokens: 400, maxToolRounds: typeof cfg.maxToolRounds === "number" ? cfg.maxToolRounds : 3 },
+    tools: leido.tools,
+    actions: cfg.actions && typeof cfg.actions === "object" ? cfg.actions : undefined,
+    messages: [] as { role: "user" | "assistant"; content: string }[],
+  });
+
+  // 2) PROBAR, fuera de toda transacción.
+  const run = async (prompt: string, list: QaScenario[]) => {
+    const out: { name: string; pass: boolean; reason?: string }[] = [];
+    for (const s of list) {
+      const r = (await runAgentTest(prisma, orgId, agentId, { ...buildInput(prompt), messages: s.messages } as any).catch((e: any) => ({ ok: false, error: String(e?.message ?? e) }))) as QaReply;
+      const a = r.ok ? s.assert(r) : { pass: false, reason: r.error ?? "error del probador" };
+      out.push({ name: s.name, pass: a.pass, reason: a.pass ? undefined : a.reason });
+    }
+    return out;
+  };
+
+  let results = await run(leido.systemPrompt, scenarios);
+  // Chequeo ESTRUCTURAL, no de texto: un negocio que agenda no puede publicar un asistente que no
+  // puede ver horas. El escenario "ofrece agendar" pasaba con que la respuesta dijera "hora".
+  if (leido.agenda && !leido.tools.includes("getAvailability")) {
+    results = [...results, { name: "puede agendar", pass: false, reason: "el asistente no tiene herramientas de agenda" }];
+  }
+  let corrected = false;
+  let failing = results.filter((r) => !r.pass);
+  let promptFinal = leido.systemPrompt;
+
+  // UNA autocorrección acotada: refuerza el prompt y re-corre SOLO los que fallaron.
+  if (failing.length) {
+    const correctedPrompt = leido.systemPrompt + QA_CORRECTION;
+    const reran = await run(correctedPrompt, scenarios.filter((s) => failing.some((f) => f.name === s.name)));
+    const estructuralSigue = results.some((r) => r.name === "puede agendar" && !r.pass);
+    if (reran.every((r) => r.pass) && !estructuralSigue) {
+      promptFinal = correctedPrompt;
+      corrected = true;
+      results = results.map((r) => (failing.some((f) => f.name === r.name) ? { name: r.name, pass: true } : r));
+      failing = [];
+    } else {
+      results = results.map((r) => reran.find((x) => x.name === r.name) ?? r);
+      failing = results.filter((r) => !r.pass);
+    }
+  }
+
+  // 3) ESCRIBIR en otra transacción corta.
+  const passed = failing.length === 0;
+  let published = false;
+  if (corrected || (passed && opts?.autoPublish !== false && leido.draftId)) {
+    published = await prisma.withTenant(orgId, async (tx) => {
+      if (corrected) await tx.agentVersion.update({ where: { id: leido.versionId }, data: { systemPrompt: promptFinal } });
+      if (!(passed && opts?.autoPublish !== false && leido.draftId)) return false;
+      // Puede haberse publicado otra versión mientras corría la batería: se publica SOLO si el
+      // borrador probado sigue siendo un borrador.
+      const sigue = await tx.agentVersion.findFirst({ where: { id: leido.draftId, status: "DRAFT" }, select: { id: true } });
+      if (!sigue) return false;
+      const pub = await tx.agentVersion.update({ where: { id: leido.draftId }, data: { status: "PUBLISHED", publishedAt: new Date() } });
       await tx.agent.update({ where: { id: agentId }, data: { currentVersionId: pub.id } });
       await tx.auditLog.create({ data: { organizationId: orgId, actorType: "system", actorId: "auto-qa", action: "agent.publish", entityType: "agent", entityId: agentId, after: { version: pub.version, autoQa: true, corrected } } });
-      published = true;
-    }
-    return { ok: true, passed, published, corrected, results };
-  });
+      return true;
+    });
+  }
+  // 4) Un asistente publicado tiene que quedar ATENDIENDO: si el dueño conectó WhatsApp antes de
+  // publicar (es lo más común), el canal no tenía asistente y el bot no contestaba a nadie. El
+  // POST /publish del panel ya lo hacía; la publicación por la batería (Convi, montaje asistido)
+  // no. Fail-soft: nunca tumba la publicación.
+  if (published) await assignPublishedAgentToChannelsSafe(prisma, orgId, { preferAgentId: agentId });
+  return { ok: true, passed, published, corrected, results };
 }

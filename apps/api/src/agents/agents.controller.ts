@@ -1,3 +1,4 @@
+import { conHerramientasDeAtencion, negocioAgenda } from "@conversia/database";
 import { BadRequestException, Body, Controller, Delete, Get, HttpException, HttpStatus, NotFoundException, Param, Post, Put } from "@nestjs/common";
 import { z } from "zod";
 import { buildCoreTools } from "@conversia/agents";
@@ -438,9 +439,17 @@ export class AgentsController {
         orderBy: { version: "desc" },
       });
       if (!draft) throw new BadRequestException("No hay borrador para publicar");
+      // El asistente de RECEPCIÓN de un negocio de Conversia sale a atender con sus herramientas
+      // completas: los paquetes de rubro lo creaban sin las de agenda y, publicado así, no podía
+      // ver horas ni agendar. Solo suma, nunca quita (ver `conHerramientasDeAtencion`).
+      const org = await tx.organization.findUnique({ where: { id: ctx.organizationId }, select: { brand: true, settings: true } });
+      const agente = await tx.agent.findFirst({ where: { id }, select: { kind: true } });
+      const herramientas = Array.isArray(draft.tools) ? (draft.tools as string[]) : [];
+      const completas =
+        org?.brand === "conversia" && agente?.kind === "recepcion" ? conHerramientasDeAtencion(herramientas, negocioAgenda(org.settings)) : herramientas;
       const published = await tx.agentVersion.update({
         where: { id: draft.id },
-        data: { status: "PUBLISHED", publishedAt: new Date() },
+        data: { status: "PUBLISHED", publishedAt: new Date(), ...(completas.length !== herramientas.length ? { tools: completas as object } : {}) },
       });
       await tx.agent.update({ where: { id }, data: { currentVersionId: published.id } });
       await tx.auditLog.create({

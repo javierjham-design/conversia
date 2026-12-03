@@ -1,3 +1,4 @@
+import { montosEnTexto } from "@conversia/agents";
 import type { AssistantAction } from "@conversia/types";
 import type { CopilotTarget } from "./actions";
 
@@ -171,6 +172,69 @@ export interface TramoEntrada { dia: string; desde: string; hasta: string }
  * y lo informa, en vez de guardar medio horario en silencio: un horario incompleto hace
  * que el bot diga "no hay horas" en días que sí abren.
  */
+/**
+ * Los montos que el DUEÑO escribió, como los escribe un chileno: "12000", "12.000", "$12.000",
+ * "12 mil", "12k", "12 lucas". Sirve para una sola cosa: que Convi no ponga un precio que nadie
+ * le dijo.
+ *
+ * Caso de la prueba funcional del 3-dic-2026: el dueño de una barbería dijo "los precios que
+ * vienen cargados me parecen bien" y Convi creó "Corte de cabello $12.000" y "Afeitado $8.000",
+ * al lado de los "Corte de pelo $10.000" de la plantilla. El bot del negocio iba a cotizar con
+ * los dos. Que la regla viva en el servidor y no en el prompt es lo que la hace confiable: el
+ * modelo que inventó el precio es el mismo que leería la instrucción de no inventarlo.
+ */
+export function montosDelDueno(texto: string): Set<number> {
+  return montosEnTexto(texto);
+}
+
+/** ¿Ese precio lo dijo el dueño en la conversación? */
+export function precioDichoPorElDueno(precio: number, textoDelDueno: string): boolean {
+  return montosDelDueno(textoDelDueno).has(Math.round(precio));
+}
+
+const PALABRAS_VACIAS = new Set(["de", "del", "la", "el", "los", "las", "y", "con", "para", "en", "por", "a", "al", "un", "una", "o", "sin"]);
+const palabrasDe = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4 && !PALABRAS_VACIAS.has(w));
+
+/**
+ * Servicios YA cargados que se parecen al que se quiere crear: comparten una palabra con
+ * contenido ("Corte de cabello" ↔ "Corte de pelo") o uno contiene al otro. Ante eso se PREGUNTA
+ * si es el mismo, no se crea un duplicado con otro precio.
+ */
+export function serviciosParecidos<T extends { name: string }>(nombre: string, existentes: T[]): T[] {
+  const propias = new Set(palabrasDe(nombre));
+  const plano = nombre.toLowerCase().trim();
+  return existentes.filter((e) => {
+    const otro = e.name.toLowerCase().trim();
+    if (otro.includes(plano) || plano.includes(otro)) return true;
+    return palabrasDe(e.name).some((w) => propias.has(w));
+  });
+}
+
+/** El número de día que usa la agenda de los profesionales: 0 = domingo … 6 = sábado. */
+const NUMERO_DE_DIA: Record<DiaSemana, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+
+/**
+ * El horario de un PROFESIONAL, en el formato de su agenda: `[{ day: 0-6, start, end }]`.
+ *
+ * `construirHorario` devuelve el horario por CLAVE de día ("mon", "tue"…), que es como se guarda
+ * el horario del LOCAL. Convi guardaba esas mismas claves en el horario del profesional, y la
+ * agenda compara el día como NÚMERO: el profesional que cargaba Convi quedaba sin una sola hora
+ * ofrecible y el checklist lo daba por listo. Vale para crearlo y para editarlo.
+ */
+export function bloquesDelProfesional(hours: Record<string, { from: string; to: string }[]>): { day: number; start: string; end: string }[] {
+  const out: { day: number; start: string; end: string }[] = [];
+  for (const dia of DIAS_SEMANA) {
+    for (const t of hours[dia] ?? []) out.push({ day: NUMERO_DE_DIA[dia], start: t.from, end: t.to });
+  }
+  return out;
+}
+
 export function construirHorario(tramos: TramoEntrada[]): {
   hours: Record<string, { from: string; to: string }[]>;
   descartados: string[];

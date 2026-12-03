@@ -50,6 +50,7 @@ function fakePrisma(initial: { settings?: Row; name?: string } = {}) {
         db.professionals.push(row);
         return select ? { id: row.id } : row;
       },
+      updateMany: async () => ({ count: 0 }),
     },
     agent: {
       findUnique: async () => null,
@@ -230,7 +231,9 @@ describe("crearProfesional", () => {
       tramos: [{ dia: "lun", desde: "9", hasta: "18" }],
     });
     expect(r?.didWrite).toBe(true);
-    expect(db.professionals[0].meta.workingHours).toEqual([{ day: "mon", start: "09:00", end: "18:00" }]);
+    // Día NÚMERO (0 = domingo), como lo lee la agenda. Antes esta prueba esperaba `day: "mon"` y
+    // con eso el profesional que cargaba Convi no tenía ni una hora ofrecible (3-dic-2026).
+    expect(db.professionals[0].meta.workingHours).toEqual([{ day: 1, start: "09:00", end: "18:00" }]);
   });
 
   it("SIN horario no lo guarda: no generaría ninguna hora ofrecible", async () => {

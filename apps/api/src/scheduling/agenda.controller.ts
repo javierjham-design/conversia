@@ -225,9 +225,12 @@ export class AgendaController {
     const ctx = requirePermission("settings:write");
     const p = z.object({ name: z.string().min(1).max(120), specialty: z.string().max(120).optional(), type: z.enum(["persona", "servicio"]).optional(), durationMin: z.number().int().min(5).max(1440).optional(), workingHours: workingHours.optional() }).safeParse(body);
     if (!p.success) throw new BadRequestException("Datos de recurso inválidos");
-    return this.prisma.withTenant(ctx.organizationId, (tx) =>
-      tx.professional.create({ data: { organizationId: ctx.organizationId, name: p.data.name, specialty: p.data.specialty ?? null, active: true, meta: { workingHours: p.data.workingHours ?? [], type: p.data.type ?? "persona", ...(p.data.durationMin ? { durationMin: p.data.durationMin } : {}) } } }),
-    );
+    return this.prisma.withTenant(ctx.organizationId, async (tx) => {
+      const nuevo = await tx.professional.create({ data: { organizationId: ctx.organizationId, name: p.data.name, specialty: p.data.specialty ?? null, active: true, meta: { workingHours: p.data.workingHours ?? [], type: p.data.type ?? "persona", ...(p.data.durationMin ? { durationMin: p.data.durationMin } : {}) } } });
+      // El "Recurso de ejemplo" del paquete del rubro se retira apenas hay uno de verdad.
+      await tx.professional.updateMany({ where: { active: true, id: { not: nuevo.id }, meta: { path: ["isExample"], equals: true } }, data: { active: false } });
+      return nuevo;
+    });
   }
 
   @Put("professionals/:id")
@@ -239,6 +242,8 @@ export class AgendaController {
       const cur = await tx.professional.findFirst({ where: { id } });
       if (!cur) throw new NotFoundException("Recurso no encontrado");
       const meta: Record<string, unknown> = { ...((cur.meta as object) ?? {}) };
+      // Editarlo es adoptarlo: deja de ser "de ejemplo" y vuelve a contar en la agenda del cliente.
+      delete meta.isExample;
       if (p.data.workingHours) meta.workingHours = p.data.workingHours;
       if (p.data.type) meta.type = p.data.type;
       if (p.data.durationMin !== undefined) { if (p.data.durationMin === null) delete meta.durationMin; else meta.durationMin = p.data.durationMin; }

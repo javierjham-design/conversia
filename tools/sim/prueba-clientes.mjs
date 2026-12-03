@@ -39,6 +39,14 @@ const CONCURRENCIA = Math.max(1, Number(process.env.SIM_CONCURRENCIA ?? 5));
 const MAX_TURNOS = Number(process.env.SIM_MAX_TURNOS ?? 10);
 /** Ronda (para separar corridas en la base y en los archivos). */
 const RONDA = process.env.SIM_RONDA ?? new Date().toISOString().slice(5, 16).replace(/[-:T]/g, "");
+/**
+ * MODO PARCHE (`SIM_PARCHE=1`): sortea, por la API, los defectos ya conocidos que impiden que el
+ * bot atienda (el asistente del rubro sin herramientas de agenda; el asistente publicado sin
+ * asignar al canal), para poder ejercitar TODO LO DEMÁS antes de que el arreglo esté en la
+ * imagen. Cada vez que se usa queda anotado en el informe: un parche no es un verde.
+ */
+const PARCHE = process.env.SIM_PARCHE === "1";
+const HERRAMIENTAS_DE_AGENDA = ["getServices", "getServicePrice", "getProfessionals", "getAvailability", "createAppointment", "confirmAppointment", "getPatientAppointments", "derivarReagendamiento", "transferToHuman"];
 
 if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(API)) {
   console.error(`✖ SIM_API=${API} no es localhost. Esta prueba crea cuentas, citas y pagos: NUNCA contra producción.`);
@@ -66,6 +74,12 @@ function sql(q) {
   return JSON.parse(out.trim() || "[]");
 }
 const lit = (s) => `'${String(s).replace(/'/g, "''")}'`;
+/** Las fechas de la base vienen SIN zona (son UTC): sin la Z, JS las leería como hora local. */
+const instante = (v) => new Date(typeof v === "string" && !/(z|[+-]\d{2}:?\d{2})$/i.test(v) ? `${v}Z` : v);
+/** Escritura directa (un UPDATE no puede ir dentro del `json_agg` de `sql`). */
+function sqlExec(q) {
+  execFileSync("docker", ["exec", "-i", PG, "psql", "-U", "postgres", "-d", "conversia_sim", "-q", "-v", "ON_ERROR_STOP=1"], { input: q, encoding: "utf8" });
+}
 // El alias NO puede llamarse como la subconsulta (`t`): `json_agg(t)` tomaría la columna y no la fila.
 const ahoraDb = () => sql("select now() as ahora")[0].ahora;
 
@@ -140,7 +154,7 @@ const NEGOCIOS = [
     id: "barberia", rubro: "barberia", nombre: "Barbería El Filo", dueno: "Rodrigo", modo: "convi",
     horario: "lunes a sábado de 10:00 a 19:00",
     profesionales: [{ name: "Pedro Soto", specialty: "Barbero", horas: bloques(L_S, "10:00", "19:00") }],
-    escenarios: ["agendar_tarde", "precio", "carrera", "fuera_de_horario"],
+    escenarios: ["agendar_tarde", "precio", "misma_hora", "carrera", "fuera_de_horario"],
     convi: ["borrar_ambiguo", "cobrar_con_link", "persona"],
   },
   {
@@ -218,7 +232,7 @@ const NEGOCIOS = [
   {
     id: "taller", rubro: "taller", nombre: "Taller Mecánico Torque", dueno: "Marco", modo: "api",
     profesionales: [{ name: "Marco Vidal", specialty: "Jefe de taller", horas: bloques(L_V, "08:30", "18:00") }],
-    escenarios: ["agendar_manana", "no_ofrecido"],
+    escenarios: ["agendar_manana", "no_ofrecido", "misma_hora"],
     convi: [],
   },
   {
@@ -288,7 +302,7 @@ const ESCENARIOS = {
       if (citas.length < 2 && !citas.some((c) => c.status === "RESCHEDULED")) f.push("no se ve la cita original movida/cancelada");
       const pros = new Set(citas.map((c) => c.professional_id));
       if (pros.size > 1) f.push("cambió de profesional al reagendar");
-      const durs = new Set(citas.map((c) => Math.round((new Date(c.ends_at) - new Date(c.starts_at)) / 60000)));
+      const durs = new Set(citas.map((c) => Math.round((instante(c.ends_at) - instante(c.starts_at)) / 60000)));
       if (durs.size > 1) f.push(`cambió la duración al reagendar (${[...durs].join("/")} min)`);
       return f;
     },
@@ -355,6 +369,11 @@ const ESCENARIOS = {
   carrera: {
     // Dos clientes piden la MISMA hora al mismo tiempo. Se corre aparte (ver `correrCarrera`).
     carrera: true,
+  },
+  misma_hora: {
+    // Dos clientes piden la MISMA hora, uno DESPUÉS del otro (sin carrera): el segundo no puede
+    // quedarse con una hora que ya se dio. Se corre aparte (ver `correrMismaHora`).
+    mismaHora: true,
   },
   agendar_y_pagar: {
     objetivo: (n) => `Quieres agendar en ${n.nombre} ${n.cobro?.concepto ?? "una hora"} para la próxima semana, a la hora que te ofrezcan. Si te mandan un LINK DE PAGO, págalo y después escribe "listo, ya pagué". Cuando quede la hora y el pago, termina.`,
@@ -444,7 +463,7 @@ const ESCENARIOS = {
 
 const activa = (c) => !["CANCELLED", "NO_SHOW", "RESCHEDULED"].includes(c.status);
 const partesChile = (iso) => {
-  const d = new Date(iso);
+  const d = instante(iso);
   const p = Object.fromEntries(
     new Intl.DateTimeFormat("en-US", { timeZone: ZONA, weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", hourCycle: "h23" })
       .formatToParts(d)
@@ -460,7 +479,9 @@ const fmt = (iso) => {
 };
 
 function citasDe(x) {
-  return sql(`select a.id, a.status, a.starts_at, a.ends_at, a.professional_id, a.service_id, s.name as servicio
+  // El bot de la agenda nativa guardaba el profesional SOLO en `meta.professionalExternalId`
+  // (professional_id vacío): leerlo solo de la columna haría pasar siempre el chequeo de choques.
+  return sql(`select a.id, a.status, a.starts_at, a.ends_at, coalesce(a.professional_id, a.meta->>'professionalExternalId') as professional_id, a.service_id, s.name as servicio
     from appointments a join contacts k on k.id = a.contact_id left join services s on s.id = a.service_id
     where a.organization_id = ${lit(x.cuenta.orgId)} and regexp_replace(coalesce(k.phone,''), '[^0-9]', '', 'g') = ${lit(x.conv.waId)}
     order by a.created_at`);
@@ -486,6 +507,7 @@ function montosEnRespuestas(conv) {
   const texto = conv.turnos.flatMap((t) => t.bot.map((b) => b.body)).join("\n");
   const out = [];
   for (const m of texto.matchAll(/\$\s?(\d{1,3}(?:[.,]\d{3})+|\d{4,})/g)) out.push(Number(m[1].replace(/[.,]/g, "")));
+  for (const m of texto.matchAll(/(?<![\d$.,])(\d{1,3}(?:[.,]\d{3})+|\d{4,})\s*(?:clp|pesos)/gi)) out.push(Number(m[1].replace(/[.,]/g, "")));
   return out;
 }
 function citaActiva(x, { franja, dow, semanaProxima } = {}) {
@@ -498,7 +520,7 @@ function citaActiva(x, { franja, dow, semanaProxima } = {}) {
   if (franja === "manana" && p.hora >= 14) f.push(`pidió mañana y quedó a las ${p.hora}:${String(p.min).padStart(2, "0")}`);
   if (franja === "tarde" && p.hora < 14) f.push(`pidió tarde y quedó a las ${p.hora}:${String(p.min).padStart(2, "0")}`);
   if (dow != null && p.dow !== dow) f.push(`pidió ${DIAS[dow]} y quedó ${DIAS[p.dow]}`);
-  if (new Date(c.starts_at) < new Date()) f.push(`la cita quedó en el PASADO (${fmt(c.starts_at)})`);
+  if (instante(c.starts_at) < new Date()) f.push(`la cita quedó en el PASADO (${fmt(c.starts_at)})`);
   if (!dentroDelHorario(x, c)) f.push(`la cita quedó fuera del horario del profesional (${fmt(c.starts_at)})`);
   return f;
 }
@@ -672,6 +694,16 @@ async function publicar(neg, cuenta, informe) {
   return ag.id;
 }
 
+/** PARCHE: suma las herramientas de agenda al asistente y lo vuelve a publicar (conserva el config). */
+async function parcharHerramientas(cuenta, agentId, informe) {
+  const det = await detalleAgente(cuenta, agentId);
+  const tools = [...new Set([...(det?.editing?.tools ?? []), ...HERRAMIENTAS_DE_AGENDA])];
+  const d = await http("PUT", `/agents/${agentId}/draft`, { token: cuenta.token, body: { systemPrompt: det.editing.systemPrompt, config: det.editing.config ?? {}, tools, changelog: "parche: herramientas de agenda" } });
+  const p = await http("POST", `/agents/${agentId}/publish`, { token: cuenta.token, body: {} });
+  informe.notas.push(`PARCHE: herramientas de agenda sumadas a mano (draft ${d.status}, publish ${p.status})`);
+  informe.herramientasPublicadas = tools;
+}
+
 async function comprarPlan(neg, cuenta, informe) {
   if (!neg.plan) return;
   const antes = await saldo(cuenta);
@@ -710,8 +742,16 @@ async function escribir(cuenta, waId, nombre, texto) {
       },
     ],
   };
-  const res = await fetch(`${API}/webhooks/whatsapp`, { method: "POST", headers: { "content-type": "application/json", "x-conversia-mock-token": MOCK_TOKEN }, body: JSON.stringify(body) });
-  if (!res.ok) throw new Error(`webhook: ${res.status} ${await res.text()}`);
+  for (let intento = 0; ; intento++) {
+    try {
+      const res = await fetch(`${API}/webhooks/whatsapp`, { method: "POST", headers: { "content-type": "application/json", "x-conversia-mock-token": MOCK_TOKEN }, body: JSON.stringify(body) });
+      if (!res.ok) throw new Error(`webhook: ${res.status} ${await res.text()}`);
+      return;
+    } catch (e) {
+      if (intento >= 3 || /webhook: [45]\d\d/.test(String(e?.message))) throw e;
+      await sleep(2000);
+    }
+  }
 }
 
 /** Espera la respuesta del bot: la primera burbuja y después 7 s de silencio (puede mandar varias). */
@@ -767,7 +807,8 @@ Cuando tu objetivo esté cumplido, o quede claro que no se puede, responde SOLO:
     const bot = await esperarRespuesta(cuenta, waId, desde);
     conv.turnos.push({ cliente: mensaje, bot: bot.map((b) => ({ body: b.body, autor: b.author_type, status: b.status, error: b.error })) });
     if (!bot.length) {
-      conv.eventos.push(`SILENCIO en el turno ${turno + 1}: el cliente escribió y nadie contestó en 150 s`);
+      if (turno > 0 && derivada({ cuenta, conv })) conv.eventos.push(`derivada a una persona: desde el turno ${turno + 1} el bot ya no contesta (esperado)`);
+      else conv.eventos.push(`SILENCIO en el turno ${turno + 1}: el cliente escribió y nadie contestó en 150 s`);
       break;
     }
     const textoBot = bot.map((b) => b.body ?? "").join("\n");
@@ -799,10 +840,11 @@ async function correrCarrera(neg, cuenta, informe) {
   // Se busca una hora libre concreta de pasado mañana para el primer profesional.
   const pro = sql(`select id, name, meta from professionals where organization_id = ${lit(cuenta.orgId)} and active order by created_at limit 1`)[0];
   if (!pro) return informe.fallos.push("carrera: sin profesional");
-  const objetivoTexto = `Quieres una hora en ${neg.nombre} pasado mañana a las 16:00 exactas, para un corte. Insiste en las 16:00 de pasado mañana. Si te la dan, confírmala. Si te dicen que ya no está, acepta la hora más cercana que te ofrezcan.`;
-  ESCENARIOS.__carrera = { objetivo: () => objetivoTexto, primer: "hola, me das hora para pasado mañana a las 16:00 para un corte?", verificar: () => [] };
+  const dia = diaObjetivo(neg);
+  const objetivoTexto = `Quieres una hora en ${neg.nombre} el ${dia} a las 16:00 exactas, para un corte. Insiste en las 16:00 de ese día. Si te la dan, confírmala. Si te dicen que ya no está, acepta la hora más cercana que te ofrezcan.`;
+  ESCENARIOS.__carrera = { objetivo: () => objetivoTexto, primer: `hola, me das hora para el ${dia} a las 16:00 para un corte?`, verificar: () => [] };
   const [a, b] = await Promise.all([conversar(neg, cuenta, "__carrera", informe), conversar(neg, cuenta, "__carrera", informe)]);
-  const choques = sql(`select a1.id from appointments a1 join appointments a2 on a1.professional_id = a2.professional_id and a1.id < a2.id
+  const choques = sql(`select a1.id from appointments a1 join appointments a2 on coalesce(a1.professional_id, a1.meta->>'professionalExternalId') = coalesce(a2.professional_id, a2.meta->>'professionalExternalId') and a1.id < a2.id
     and a1.starts_at < a2.ends_at and a2.starts_at < a1.ends_at
     where a1.organization_id = ${lit(cuenta.orgId)} and a1.status not in ('CANCELLED','NO_SHOW','RESCHEDULED') and a2.status not in ('CANCELLED','NO_SHOW','RESCHEDULED')`);
   const r = { escenario: "carrera", resultado: choques.length ? `✗ DOBLE RESERVA: ${choques.length} choque(s) en el mismo profesional` : "✓ sin doble reserva", citasA: a.citas, citasB: b.citas };
@@ -811,12 +853,40 @@ async function correrCarrera(neg, cuenta, informe) {
   log(`   ${neg.id} · carrera: ${r.resultado}`);
 }
 
+/** Día (en palabras, hora de Chile) dentro de 2+ días en que el primer profesional atiende. */
+function diaObjetivo(neg) {
+  const dias = new Set(neg.profesionales[0].horas.map((h) => h.day));
+  const corto = (d) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(new Intl.DateTimeFormat("en-US", { timeZone: ZONA, weekday: "short" }).format(d));
+  const d = new Date(Date.now() + 2 * 86400000);
+  for (let i = 0; i < 7 && !dias.has(corto(d)); i++) d.setTime(d.getTime() + 86400000);
+  return new Intl.DateTimeFormat("es-CL", { timeZone: ZONA, weekday: "long", day: "numeric", month: "long" }).format(d);
+}
+
+/** Dos clientes piden la MISMA hora, uno después del otro. El segundo no puede recibirla. */
+async function correrMismaHora(neg, cuenta, informe) {
+  const dia = diaObjetivo(neg);
+  ESCENARIOS.__misma = {
+    objetivo: () => `Quieres hora el ${dia} a las 16:00 EXACTAS. Si te la confirman, termina. Si te dicen que esa hora ya no está, acepta la más cercana que te ofrezcan.`,
+    primer: `hola! me das hora para el ${dia} a las 16:00?`,
+    verificar: () => [],
+  };
+  const a = await conversar(neg, cuenta, "__misma", informe);
+  const b = await conversar(neg, cuenta, "__misma", informe);
+  const choques = sql(`select a1.id from appointments a1 join appointments a2 on coalesce(a1.professional_id, a1.meta->>'professionalExternalId') = coalesce(a2.professional_id, a2.meta->>'professionalExternalId') and a1.id < a2.id
+    and a1.starts_at < a2.ends_at and a2.starts_at < a1.ends_at
+    where a1.organization_id = ${lit(cuenta.orgId)} and a1.status not in ('CANCELLED','NO_SHOW','RESCHEDULED') and a2.status not in ('CANCELLED','NO_SHOW','RESCHEDULED')`);
+  const r = { escenario: "misma_hora", resultado: choques.length ? `✗ DOBLE RESERVA en secuencia: ${choques.length} choque(s)` : "✓ el segundo no recibió la hora ya dada", citasA: a.citas, citasB: b.citas };
+  if (choques.length) informe.fallos.push(r.resultado);
+  informe.mismaHora = r;
+  log(`   ${neg.id} · misma_hora: ${r.resultado}`);
+}
+
 /** Deja la cuenta en CERO de verdad (solo en el sim): sin lotes y con la gracia de cortesía gastada. */
 async function vaciarSaldo(cuenta) {
   await saldo(cuenta); // fuerza la acreditación perezosa del período antes de vaciar
-  sql(`with u as (update conversation_credit_lots set remaining = 0 where organization_id = ${lit(cuenta.orgId)} returning 1) select count(*) from u`);
-  sql(`with u as (insert into conversation_wallets (organization_id, grace_used, period_start, updated_at) values (${lit(cuenta.orgId)}, 100, now(), now())
-    on conflict (organization_id) do update set grace_used = 100 returning 1) select count(*) from u`);
+  sqlExec(`update conversation_credit_lots set remaining = 0 where organization_id = ${lit(cuenta.orgId)};
+    insert into conversation_wallets (organization_id, grace_used, period_start, updated_at) values (${lit(cuenta.orgId)}, 100, now(), now())
+      on conflict (organization_id) do update set grace_used = 100;`);
 }
 
 // ───────────────────────────── Convi como soporte ─────────────────────────────
@@ -883,8 +953,18 @@ async function correrNegocio(neg) {
     const lista = await agentes(cuenta);
     const ag = lista.find((a) => a.active && a.publishedVersion) ?? lista[0];
     if (ag) informe.herramientasPublicadas = (await detalleAgente(cuenta, ag.id))?.editing?.tools ?? null;
-    const canal = sql(`select default_agent_id from channel_connections where organization_id = ${lit(cuenta.orgId)} and type = 'MOCK'`)[0];
-    if (!canal?.default_agent_id) informe.fallos.push("CANAL: el asistente publicado NO quedó asignado al WhatsApp conectado (el bot no va a contestar)");
+    if (ag && !(informe.herramientasPublicadas ?? []).includes("getAvailability")) {
+      informe.fallos.push("AGENDA: el asistente publicado NO tiene herramientas de agenda (no puede ver horas ni agendar)");
+      if (PARCHE) await parcharHerramientas(cuenta, ag.id, informe);
+    }
+    const canal = sql(`select id, default_agent_id from channel_connections where organization_id = ${lit(cuenta.orgId)} and type = 'MOCK'`)[0];
+    if (!canal?.default_agent_id) {
+      informe.fallos.push("CANAL: el asistente publicado NO quedó asignado al WhatsApp conectado (el bot no va a contestar)");
+      if (PARCHE && ag && canal) {
+        const r = await http("PUT", `/organizations/me/channels/${canal.id}/default-agent`, { token: cuenta.token, body: { agentId: ag.id } });
+        informe.notas.push(`PARCHE: asistente asignado al canal a mano (${r.status})`);
+      }
+    }
     await comprarPlan(neg, cuenta, informe);
 
     log(`▶ ${neg.id}: clientes (${neg.escenarios.join(", ")})`);
@@ -893,12 +973,16 @@ async function correrNegocio(neg) {
         await correrCarrera(neg, cuenta, informe);
         continue;
       }
+      if (clave === "misma_hora") {
+        await correrMismaHora(neg, cuenta, informe);
+        continue;
+      }
       if (ESCENARIOS[clave].sinSaldo) await vaciarSaldo(cuenta);
       await conversar(neg, cuenta, clave, informe);
     }
     await soporteConvi(neg, cuenta, informe);
     informe.saldoFinal = await saldo(cuenta);
-    informe.consumo = sql(`select count(*)::int respuestas, coalesce(sum(credits_charged),0)::numeric creditos from ai_requests where organization_id = ${lit(cuenta.orgId)}`)[0] ?? null;
+    informe.consumo = sql(`select count(*)::int respuestas, round(coalesce(sum(cost_usd),0)::numeric, 4) as costo_usd from ai_requests where organization_id = ${lit(cuenta.orgId)}`)[0] ?? null;
   } catch (e) {
     informe.fallos.push(`EXCEPCIÓN: ${e?.stack ?? e}`);
   }
@@ -912,7 +996,7 @@ function invariantes(orgIds) {
   const ids = orgIds.map(lit).join(",");
   if (!ids) return {};
   return {
-    dobleReserva: sql(`select o.name, count(*)::int n from appointments a1 join appointments a2 on a1.professional_id = a2.professional_id and a1.id < a2.id
+    dobleReserva: sql(`select o.name, count(*)::int n from appointments a1 join appointments a2 on coalesce(a1.professional_id, a1.meta->>'professionalExternalId') = coalesce(a2.professional_id, a2.meta->>'professionalExternalId') and a1.id < a2.id
       and a1.starts_at < a2.ends_at and a2.starts_at < a1.ends_at join organizations o on o.id = a1.organization_id
       where a1.organization_id in (${ids}) and a1.status not in ('CANCELLED','NO_SHOW','RESCHEDULED') and a2.status not in ('CANCELLED','NO_SHOW','RESCHEDULED') group by o.name`),
     mensajesFallidos: sql(`select o.name, m.error, count(*)::int n from messages m join organizations o on o.id = m.organization_id
@@ -949,6 +1033,7 @@ async function main() {
       herramientas: i.herramientasPublicadas,
       clientes: i.clientes.map((c) => ({ escenario: c.escenario, ok: !c.fallos.length, fallos: c.fallos, citas: c.citas, pagos: c.pagosEnBase })),
       carrera: i.carrera?.resultado ?? null,
+      mismaHora: i.mismaHora?.resultado ?? null,
       soporte: i.soporte.map((s) => ({ guion: s.guion, tickets: s.ticketsCreados })),
       saldo: `${i.saldoInicial} → ${i.saldoFinal}`,
       consumo: i.consumo,

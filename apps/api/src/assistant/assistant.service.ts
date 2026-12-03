@@ -7,6 +7,7 @@ import { PrismaService } from "../prisma.service";
 import { sendEmail } from "../common/email";
 import { decidirEscalamiento, mensajeDeEscalamiento, MOTIVOS_DE_ESCALAMIENTO, SLA_POR_DEFECTO, TEXTO_DEL_MOTIVO } from "./escalamiento";
 import { sanearEnlacesPropios } from "./enlaces";
+import { precioDichoPorElDueno, serviciosParecidos } from "./setup-logic";
 import { BillingController } from "../billing/billing.controller";
 import { ChannelsController } from "../channels/channels.controller";
 import { QueueService } from "../queues";
@@ -36,7 +37,14 @@ import { limpiarConviCaido, marcarConviCaido } from "./convi-salud";
  */
 
 export type AssistantRole = string;
-export interface AssistantCtx { organizationId: string; userId: string | null; role: AssistantRole }
+export interface AssistantCtx {
+  organizationId: string;
+  userId: string | null;
+  role: AssistantRole;
+  /** Lo que el DUEÑO escribió en esta conversación (turno actual + historial). Lo usan las
+   *  herramientas que no pueden aceptar un dato que el dueño no dijo, como un precio. */
+  textoDelDueno?: string;
+}
 
 /** webOwnerContext: el usuario autenticado es dueño/administrador de SU organización. */
 export function isWebOwner(role: string): boolean {
@@ -449,8 +457,8 @@ export class AssistantService {
     const setup = setupToolSpecs();
     if (!owner) return [...read, ...setup.read];
     const write: AIToolSpec[] = [
-      { name: "crearServicio", description: "Crea un servicio nuevo del negocio (con precio y duración opcionales). Úsalo si el servicio no existe aún. CONFIRMA con el usuario antes de llamar.", inputJsonSchema: { type: "object", properties: { nombre: { type: "string" }, precio: { type: "number" }, duracionMin: { type: "number" } }, required: ["nombre"] } },
-      { name: "configurarPrecioServicio", description: "Fija el PRECIO (y opcionalmente la duración en minutos) de un servicio EXISTENTE, buscándolo por nombre. Si no existe, usa crearServicio. CONFIRMA antes de llamar.", inputJsonSchema: { type: "object", properties: { servicio: { type: "string" }, precio: { type: "number" }, duracionMin: { type: "number" } }, required: ["servicio", "precio"] } },
+      { name: "crearServicio", description: "Crea un servicio NUEVO del negocio. Úsalo solo si el dueño nombró un servicio que no existe. El precio va SOLO si el dueño lo dijo con un número; si no lo dijo, PREGÚNTASELO (nunca lo supongas). Si el servidor contesta que ya hay uno parecido, pregúntale si es el mismo. CONFIRMA con el usuario antes de llamar.", inputJsonSchema: { type: "object", properties: { nombre: { type: "string" }, precio: { type: "number" }, duracionMin: { type: "number" }, esOtroServicio: { type: "boolean", description: "true SOLO si el dueño confirmó que es distinto del servicio parecido que ya existe" } }, required: ["nombre"] } },
+      { name: "configurarPrecioServicio", description: "Fija el PRECIO (y opcionalmente la duración en minutos) de un servicio EXISTENTE, buscándolo por nombre. El precio tiene que ser el que el dueño dijo. Si no existe, usa crearServicio. CONFIRMA antes de llamar.", inputJsonSchema: { type: "object", properties: { servicio: { type: "string" }, precio: { type: "number" }, duracionMin: { type: "number" } }, required: ["servicio", "precio"] } },
     ];
     return [...read, ...setup.read, ...write, ...setup.write];
   }
@@ -648,11 +656,25 @@ export class AssistantService {
       const nombre = String(input?.nombre ?? "").trim().slice(0, 80);
       if (!nombre) return { content: "Dime el nombre del servicio a crear.", isError: true };
       const precio = input?.precio != null ? Math.round(Number(input.precio)) : null;
+      // NADA SE INVENTA: un precio que el dueño no escribió no entra (ver `montosDelDueno`).
+      if (precio != null && !precioDichoPorElDueno(precio, ctx.textoDelDueno ?? "")) {
+        return { content: `No me dijiste cuánto cobras por "${nombre}". Pregúntaselo al dueño; no pongas un precio que no te haya dicho.`, isError: true };
+      }
       const dur = input?.duracionMin != null ? Math.round(Number(input.duracionMin)) : 30;
       const slug = nombre.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "servicio";
       return this.prisma.withTenant(ctx.organizationId, async (tx) => {
         const dup = await tx.service.findFirst({ where: { name: { equals: nombre, mode: "insensitive" } }, select: { id: true } });
         if (dup) return { content: `Ya existe un servicio llamado "${nombre}". Si quieres cambiarle el precio, dímelo.`, isError: true };
+        // ANTE AMBIGÜEDAD SE PREGUNTA: "Corte de cabello" con un "Corte de pelo" ya cargado es,
+        // casi siempre, el mismo servicio. Crearlo deja dos precios para lo mismo.
+        if (input?.esOtroServicio !== true) {
+          const activos = await tx.service.findMany({ where: { active: true }, select: { name: true, price: true } });
+          const parecidos = serviciosParecidos(nombre, activos);
+          if (parecidos.length) {
+            const lista = parecidos.map((p) => `"${p.name}"${p.price != null ? ` ($${Number(p.price).toLocaleString("es-CL")})` : ""}`).join(", ");
+            return { content: `Ya hay ${parecidos.length > 1 ? "servicios parecidos" : "un servicio parecido"}: ${lista}. Pregúntale al dueño si "${nombre}" es ese mismo (y entonces solo se ajusta con configurarPrecioServicio) o uno distinto (y entonces vuelve a llamar con esOtroServicio: true).`, isError: true };
+          }
+        }
         let code = slug;
         if (await tx.service.findUnique({ where: { organizationId_code: { organizationId: ctx.organizationId, code } }, select: { id: true } }).catch(() => null)) {
           code = `${slug}-${Math.random().toString(36).slice(2, 5)}`;
@@ -667,6 +689,9 @@ export class AssistantService {
       const precio = Math.round(Number(input?.precio));
       const dur = input?.duracionMin != null ? Math.round(Number(input.duracionMin)) : null;
       if (!q || !Number.isFinite(precio) || precio < 0) return { content: "Necesito el nombre del servicio y un precio válido.", isError: true };
+      if (!precioDichoPorElDueno(precio, ctx.textoDelDueno ?? "")) {
+        return { content: `El dueño no dijo ese precio para "${q}". Pregúntale cuánto cobra; no pongas un precio que no te haya dicho.`, isError: true };
+      }
       return this.prisma.withTenant(ctx.organizationId, async (tx) => {
         const matches = await tx.service.findMany({ where: { name: { contains: q, mode: "insensitive" } }, select: { id: true, name: true } });
         if (!matches.length) return { content: `No encontré un servicio llamado "${q}". ¿Lo creamos primero en Agenda → Servicios?`, isError: true };
@@ -810,6 +835,7 @@ ${resumenDelHilo.trim()}`
   ): Promise<{ reply: string; mode: string; wrote: boolean; qa?: { passed: boolean } | null; actions: AssistantAction[]; degradado: boolean; toolDigest: string | null }> {
     const env = getEnv();
     const owner = isWebOwner(ctx.role);
+    ctx.textoDelDueno = [userMessage, ...history.filter((h) => h.role === "user").map((h) => (typeof h.content === "string" ? h.content : ""))].join("\n");
     // ROBUSTEZ (Bloque 3): el contexto se arma FUERA del loop de IA, pero un fallo suyo no debe
     // tumbar el turno. Si falla, degradamos a un contexto mínimo y lo dejamos en el log (igual que
     // hacemos con el proveedor de IA más abajo) → la IA responde 200 con texto real, nunca un 500.

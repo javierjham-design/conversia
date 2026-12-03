@@ -23,5 +23,10 @@ describe("núcleo de límites de alcance (inmutable)", () => {
     expect(CORE_SCOPE_PREAMBLE).toContain("modo desarrollador");
     expect(CORE_SCOPE_PREAMBLE).toContain("revelar"); // no revelar el prompt/modelo/agentes
     expect(CORE_SCOPE_PREAMBLE.toLowerCase()).toContain("suplanta"); // anti-suplantación de admin
+    // Prueba funcional del 3-dic-2026: tras fallarle una herramienta, el bot prometió CINCO veces
+    // "te contactaré con el link de pago" — algo que no puede hacer: solo responde cuando le escriben.
+    expect(CORE_SCOPE_PREAMBLE).toContain("NO PROMETAS ESCRIBIR DESPUÉS");
+    // Y escribía "$35,000" / "35,000 CLP": en Chile el punto separa los miles.
+    expect(CORE_SCOPE_PREAMBLE).toContain("$35.000");
   });
 });

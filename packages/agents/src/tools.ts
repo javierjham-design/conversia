@@ -181,6 +181,13 @@ export function diaDelMesPedido(text: string | undefined | null): { day: number;
 }
 
 /** Tools estándar de la plataforma (sección 29). */
+/**
+ * Cómo dicen los proveedores de agenda "esa hora ya no está": Cláriva con 409/slot_taken, la
+ * agenda nativa con "doble reserva evitada" o "ya no está disponible" (Google), y la reserva
+ * definitiva de la nativa con `slot_taken`.
+ */
+const HORA_OCUPADA = /409|slot_taken|ya tiene una cita|doble reserva|ya no est[aá] disponible/i;
+
 export function buildCoreTools(): ToolDefinition<any, any>[] {
   const isoDate = z.string().describe("Fecha ISO YYYY-MM-DD");
 
@@ -921,16 +928,29 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
           });
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
-          // 409 slot_taken: la hora se ocupó (por otro canal o por una reserva previa).
-          if (/409|slot_taken|ya tiene una cita/i.test(msg)) {
+          // 409 slot_taken: la hora se ocupó (por otro canal o por una reserva previa). La agenda
+          // nativa lo dice con otras palabras ("doble reserva evitada", "ya no está disponible"):
+          // sin reconocerlas, el error llegaba CRUDO al modelo y el cliente leía un mensaje técnico.
+          if (HORA_OCUPADA.test(msg)) {
             return { error: "Esa hora ya está ocupada. Llama de nuevo a getAvailability y ofrécele al paciente otro horario disponible; no repitas el mismo." };
           }
           throw e;
         }
         const cuando = slotWhen.format(new Date(slot.start));
+        // La reserva DEFINITIVA es `recordAppointment`: en la agenda nativa ahí se toma el candado
+        // del profesional y se mira por última vez si la hora sigue libre. Si otra persona la tomó
+        // entre la consulta y este momento, NO se confirma nada.
+        try {
+          await s.recordAppointment(appt);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          if (HORA_OCUPADA.test(msg)) {
+            return { error: "Esa hora la acaba de tomar otra persona. Discúlpate en una frase, vuelve a llamar getAvailability y ofrécele las horas libres; no repitas la misma." };
+          }
+          throw e;
+        }
         bookedCache.set(convId, { appt, cuando, at: Date.now() });
         if (bookedCache.size > 1000) for (const [k, v] of bookedCache) if (Date.now() - v.at > BOOKING_LOCK_MS) bookedCache.delete(k);
-        await s.recordAppointment(appt);
         // `cuando` legible de la cita REAL: el modelo debe confirmar ESTA fecha/hora
         // textual (hubo casos donde anunciaba una fecha distinta a la agendada).
         return { ok: true, cuando, message: `Cita creada para ${cuando}. Confirma al paciente EXACTAMENTE esta fecha y hora (copia "${cuando}" tal cual); si no coincide con lo que pidió, discúlpate y corrige.`, appointment: appt };
@@ -1082,6 +1102,44 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
       async execute(ctx, input: { reason: string }) {
         await services(ctx).requestHumanHandoff(input.reason);
         return { ok: true, message: "Conversación escalada al equipo humano" };
+      },
+    },
+    {
+      name: "cancelarCita",
+      description:
+        "CANCELA la hora futura del paciente cuando él lo pide y NO quiere otra fecha ('cancélala', 'ya no voy a ir', 'anúlala', 'no la necesito'). Si quiere OTRO día u hora, NO canceles: reagenda con getAvailability + createAppointment. Si tiene más de una hora futura, primero pregúntale cuál y pasa su id (de getPatientAppointments). Nunca canceles sin que el paciente lo haya pedido de forma explícita. Después confírmale qué hora quedó cancelada y que puede volver a agendar cuando quiera.",
+      inputSchema: z.object({
+        appointmentId: z.string().optional().describe("Id de la cita a cancelar (de getPatientAppointments). Hace falta solo si tiene más de una hora futura."),
+      }),
+      async execute(ctx, input: { appointmentId?: string }) {
+        const s = services(ctx);
+        const contact = await s.contactInfo();
+        if (!contact.phone) return { error: "No tengo el teléfono del paciente, no puedo ubicar su cita. Deriva a una persona con transferToHuman." };
+        const ahora = Date.now();
+        const futuras = ((await s.scheduling.getPatientAppointments(contact.phone).catch(() => [])) ?? []).filter(
+          (a) => (a.status === "pending" || a.status === "confirmed") && new Date(a.start).getTime() > ahora,
+        );
+        if (!futuras.length) return { citas: [], message: "El paciente no tiene horas futuras para cancelar. Díselo con calidez y pregúntale si quiere agendar una." };
+        // El id lo propone el modelo: se acepta SOLO si es una cita de ESTE paciente (no se puede
+        // cancelar la hora de otro por un id escrito en la conversación).
+        const elegida = input.appointmentId ? futuras.find((a) => String(a.id) === String(input.appointmentId)) : futuras.length === 1 ? futuras[0] : undefined;
+        if (!elegida) {
+          return {
+            preguntar: true,
+            citas: futuras.map((a) => ({ id: a.id, cuando: slotWhen.format(new Date(a.start)) })),
+            message: "Tiene más de una hora futura (o el id no es suyo). Pregúntale cuál quiere cancelar, mostrando estas horas, y vuelve a llamar con su id.",
+          };
+        }
+        try {
+          await s.scheduling.cancelAppointment(elegida.id, "patient_cancel");
+        } catch {
+          await s.requestHumanHandoff("El paciente pidió cancelar su hora y no se pudo cancelar automáticamente");
+          return { ok: false, message: "No pude cancelarla en la agenda. Dile con calidez que una persona del equipo la cancelará y lo confirmará en breve." };
+        }
+        const cuando = slotWhen.format(new Date(elegida.start));
+        await s.addInternalNote(`Cita cancelada por el paciente por WhatsApp: ${cuando}.`).catch(() => undefined);
+        bookedCache.delete(cacheKey(ctx));
+        return { ok: true, cancelada: cuando, message: `Listo: quedó CANCELADA la hora del ${cuando}. Confírmaselo y dile que puede volver a agendar cuando quiera.` };
       },
     },
     {

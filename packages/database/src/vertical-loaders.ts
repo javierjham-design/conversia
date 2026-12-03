@@ -99,10 +99,43 @@ export async function loadTags(db: DbClient, orgId: string, items: any[] | undef
 }
 
 /**
+ * LAS HERRAMIENTAS CON LAS QUE EL ASISTENTE DE UN NEGOCIO ATIENDE A SUS CLIENTES.
+ *
+ * El asistente "Recepción" de los 25 paquetes de rubro nacía SOLO con las herramientas del modo
+ * dueño (cargar profesionales, cambiar horarios): ninguna para ver horas ni agendar, ni siquiera
+ * para leer los servicios. Publicado así, a un cliente que pedía hora le contestaba "no tengo
+ * acceso a la agenda, le paso tu solicitud al equipo" — visto con IA real en la prueba funcional
+ * del 3-dic-2026 —, y la batería de prueba lo aprobaba igual porque le bastaba con que la
+ * respuesta dijera "hora" o "día". Ningún cliente de Conversia podía agendar por WhatsApp.
+ *
+ * La lista vive acá, en UN lugar, porque la usan el instalador de rubros, Convi al crear un
+ * asistente y la publicación (que la completa si falta). Los nombres se verifican contra las
+ * herramientas reales del bot en `apps/api/test/herramientas-de-atencion.spec.ts`.
+ */
+export const HERRAMIENTAS_DE_ATENCION = ["getServices", "getServicePrice", "searchKnowledgeBase", "updateContactFields", "addInternalNote", "transferToHuman"] as const;
+/** Las que suma un negocio que agenda: ver horas, reservar, ver/confirmar/cancelar/mover su cita. */
+export const HERRAMIENTAS_DE_AGENDA = ["getProfessionals", "getAvailability", "createAppointment", "getPatientAppointments", "confirmAppointment", "cancelarCita", "derivarReagendamiento"] as const;
+
+/** ¿El negocio agenda? Por defecto SÍ: solo un paquete que lo apaga explícitamente (lavandería) no. */
+export function negocioAgenda(settings: unknown): boolean {
+  return ((settings as { modules?: { agenda?: unknown } } | null | undefined)?.modules?.agenda ?? true) !== false;
+}
+
+/**
+ * Las herramientas de un asistente que atiende clientes: las que ya traía, más las de atención y
+ * —si el negocio agenda— las de agenda. Nunca QUITA ninguna (las del modo dueño siguen).
+ */
+export function conHerramientasDeAtencion(tools: unknown, agenda: boolean): string[] {
+  const base = Array.isArray(tools) ? tools.filter((t): t is string => typeof t === "string") : [];
+  return [...new Set([...base, ...HERRAMIENTAS_DE_ATENCION, ...(agenda ? HERRAMIENTAS_DE_AGENDA : [])])];
+}
+
+/**
  * Agentes del paquete. `publish` controla si la versión 1 queda PUBLISHED (seed) o
  * DRAFT (instalador de paquete vertical: el equipo/montaje publica tras personalizar).
+ * El instalador (`publish:false`) le suma al asistente las herramientas para ATENDER.
  */
-export async function loadAgents(db: DbClient, orgId: string, items: any[] | undefined, opts: { publish: boolean }): Promise<Record<string, string>> {
+export async function loadAgents(db: DbClient, orgId: string, items: any[] | undefined, opts: { publish: boolean; agenda?: boolean }): Promise<Record<string, string>> {
   const bySlug: Record<string, string> = {};
   for (const a of items ?? []) {
     const agent = await db.agent.upsert({
@@ -122,7 +155,7 @@ export async function loadAgents(db: DbClient, orgId: string, items: any[] | und
           status,
           systemPrompt: a.systemPrompt,
           config: a.config ?? {},
-          tools: a.tools ?? [],
+          tools: opts.publish ? (a.tools ?? []) : conHerramientasDeAtencion(a.tools, opts.agenda ?? true),
           publishedAt: opts.publish ? new Date() : null,
           changelog: opts.publish ? "Versión inicial (seed)" : "Versión inicial (paquete vertical, borrador)",
         },
@@ -246,7 +279,7 @@ export async function loadVerticalData(db: DbClient, orgId: string, orgMeta: Org
   await loadProfessionals(db, orgId, data.professionals, clinicsBySlug, servicesByCode);
   await ensureExampleResource(db, orgId, data, clinicsBySlug);
   await loadTags(db, orgId, data.tags);
-  const agentsBySlug = await loadAgents(db, orgId, data.agents, opts);
+  const agentsBySlug = await loadAgents(db, orgId, data.agents, { ...opts, agenda: negocioAgenda({ modules: data?.modules }) });
   await loadWorkflows(db, orgId, data.workflows, opts);
   await loadKnowledge(db, orgId, data.knowledge);
   await loadCustomFields(db, orgId, data.customFields);
