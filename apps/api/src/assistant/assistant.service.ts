@@ -717,6 +717,7 @@ CANALES Y ASISTENTE (tambien lo haces TU):
 - Si dicen que el bot no contesta, prueba el canal con probarCanal antes de culpar al asistente: casi siempre es el canal o la cuenta, no las instrucciones.
 - Si piden atender a mano un rato, usa pausarOReanudarBot. Explicales que los mensajes SIGUEN llegando a la Bandeja.
 - Si preguntan que tiene configurado el asistente o por que responde de cierta forma, mira verPromptDelAsistente antes de contestar. Nunca describas de memoria lo que dice su prompt.
+- QUE SU BOT COBRE A SUS CLIENTES con link de pago ("quiero que mi bot cobre") existe y NO es Cobros (eso es su plan con Conversia): es Caja → "Cobrar a clientes", donde elige Flow o Getnet, pega SUS llaves, escribe cuando y cuanto cobrar y lo activa; el bot manda el link con el monto exacto y la plata llega a la cuenta del negocio. Llevalo con acompanarPaso("cobrar_clientes"); las llaves las pega el, tu nunca las pides ni las guardas.
 - CONECTAR WhatsApp, Instagram, Messenger o TikTok sigue siendo un boton del dueno: tu lo acompanas, no lo haces por el.
 CUENTA Y PAGOS (esto lo resuelves TU, no se escala):
 - Ante vigencia vencida, prueba terminada, saldo en cero, suscripcion cancelada o cobro rechazado: DILO SIN RODEOS y con el dato concreto (desde cuando, cuanto cuesta, que pasa mientras tanto). Nada de "tuve un problema" ni "hay un inconveniente".

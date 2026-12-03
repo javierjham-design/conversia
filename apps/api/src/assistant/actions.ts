@@ -39,6 +39,9 @@ export const NAVIGATE_ALLOWED = [
   // día: tenía que describirla con palabras. La ruta existe (`RUTAS_CONVERSIA` la lista) y el
   // spec de rutas comprueba que cada entrada de acá esté de verdad en el árbol de páginas.
   "/caja",
+  // Cobrar a los clientes del negocio con link de pago (Flow/Getnet del dueño). Es una pestaña
+  // de Caja y NO de Cobros: «Cobros» es lo que Conversia le cobra al dueño.
+  "/caja/cobrar",
   "/crear",
 ] as const;
 
@@ -66,6 +69,7 @@ export const COPILOT_TARGETS = [
   // "plan", y "activa tu plan" no dice nada sobre la tarjeta ni sobre la recarga.
   "cobros-metodo-pago", // registrar/cambiar la tarjeta en /cobros
   "cobros-recarga-automatica", // interruptor, pack, umbral y tope en /cobros
+  "cobrar-clientes", // proveedor, llaves e interruptor del cobro por link en /caja/cobrar
 ] as const;
 
 export type CopilotTarget = (typeof COPILOT_TARGETS)[number];

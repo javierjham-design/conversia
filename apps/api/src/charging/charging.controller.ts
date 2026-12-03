@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Get, Post, Put, Req } from "@nestjs/common";
 import type { Request } from "express";
 import { z } from "zod";
-import { getEnv } from "@conversia/config";
+import { brandOf, getEnv } from "@conversia/config";
 import { PrismaService } from "../prisma.service";
 import { requireContext } from "../tenancy/context";
 import { requirePermission } from "../tenancy/permissions";
@@ -9,6 +9,7 @@ import { encryptSecret, decryptSecret, maskSecret } from "../common/crypto";
 import { flowTestCredentials, type FlowConfig } from "../billing/flow-subscriptions";
 import { flowSign } from "../billing/payment-provider";
 import { recordPaymentCashEntry } from "./cash.controller";
+import { errorCobroNoListo } from "./charging-aviso";
 
 const FLOW_PROVIDER = "flow_charge"; // credencial Flow del TENANT para cobrar a SUS clientes
 const GETNET_PROVIDER = "getnet_charge"; // credencial Getnet del TENANT
@@ -116,23 +117,33 @@ export class ChargingController {
 
     // Contexto del tenant (RLS): config de cobro + moneda + contacto/email de la conversación.
     const setup = await this.prisma.withTenant(ctx.organizationId, async (tx) => {
-      const org = await tx.organization.findUnique({ where: { id: ctx.organizationId }, select: { settings: true, currency: true } });
+      const org = await tx.organization.findUnique({ where: { id: ctx.organizationId }, select: { settings: true, currency: true, brand: true } });
       const conv = parsed.data.conversationId
         ? await tx.conversation.findUnique({ where: { id: parsed.data.conversationId }, select: { id: true, contactId: true, contact: { select: { email: true } } } })
         : null;
       const charging = ((org?.settings as Record<string, unknown> | null)?.charging as ChargingSettings) ?? {};
-      return { charging, currency: org?.currency ?? "CLP", conversationId: conv?.id ?? null, contactId: conv?.contactId ?? null, email: conv?.contact?.email ?? null };
+      const marca = brandOf(org);
+      return {
+        charging,
+        currency: org?.currency ?? "CLP",
+        conversationId: conv?.id ?? null,
+        contactId: conv?.contactId ?? null,
+        email: conv?.contact?.email ?? null,
+        marca: marca.key,
+        // A dónde vuelve el cliente final tras pagar: la web de la marca del negocio (en TuBot,
+        // el mismo `WEB_URL` de siempre; en Conversia ya no lo manda a la web de TuBot).
+        webUrl: marca.webUrl,
+      };
     });
-    if (setup.charging.enabled !== true) {
-      throw new BadRequestException("El cobro no está configurado. Actívalo en Configuración → Cobros.");
-    }
+    // El aviso nombra la pantalla que existe en ESTA marca (ver `charging-aviso.ts`).
+    if (setup.charging.enabled !== true) throw errorCobroNoListo(setup.marca, "apagado");
     const provider = setup.charging.provider === "getnet" ? "getnet" : "flow";
     const commerceOrder = `cp-${ctx.organizationId.slice(-6)}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
     let link: { ok: boolean; url?: string; token?: string | null; error?: string };
     if (provider === "getnet") {
       const cred = await this.prisma.admin.integrationCredential.findFirst({ where: { organizationId: ctx.organizationId, provider: GETNET_PROVIDER } });
-      if (!cred) throw new BadRequestException("Primero guarda tus credenciales de Getnet.");
+      if (!cred) throw errorCobroNoListo(setup.marca, "sin_llaves_getnet");
       let creds: { login: string; secretKey: string };
       try {
         creds = JSON.parse(decryptSecret(cred.ciphertext));
@@ -142,12 +153,12 @@ export class ChargingController {
       const { createGetnetSession } = await import("./getnet-charge.js");
       const r = await createGetnetSession(
         { login: creds.login, secretKey: creds.secretKey, baseUrl: setup.charging.sandbox ? GETNET_SANDBOX : GETNET_PROD },
-        { reference: commerceOrder, description: concept, amount, currency: setup.currency, returnUrl: `${env.WEB_URL}`, notificationUrl: `${env.API_URL}/webhooks/getnet-charge` },
+        { reference: commerceOrder, description: concept, amount, currency: setup.currency, returnUrl: setup.webUrl, notificationUrl: `${env.API_URL}/webhooks/getnet-charge` },
       );
       link = { ok: r.ok, url: r.url, token: r.requestId ?? null, error: r.error };
     } else {
       const cfg = await resolveTenantFlow(this.prisma, ctx.organizationId);
-      if (!cfg) throw new BadRequestException("Primero guarda tus credenciales de Flow.");
+      if (!cfg) throw errorCobroNoListo(setup.marca, "sin_llaves_flow");
       link = await createFlowPaymentLink(cfg, {
         commerceOrder,
         subject: concept,
@@ -155,7 +166,7 @@ export class ChargingController {
         currency: setup.currency,
         email: setup.email || `pagos+${commerceOrder}@conversia.cl`,
         urlConfirmation: `${env.API_URL}/webhooks/flow-charge`,
-        urlReturn: `${env.WEB_URL}`,
+        urlReturn: setup.webUrl,
       });
     }
     if (!link.ok || !link.url) throw new BadRequestException(`No se pudo generar el link de pago (${link.error ?? "error del proveedor"}).`);

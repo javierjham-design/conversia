@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { getEnv } from "@conversia/config";
+import { brandOf, getEnv } from "@conversia/config";
 import { getAdminPrisma, resolveAgentByNameOrSlug, withTenant } from "@conversia/database";
 import { openAssistedSetup } from "./assisted-setup";
 
@@ -1048,13 +1048,16 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
       // proveedor elegido en la configuración de cobros (charging.provider: flow|getnet).
       const setup = await withTenant(orgId, async (tx) => {
         const [org, flowCred, getnetCred, contact] = await Promise.all([
-          tx.organization.findUnique({ where: { id: orgId }, select: { settings: true, currency: true } }),
+          tx.organization.findUnique({ where: { id: orgId }, select: { settings: true, currency: true, brand: true } }),
           tx.integrationCredential.findFirst({ where: { organizationId: orgId, provider: "flow_charge" } }),
           tx.integrationCredential.findFirst({ where: { organizationId: orgId, provider: "getnet_charge" } }),
           t.contactId ? tx.contact.findUnique({ where: { id: t.contactId }, select: { email: true } }) : Promise.resolve(null),
         ]);
         const charging = ((org?.settings as Record<string, unknown> | null)?.charging as { enabled?: boolean; sandbox?: boolean; provider?: string }) ?? {};
-        return { charging, flowCred, getnetCred, currency: org?.currency ?? "CLP", email: contact?.email ?? null };
+        // A dónde vuelve el cliente final tras pagar: la web de la MARCA del negocio. Con
+        // `env.WEB_URL` a secas, el cliente de un negocio de Conversia terminaba en la de TuBot
+        // (en TuBot es el mismo valor de siempre).
+        return { charging, flowCred, getnetCred, currency: org?.currency ?? "CLP", email: contact?.email ?? null, webUrl: brandOf(org).webUrl };
       });
       const provider = setup.charging.provider === "getnet" ? "getnet" : "flow";
       if (!setup.charging.enabled) {
@@ -1079,7 +1082,7 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
             description: input.concepto,
             amount: monto,
             currency: setup.currency,
-            returnUrl: `${env.WEB_URL}`,
+            returnUrl: setup.webUrl,
             notificationUrl: `${env.API_URL}/webhooks/getnet-charge`,
           },
         );
@@ -1103,7 +1106,7 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
             currency: setup.currency,
             email: setup.email || `pagos+${commerceOrder}@tubot.cl`,
             urlConfirmation: `${env.API_URL}/webhooks/flow-charge`,
-            urlReturn: `${env.WEB_URL}`,
+            urlReturn: setup.webUrl,
           },
         );
       }

@@ -216,11 +216,14 @@ export async function api<T>(path: string, init?: RequestInit, _retried = false)
   }
 
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { message?: string };
+    const body = (await res.json().catch(() => ({}))) as { message?: string; code?: unknown };
     // Adjunta el código HTTP al error → la UI puede distinguir 404/403 (p. ej. ocultar la
     // burbuja del asistente en una cuenta que no es de la marca) de un fallo transitorio.
-    const err = new Error(body.message ?? `Error ${res.status}`) as Error & { status?: number };
+    // Y el `code` de negocio cuando la API lo manda (p. ej. `charging_not_configured`), para
+    // que la pantalla no tenga que adivinar por el texto qué botón ofrecer.
+    const err = new Error(body.message ?? `Error ${res.status}`) as Error & { status?: number; code?: string };
     err.status = res.status;
+    if (typeof body.code === "string") err.code = body.code;
     throw err;
   }
   return res.json() as Promise<T>;
