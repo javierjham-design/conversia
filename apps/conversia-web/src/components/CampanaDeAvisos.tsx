@@ -100,7 +100,7 @@ export function CampanaDeAvisos({ pendientes = 0 }: { pendientes?: number }) {
             <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", borderBottom: "1px solid var(--hairline)" }}>
               <p style={{ margin: 0, fontWeight: 650, fontSize: 14.5, flex: 1 }}>Avisos</p>
               {noLeidos > 0 ? (
-                <button type="button" onClick={() => void marcarLeido()} style={{ display: "inline-flex", alignItems: "center", gap: 5, border: "none", background: "transparent", color: "var(--acc-deep)", cursor: "pointer", fontSize: 12.5, padding: 4 }}>
+                <button type="button" onClick={() => void marcarLeido()} style={{ display: "inline-flex", alignItems: "center", gap: 5, border: "none", background: "transparent", color: "var(--acc-txt)", cursor: "pointer", fontSize: 12.5, padding: 4 }}>
                   <CheckCheck size={14} /> Marcar todo como leído
                 </button>
               ) : null}
@@ -120,7 +120,7 @@ export function CampanaDeAvisos({ pendientes = 0 }: { pendientes?: number }) {
               ) : falla && !avisos?.length ? (
                 <p className="text-dim" style={{ padding: "14px", margin: 0, fontSize: 13 }}>
                   No pude cargar tus avisos.{" "}
-                  <button type="button" onClick={() => void cargar()} style={{ border: "none", background: "none", color: "var(--acc-deep)", textDecoration: "underline", cursor: "pointer", padding: 0, fontSize: 13 }}>Reintentar</button>
+                  <button type="button" onClick={() => void cargar()} style={{ border: "none", background: "none", color: "var(--acc-txt)", textDecoration: "underline", cursor: "pointer", padding: 0, fontSize: 13 }}>Reintentar</button>
                 </p>
               ) : !avisos?.length ? (
                 <p className="text-dim" style={{ padding: "14px", margin: 0, fontSize: 13 }}>No tienes avisos. Cuando pase algo importante —saldo, un cliente esperando, una respuesta del equipo— aparece acá.</p>

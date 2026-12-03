@@ -77,7 +77,7 @@ export function SoporteHumano() {
         style={{ width: "min(440px, 100%)", maxHeight: "calc(100dvh - 32px)", overflowY: "auto", padding: 18, background: "var(--surface-solid)", borderRadius: 16 }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-          <LifeBuoy size={18} style={{ color: "var(--acc-deep)", flexShrink: 0 }} />
+          <LifeBuoy size={18} style={{ color: "var(--acc-txt)", flexShrink: 0 }} />
           <h2 style={{ margin: 0, fontSize: 16, fontWeight: 650, flex: 1 }}>Hablar con una persona del equipo</h2>
           <button onClick={() => setAbierto(false)} aria-label="Cerrar" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink-dim)", lineHeight: 0 }}><X size={18} /></button>
         </div>

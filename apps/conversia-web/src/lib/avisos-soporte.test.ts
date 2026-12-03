@@ -19,7 +19,8 @@ describe("A5 — la campana de avisos", () => {
     expect(campana).toMatch(/api<[^>]*>\("\/notifications"\)/);
     expect(campana).toMatch(/"\/notifications\/read"/);
     const hoy = readFileSync(join(__dirname, "..", "app", "inicio", "page.tsx"), "utf8");
-    expect(hoy).toMatch(/<CampanaDeAvisos pendientes=\{pending\.length\} \/>/);
+    // El conteo es el honesto de «Sin responder» (`waiting=1`), no el viejo `status=pending`.
+    expect(hoy).toMatch(/<CampanaDeAvisos pendientes=\{nEsperan\} \/>/);
   });
 
   it("el globo cuenta los no leídos y se queda chico", () => {
