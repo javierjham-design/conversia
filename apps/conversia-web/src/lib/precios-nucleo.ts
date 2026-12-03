@@ -1,4 +1,5 @@
 import { CREDITOS_POR_CONVERSACION_RESPALDO, PACKS_RESPALDO, PLANES_RESPALDO, PRUEBA_RESPALDO_CREDITOS } from "@/lib/precios-respaldo";
+import { respuestasDeCreditos } from "@/lib/calculadora-costo";
 
 /**
  * NÚCLEO de precios: tipos + la derivación PURA de lo que una página pública puede decir.
@@ -98,6 +99,12 @@ export interface PlanDerivado {
   consentTexto: string | null;
   /** Conversaciones aproximadas que rinden sus créditos. */
   conversaciones: number | null;
+  /**
+   * Respuestas de la IA que rinden sus créditos, a la decena y hacia abajo. Es la cifra que se
+   * MUESTRA: lo que se descuenta es la respuesta, y contar conversaciones hacía ver el plan más
+   * chico de lo que es (un contacto que no contesta no gasta nada).
+   */
+  respuestas: number | null;
 }
 
 export interface Precios {
@@ -129,7 +136,9 @@ export interface Precios {
   destacado: PlanDerivado | null;
   /** Créditos → conversaciones aproximadas. */
   conv: (creditos: number) => number;
-  /** Sufijo " (≈ N conversaciones)", vacío si la unidad ya es la conversación. */
+  /** Créditos → respuestas de la IA aproximadas (a la decena, hacia abajo). */
+  resp: (creditos: number) => number;
+  /** Sufijo " (≈ N respuestas de tu asistente)", vacío si la unidad ya es la conversación. */
   aprox: (creditos: number) => string;
   /** El plan de entrada llegó del servidor. `false` = no hay precio que mostrar. */
   desdeElServidor: boolean;
@@ -267,6 +276,7 @@ export function derivarPrecios(base: Plan | null, packs: Pack[], planes?: Plan[]
       recarga: p.recarga ?? null,
       consentTexto: p.consentTexto ?? null,
       conversaciones: creditos === null ? null : Math.floor(creditos / porConversacion),
+      respuestas: creditos === null ? null : respuestasDeCreditos(creditos),
     };
   });
 
@@ -282,7 +292,8 @@ export function derivarPrecios(base: Plan | null, packs: Pack[], planes?: Plan[]
     planes: derivados,
     destacado: derivados.find((p) => p.destacado) ?? null,
     conv: (creditos: number) => Math.floor(creditos / porConversacion),
-    aprox: (creditos: number) => (esCreditos ? ` (≈ ${Math.floor(creditos / porConversacion).toLocaleString("es-CL")} conversaciones)` : ""),
+    resp: (creditos: number) => respuestasDeCreditos(creditos),
+    aprox: (creditos: number) => (esCreditos ? ` (≈ ${respuestasDeCreditos(creditos).toLocaleString("es-CL")} respuestas de tu asistente)` : ""),
     desdeElServidor: base !== null,
   };
 }

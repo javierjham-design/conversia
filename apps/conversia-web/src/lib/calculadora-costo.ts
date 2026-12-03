@@ -9,50 +9,53 @@
 export const CREDITOS_POR_CONVERSACION = 4.5;
 
 /**
- * Mensajes que escribe un cliente DENTRO de una misma conversación. MEDIDO en producción
- * (2-dic-2026, ventana de 90 días): 8.253 mensajes entrantes de clientes en 2.124
- * conversaciones → 3,89; y 1,05 respuestas del asistente por cada mensaje entrante.
+ * Créditos que gasta UNA respuesta del asistente, en promedio. MEDIDO, no supuesto:
  *
- * No es un detalle de redacción, es la UNIDAD de la calculadora. Lo que se cobra es la
- * conversación —4,5 créditos, que son ~4 respuestas—, así que un mensaje suelto cuesta cerca de
- * 1 crédito, no 4,5. La primera versión preguntaba «¿cuántos MENSAJES recibes al día?» y
- * multiplicaba la respuesta por los créditos de una CONVERSACIÓN: cuadruplicaba el consumo de
- * cualquiera. Con 5 mensajes al día —un negocio chico— la página declaraba que el plan Mensual
- * no alcanzaba y le sumaba una recarga: $69.980 escritos justo debajo de tres tarjetas que
- * anuncian $34.990. El producto no es caro; la pregunta estaba en la unidad equivocada.
+ *  - Digital-Dent, septiembre de 2026: 3.042 respuestas con IA y 3.172 créditos → 1,04.
+ *  - Auditoría del 1-dic-2026 (modelo estándar): 4,47 créditos por conversación y ~4,1
+ *    respuestas por conversación (3,89 mensajes del cliente × 1,05 respuestas por mensaje) → 1,09.
  *
- * Sirve para traducirle el número a quien cuenta mensajes y no clientes, que es el único uso
- * que tiene: la aritmética del cobro NO pasa por acá.
+ * Una respuesta normal es 1 crédito; las que consultan la agenda o arman un cobro usan un poco
+ * más, porque el turno lleva rondas de herramientas. Se usa 1,1 —el borde alto de lo medido— a
+ * propósito: si la página promete 380 respuestas y el cliente recibe 360, eso es un reclamo; al
+ * revés, es una buena sorpresa.
  */
-export const MENSAJES_POR_CONVERSACION = 3.9;
+export const CREDITOS_POR_RESPUESTA = 1.1;
 
 /**
  * LA CALCULADORA DE COSTO de `/precios`. Reglas puras.
  *
- * Contesta la única pregunta que alguien se hace antes de pagar: «con los clientes que me
- * escriben al día, ¿cuánto me va a costar esto?». Hasta ahora había que adivinarlo, y adivinar
- * de menos es perder al cliente el primer mes —cuando se le acaban los créditos a mitad del
- * período y siente que lo que compró no alcanzaba—, mientras adivinar de más es no vender.
+ * Contesta la única pregunta que alguien se hace antes de pagar: «con lo que me escriben al
+ * día, ¿cuánto me va a costar esto?».
  *
- * ## Las cuatro decisiones que importan
+ * ## La unidad es la RESPUESTA DE LA IA, no el cliente
  *
- * **Se pregunta por CONVERSACIONES, no por mensajes.** Es la unidad que se cobra y la misma en
- * la que hablan las tarjetas («≈ 88 conversaciones»). Ver `MENSAJES_POR_CONVERSACION`: mezclar
- * las dos unidades fue el defecto que hacía ver el producto cuatro veces más caro de lo que es.
+ * Es lo único que se cobra. Las dos versiones anteriores preguntaban por otra cosa y las dos
+ * hacían ver el producto más caro de lo que es:
  *
- * **Se compara por el período completo, no «al mes».** Con planes de 30, 60 y 90 días, hablar
- * de «al mes» obliga a dividir el trimestral por tres, y eso no es lo que se cobra ni cuándo se
- * cobra. Se calcula cuántos créditos consume el cliente DURANTE el período de cada plan y se
- * compara contra lo que ese plan incluye; el «por mes» queda solo como regla de comparación.
+ *  1. Preguntaba por MENSAJES y multiplicaba por los créditos de una CONVERSACIÓN: cuadruplicaba
+ *     el consumo de cualquiera.
+ *  2. Preguntaba por CLIENTES al día y cobraba cada uno como una conversación completa. Pero
+ *     muchos de los que escriben no siguen la conversación, y en una campaña de WhatsApp la
+ *     mayoría ni contesta: esos no gastan NADA, porque el asistente no les respondió. Con «9
+ *     clientes al día» la página imprimía una cifra que asustaba a quien estaba a punto de pagar,
+ *     y la cifra era falsa para casi todos.
+ *
+ * Contar respuestas de la IA no tiene ese problema: es exactamente lo que se descuenta. Y deja
+ * dicha la otra mitad, que vende: los clientes y los contactos no tienen límite.
+ *
+ * ## Las otras decisiones
+ *
+ * **Se compara por el período completo, no «al mes».** Se calcula cuántos créditos se gastan
+ * DURANTE el período de cada plan y se compara contra lo que ese plan incluye; el «por mes»
+ * queda solo como regla de comparación entre períodos distintos.
  *
  * **Si no alcanza, se suma la recarga de ESE plan.** No la más barata del catálogo: cada plan
  * tiene la suya y el servidor rechaza las demás. Ofrecer un total con una recarga que no puede
  * comprar es ofrecer un precio que no existe.
  *
- * **Nada escrito a mano.** Los precios, los créditos y los días salen del catálogo; los
- * créditos por conversación, de la fórmula vigente; y dónde arranca y dónde termina el
- * deslizador se derivan del propio catálogo. Un número copiado acá se desincroniza y la
- * calculadora miente con total seguridad.
+ * **Nada escrito a mano.** Los precios, los créditos y los días salen del catálogo, y dónde
+ * arranca y dónde termina el deslizador se deriva del propio catálogo.
  */
 
 /** Un plan del catálogo, con lo que la calculadora necesita de él. */
@@ -72,7 +75,9 @@ export interface CostoDeUnPlan {
   code: string;
   name: string;
   periodDays: number;
-  /** Créditos que consumiría en el período, con el ritmo declarado. */
+  /** Respuestas de la IA en el período, con el ritmo declarado. */
+  respuestasDelPeriodo: number;
+  /** Créditos que gastarían esas respuestas. */
   creditosDelPeriodo: number;
   /** Lo que incluye el plan. */
   creditosIncluidos: number;
@@ -82,30 +87,29 @@ export interface CostoDeUnPlan {
   totalDelPeriodoClp: number;
   /** Equivalente por mes de 30 días, solo para comparar entre períodos distintos. */
   porMesClp: number;
-  /** Lo que le costaría cada conversación atendida. */
-  porConversacionClp: number;
+  /** Lo que cuesta cada respuesta de la IA en ese plan. */
+  porRespuestaClp: number;
   /** El plan alcanza sin recargar. */
   alcanzaSolo: boolean;
 }
 
-/** Cuántos créditos consume al día quien atiende `conversacionesPorDia` conversaciones. */
-export function creditosPorDia(conversacionesPorDia: number, creditosPorConversacion = CREDITOS_POR_CONVERSACION): number {
-  const c = Math.max(0, Math.floor(conversacionesPorDia));
-  // Lo que se cobra es la CONVERSACIÓN: toda la atención a un cliente dentro de 24 horas, con
-  // los mensajes que haga falta. Es el mismo supuesto que usa el medidor del panel.
-  return c * creditosPorConversacion;
+/** Cuántos créditos gasta al día un asistente que responde `respuestasPorDia` mensajes. */
+export function creditosPorDia(respuestasPorDia: number, creditosPorRespuesta = CREDITOS_POR_RESPUESTA): number {
+  const r = Math.max(0, Math.floor(respuestasPorDia));
+  return r * creditosPorRespuesta;
 }
 
 /**
- * A cuántas conversaciones equivalen `mensajesPorDia` mensajes de clientes.
+ * Cuántas respuestas de la IA rinden `creditos`, redondeado HACIA ABAJO a la decena.
  *
- * Es la traducción para quien cuenta mensajes, no para el cobro. Redondea al entero más cercano
- * pero nunca a cero si hay algún mensaje: «me escriben 2 al día» no es «no me escribe nadie».
+ * Es la cifra que va en las tarjetas («400 créditos · ≈ 360 respuestas»). A la decena porque
+ * «≈ 363» aparenta una precisión que un promedio no tiene, y hacia abajo por la misma razón que
+ * `CREDITOS_POR_RESPUESTA` va en el borde alto: prometer de menos.
  */
-export function conversacionesDeMensajes(mensajesPorDia: number): number {
-  const m = Math.max(0, mensajesPorDia);
-  if (m === 0) return 0;
-  return Math.max(1, Math.round(m / MENSAJES_POR_CONVERSACION));
+export function respuestasDeCreditos(creditos: number, creditosPorRespuesta = CREDITOS_POR_RESPUESTA): number {
+  const porResp = creditosPorRespuesta > 0 ? creditosPorRespuesta : CREDITOS_POR_RESPUESTA;
+  const n = Math.max(0, creditos) / porResp;
+  return n >= 10 ? Math.floor(n / 10) * 10 : Math.floor(n);
 }
 
 /**
@@ -117,11 +121,11 @@ export function conversacionesDeMensajes(mensajesPorDia: number): number {
  */
 export function costoPorPlan(input: {
   planes: PlanParaCalcular[];
-  conversacionesPorDia: number;
-  creditosPorConversacion?: number;
+  respuestasPorDia: number;
+  creditosPorRespuesta?: number;
 }): CostoDeUnPlan[] {
-  const porConv = input.creditosPorConversacion && input.creditosPorConversacion > 0 ? input.creditosPorConversacion : CREDITOS_POR_CONVERSACION;
-  const porDia = creditosPorDia(input.conversacionesPorDia, porConv);
+  const porResp = input.creditosPorRespuesta && input.creditosPorRespuesta > 0 ? input.creditosPorRespuesta : CREDITOS_POR_RESPUESTA;
+  const porDia = creditosPorDia(input.respuestasPorDia, porResp);
   return input.planes.map((p) => {
     const creditosDelPeriodo = Math.round(porDia * p.periodDays);
     const faltan = Math.max(0, creditosDelPeriodo - p.creditos);
@@ -129,11 +133,12 @@ export function costoPorPlan(input: {
     // del plan solo. Inventar una recarga daría un precio que el cliente no puede pagar.
     const recargas = faltan > 0 && p.recarga && p.recarga.credits > 0 ? Math.ceil(faltan / p.recarga.credits) : 0;
     const totalDelPeriodoClp = p.priceClp + recargas * (p.recarga?.priceClp ?? 0);
-    const conversacionesDelPeriodo = Math.max(1, Math.round(input.conversacionesPorDia * p.periodDays));
+    const respuestasDelPeriodo = Math.max(1, Math.round(Math.max(0, Math.floor(input.respuestasPorDia)) * p.periodDays));
     return {
       code: p.code,
       name: p.name,
       periodDays: p.periodDays,
+      respuestasDelPeriodo,
       creditosDelPeriodo,
       creditosIncluidos: p.creditos,
       recargas,
@@ -141,7 +146,7 @@ export function costoPorPlan(input: {
       // 30 días, no «un mes»: el mes calendario tiene 28, 30 o 31 y el período no sigue el
       // calendario. Con 30 fijos, los tres planes se comparan con la misma regla.
       porMesClp: Math.round((totalDelPeriodoClp / p.periodDays) * 30),
-      porConversacionClp: Math.round(totalDelPeriodoClp / conversacionesDelPeriodo),
+      porRespuestaClp: Math.round(totalDelPeriodoClp / respuestasDelPeriodo),
       // «Alcanza solo» es que los créditos INCLUIDOS cubran el período, no que no haya recarga
       // que vender. Atado a `recargas === 0`, un plan sin recarga declarada —que por definición
       // no puede completar el período— se reportaba como suficiente, y el cliente compraba algo
@@ -163,35 +168,33 @@ export function planSugerido(costos: CostoDeUnPlan[]): CostoDeUnPlan | null {
 }
 
 /**
- * Dónde ARRANCA el deslizador: las conversaciones al día que cubren los créditos incluidos del
- * plan de período más corto, redondeadas HACIA ABAJO.
+ * Dónde ARRANCA el deslizador: las respuestas al día que cubren los créditos incluidos del plan
+ * de período más corto, redondeadas HACIA ABAJO.
  *
  * Es el volumen para el que está hecho el precio de la vitrina, así que la primera cifra que
- * alguien ve es el precio del plan y no el de un plan más una recarga. Hacia abajo y no al
- * entero más cercano a propósito: el Mensual rinde 2,96 conversaciones al día y con 3 se queda
- * corto por CINCO créditos, o sea que arrancar en 3 abriría la página con una recarga completa
- * sumada por un redondeo.
+ * alguien ve es el precio del plan y no el de un plan más una recarga. Hacia abajo a propósito:
+ * un redondeo hacia arriba abriría la página con una recarga completa sumada por una fracción.
  *
  * Mínimo 1: un deslizador que arranca en 0 muestra el costo de alguien que no necesita esto.
  */
-export function arranqueDelDeslizador(planes: PlanParaCalcular[], creditosPorConversacion = CREDITOS_POR_CONVERSACION): number {
-  const porConv = creditosPorConversacion > 0 ? creditosPorConversacion : CREDITOS_POR_CONVERSACION;
+export function arranqueDelDeslizador(planes: PlanParaCalcular[], creditosPorRespuesta = CREDITOS_POR_RESPUESTA): number {
+  const porResp = creditosPorRespuesta > 0 ? creditosPorRespuesta : CREDITOS_POR_RESPUESTA;
   const corto = [...planes].filter((p) => p.periodDays > 0 && p.creditos > 0).sort((a, b) => a.periodDays - b.periodDays)[0];
   if (!corto) return 1;
-  return Math.max(1, Math.floor(corto.creditos / porConv / corto.periodDays));
+  return Math.max(1, Math.floor(corto.creditos / porResp / corto.periodDays));
 }
 
 /**
  * Hasta dónde llega el deslizador: CINCO veces el arranque.
  *
  * Arriba de ese volumen el plan de autoservicio ya no es la respuesta —hay que mirar el tope de
- * la recarga automática, el modelo de IA y cuántas de esas conversaciones conviene que atienda
- * una persona—, y la pantalla lo dice en vez de imprimir un total de seis cifras. Un deslizador
- * que llega hasta donde ya no vendemos es una página que se encarga sola de asustar.
+ * la recarga automática y cuántas de esas conversaciones conviene que atienda una persona—, y la
+ * pantalla lo dice en vez de imprimir un total de seis cifras.
  */
-export function topeDelDeslizador(planes: PlanParaCalcular[], creditosPorConversacion = CREDITOS_POR_CONVERSACION): number {
-  return arranqueDelDeslizador(planes, creditosPorConversacion) * 5;
+export function topeDelDeslizador(planes: PlanParaCalcular[], creditosPorRespuesta = CREDITOS_POR_RESPUESTA): number {
+  return arranqueDelDeslizador(planes, creditosPorRespuesta) * 5;
 }
 
 /** El aviso que acompaña a cualquier cifra de la calculadora. Es un estimado y hay que decirlo. */
-export const AVISO_DEL_ESTIMADO = "Es un estimado: depende de cuánto conversen tus clientes.";
+export const AVISO_DEL_ESTIMADO =
+  "Es un estimado: una respuesta normal es 1 crédito, y las que consultan la agenda o arman un cobro usan un poco más.";

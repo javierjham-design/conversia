@@ -3,7 +3,6 @@
 import { useMemo, useState } from "react";
 import {
   AVISO_DEL_ESTIMADO,
-  MENSAJES_POR_CONVERSACION,
   arranqueDelDeslizador,
   costoPorPlan,
   planSugerido,
@@ -14,19 +13,17 @@ import {
 /**
  * LA CALCULADORA DE COSTO de `/precios`.
  *
- * Contesta la única pregunta que alguien se hace antes de pagar: «con los clientes que me
- * escriben al día, ¿cuánto me va a costar esto?». Sin ella hay que adivinarlo, y las dos
- * direcciones cuestan: adivinar de menos deja al cliente sin créditos a mitad del período —y
- * sintiendo que lo que compró no alcanzaba—, y adivinar de más es no vender.
+ * Contesta la única pregunta que alguien se hace antes de pagar: «con lo que me escriben al día,
+ * ¿cuánto me va a costar esto?». Sin ella hay que adivinarlo, y las dos direcciones cuestan:
+ * adivinar de menos deja al cliente sin créditos a mitad del período, y adivinar de más es no
+ * vender.
  *
- * ## Lo que cambió, y por qué importaba
+ * ## La unidad: mensajes que RESPONDE la IA
  *
- * Preguntaba por MENSAJES y multiplicaba por los créditos de una CONVERSACIÓN, así que
- * cuadruplicaba el consumo de cualquiera: con 5 mensajes al día declaraba que el plan Mensual
- * no alcanzaba y le sumaba una recarga, o sea $69.980 impresos justo debajo de las tarjetas que
- * anuncian $34.990. Lo primero que leía un visitante era que el precio de la vitrina no era el
- * precio. Ahora pregunta por lo que de verdad se cobra —el cliente que escribe, con todos sus
- * mensajes dentro— y ofrece la traducción a mensajes como ayuda, no como unidad de cuenta.
+ * Es lo único que se cobra (ver `@/lib/calculadora-costo`). Preguntar por «clientes al día» y
+ * cobrar cada uno como una conversación completa hacía ver el servicio carísimo y además era
+ * falso: muchos de los que escriben no siguen, y en una campaña la mayoría ni contesta, y esos no
+ * gastan nada. Por eso la sección dice, al lado del número, que los clientes no tienen límite.
  *
  * ## Lo que no hace, a propósito
  *
@@ -52,7 +49,7 @@ export function Calculadora({ planes }: { planes: PlanParaCalcular[] }) {
   const arranque = useMemo(() => arranqueDelDeslizador(planes), [planes]);
   const tope = useMemo(() => topeDelDeslizador(planes), [planes]);
   const [cuantos, setCuantos] = useState(arranque);
-  const costos = useMemo(() => costoPorPlan({ planes, conversacionesPorDia: cuantos }), [planes, cuantos]);
+  const costos = useMemo(() => costoPorPlan({ planes, respuestasPorDia: cuantos }), [planes, cuantos]);
   const sugerido = useMemo(() => planSugerido(costos), [costos]);
   // Para la barra de cada fila: el costo mensual equivalente contra el más caro. Comparar los
   // totales del período no serviría —son 30, 60 y 90 días— y daría la barra más larga al plan
@@ -70,23 +67,23 @@ export function Calculadora({ planes }: { planes: PlanParaCalcular[] }) {
           ¿Cuánto te costaría <span className="display-italic lp-accent">a ti</span>?
         </h2>
         <p className="lp-sub">
-          Cada cliente que te escribe es una conversación: tu asistente le contesta las veces que haga falta y se cobra
-          una sola vez.
+          Solo pagas los mensajes que responde tu asistente. Los clientes y los contactos no tienen límite: si alguien te
+          escribe y no sigue la conversación, o no contesta tu campaña, no gasta nada.
         </p>
       </div>
 
       <div className="lp-calc card" data-testid="calculadora-costo">
         <div className="lp-calc-head">
           <p>
-            <label htmlFor="calc-clientes">Clientes que te escriben al día</label>
+            <label htmlFor="calc-respuestas">Mensajes que responde tu asistente al día</label>
           </p>
-          <span className="lp-calc-n" data-testid="calculadora-conversaciones">
+          <span className="lp-calc-n" data-testid="calculadora-respuestas">
             {cuantos}
             {enElTope ? "+" : ""}
           </span>
         </div>
         <input
-          id="calc-clientes"
+          id="calc-respuestas"
           type="range"
           min={1}
           max={tope}
@@ -101,10 +98,10 @@ export function Calculadora({ planes }: { planes: PlanParaCalcular[] }) {
           <span>1</span>
           <span>{tope}+</span>
         </div>
-        {/* La traducción a mensajes va como AYUDA, no como unidad: hay gente que cuenta
-            mensajes y no personas, y es la forma de que no tenga que adivinar la conversión. */}
+        {/* El mes también, porque así se piensa la cuenta, y la cifra al día sola parece poca. */}
         <p className="lp-calc-nota">
-          Son ~{miles(cuantos * MENSAJES_POR_CONVERSACION)} mensajes suyos al día, si los cuentas de a mensajes.
+          Son unas {miles(cuantos * 30)} respuestas al mes. Un cliente que pregunta, elige hora y confirma suele llevarse unas
+          4.
         </p>
 
         <div className="lp-calc-rows">
@@ -133,7 +130,7 @@ export function Calculadora({ planes }: { planes: PlanParaCalcular[] }) {
                   {c.recargas > 0
                     ? `, con ${c.recargas} recarga${c.recargas > 1 ? "s" : ""} incluida${c.recargas > 1 ? "s" : ""}: usarías ~${miles(c.creditosDelPeriodo)} créditos y el plan trae ${miles(c.creditosIncluidos)}`
                     : `: te alcanza sin recargar, usarías ~${miles(c.creditosDelPeriodo)} de los ${miles(c.creditosIncluidos)} créditos que trae`}
-                  . Te sale <b>{clp(c.porConversacionClp)} por cliente atendido</b>.
+                  . Cada respuesta te sale <b>{clp(c.porRespuestaClp)}</b>.
                 </p>
               </div>
             );

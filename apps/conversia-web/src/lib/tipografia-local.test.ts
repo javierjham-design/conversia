@@ -61,9 +61,18 @@ describe("tipografía servida desde el repo", () => {
   });
 
   it("conserva el ajuste de fallback por métricas (Fraunces serif, Inter sans)", () => {
-    // Sin esto el titular —que es el elemento LCP y carga con display:"optional"— pinta con
-    // un fallback de métricas distintas y el texto SALTA al cambiar de fuente.
+    // Sin esto el titular —que es el elemento LCP— pinta con un fallback de métricas distintas
+    // y el texto SALTA al cambiar de fuente.
     expect(layout).toContain('adjustFontFallback: "Times New Roman"');
     expect(layout).toContain('adjustFontFallback: "Arial"');
+  });
+
+  it("los TITULARES cargan en swap: la marca no puede quedar en Times New Roman", () => {
+    // Con "optional", si la fuente no llega en ~100 ms la página se queda con el respaldo para
+    // siempre: en producción el logo, los precios y los títulos salían en Times en 4 de 9 cargas
+    // en frío, y en Fraunces en la página siguiente.
+    const bloque = layout.slice(layout.indexOf("const fraunces"), layout.indexOf("const inter"));
+    expect(bloque).toContain('display: "swap"');
+    expect(bloque).not.toContain('"optional"');
   });
 });

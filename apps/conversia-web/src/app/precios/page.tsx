@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { leerCatalogo } from "@/lib/precios-servidor";
+import { leerCatalogo, multicanalAprobado } from "@/lib/precios-servidor";
+import { CREDITOS_POR_RESPUESTA } from "@/lib/calculadora-costo";
 import { clp, derivarPrecios, porMesQueSePuedeAnunciar } from "@/lib/precios-nucleo";
 import { Cabecera } from "@/components/publico/Cabecera";
 import { Pie } from "@/components/publico/Pie";
@@ -62,11 +63,15 @@ export const revalidate = 300;
 export const metadata: Metadata = {
   title: "Precios — Conversia",
   description:
-    "Planes prepagados para atender tu WhatsApp con IA. Eliges cuánto tiempo pagas por adelantado y cuántos créditos incluye. Sin contrato.",
+    "Planes prepagados para que tu asistente con IA atienda a tus clientes. Sin límite de clientes: solo pagas los mensajes que responde la IA. Sin contrato.",
 };
 
 export default async function Precios() {
-  const inicial = await leerCatalogo();
+  // Los canales se prometen con el MISMO interruptor que la portada: Instagram y Messenger
+  // solo cuando Meta aprobó la mensajería. Si la página de precios los nombrara siempre,
+  // venderíamos dos canales que el cliente no podría conectar.
+  const [inicial, multicanal] = await Promise.all([leerCatalogo(), multicanalAprobado()]);
+  const canales = multicanal ? "WhatsApp, Instagram o Messenger" : "WhatsApp";
   const p = derivarPrecios(inicial?.base ?? null, inicial?.packs ?? [], inicial?.planes ?? null);
   const planes = p.planes;
   const recargaTipo = planes.find((x) => x.recarga)?.recarga ?? null;
@@ -84,8 +89,9 @@ export default async function Precios() {
               Pagas por adelantado y <span className="display-italic lp-accent">eliges cuánto</span>.
             </h1>
             <p className="lp-sub">
-              Cada plan incluye créditos para que tu asistente atienda por WhatsApp. Mientras más tiempo pagas de una
-              vez, menos te cuesta el mes y más barata te sale la recarga si se te acaban antes.
+              Cada plan incluye créditos para que tu asistente atienda por {canales}. Sin límite de clientes: solo
+              se descuentan los mensajes que responde la IA. Mientras más tiempo pagas de una vez, menos te cuesta el
+              mes y más barata te sale la recarga si se te acaban antes.
             </p>
             {planes.length === 0 ? (
               // Sin planes que mostrar NO se muestran precios. Una página de precios vacía es
@@ -111,8 +117,12 @@ export default async function Precios() {
             <div className="lp-price-grid">
               {planes.map((plan) => {
                 const ahorro = plan.ahorroVsMensual;
+                // Respuestas al día, hacia abajo: es la cifra que el dueño compara con su día, y
+                // los créditos al día no le dicen nada a quien no sabe qué es un crédito.
                 const alDia =
-                  plan.creditos != null && plan.periodDays > 0 ? Math.round(plan.creditos / plan.periodDays) : null;
+                  plan.creditos != null && plan.periodDays > 0
+                    ? Math.floor(plan.creditos / CREDITOS_POR_RESPUESTA / plan.periodDays)
+                    : null;
                 return (
                   <div key={plan.code} className={plan.destacado ? "lp-price card lp-price-feat" : "lp-price card"}>
                     {/* Las TRES tarjetas llevan cartel. Con cartel en una sola, los títulos
@@ -142,16 +152,19 @@ export default async function Precios() {
                     <ul className="lp-check lp-check-texto">
                       <li>
                         <b>{plan.creditos?.toLocaleString("es-CL")}</b> créditos incluidos
-                        {plan.conversaciones ? (
+                        {plan.respuestas ? (
                           <>
                             {" "}
-                            · ≈ {plan.conversaciones.toLocaleString("es-CL")} conversaciones
+                            · ≈ {plan.respuestas.toLocaleString("es-CL")} respuestas de tu asistente
                           </>
                         ) : null}
                       </li>
                       <li>
+                        Clientes y contactos <b>sin límite</b>: solo gasta lo que responde la IA
+                      </li>
+                      <li>
                         Válidos los {plan.periodDays} días del período
-                        {alDia ? <> (≈ {alDia.toLocaleString("es-CL")} créditos al día)</> : null}
+                        {alDia ? <> (≈ {alDia.toLocaleString("es-CL")} respuestas al día)</> : null}
                       </li>
                       {plan.recarga ? (
                         <li>
@@ -232,16 +245,16 @@ export default async function Precios() {
                 .filter((x) => x.recarga)
                 .map((x) => {
                   const rec = x.recarga!;
-                  // `conv()` puede dar 0 con un catálogo raro, y dividir por eso imprimiría
-                  // "Infinity pesos por conversación" en la página de precios.
-                  const conversaciones = p.conv(rec.credits);
+                  // `resp()` puede dar 0 con un catálogo raro, y dividir por eso imprimiría
+                  // "Infinity pesos por respuesta" en la página de precios.
+                  const respuestas = p.resp(rec.credits);
                   return (
                     <div key={x.code} className={x.destacado ? "lp-recarga card lp-price-feat" : "lp-recarga card"}>
                       <p className="lp-recarga-plan">Plan {x.name}</p>
                       <p className="lp-recarga-precio display">{clp(rec.priceClp)}</p>
                       <p className="lp-recarga-det">
                         por {rec.credits.toLocaleString("es-CL")} créditos
-                        {conversaciones > 0 ? <> · {clp(rec.priceClp / conversaciones)} por conversación</> : null}
+                        {respuestas > 0 ? <> · {clp(rec.priceClp / respuestas)} por respuesta</> : null}
                       </p>
                     </div>
                   );
@@ -263,6 +276,11 @@ export default async function Precios() {
             </h2>
           </div>
           <div className="lp-qa">
+            <Pregunta q="¿Qué gasta un crédito?">
+              Cada mensaje que responde tu asistente: una respuesta normal es 1 crédito, y las que consultan la agenda o
+              arman un cobro usan un poco más. Lo que la IA no responde no gasta nada: ni los contactos que no contestan
+              tus campañas, ni los mensajes que contestas tú desde la bandeja. Por eso no ponemos límite de clientes.
+            </Pregunta>
             <Pregunta q="¿Qué pasa con los créditos que no uso?">
               Los créditos incluidos valen por el período que pagaste. Lo que no uses no se acumula para el siguiente:
               el cupo es del período que compraste.
