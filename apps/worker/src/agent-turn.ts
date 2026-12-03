@@ -31,6 +31,7 @@ import { emitPlatformEvent } from "./platform-events";
 import { observeTurnModel } from "./ai-health";
 import { buildAssistedSetupStatusBlock, buildToolServices } from "./tool-services";
 import { buildUpcomingAppointmentBlock } from "./appointment-prompt";
+import { decidirCobroDelTurno, type ConfigDeCobro } from "./cobro-del-turno";
 
 const registry = new ToolRegistry();
 for (const tool of buildCoreTools()) registry.register(tool);
@@ -603,14 +604,25 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
   // vínculo solo se veía dentro de una tool y el agente re-pedía el código en cada turno.
   const assistedSetupBlock = await buildAssistedSetupStatusBlock(organizationId, conversation.contactId);
 
-  // Instrucciones de COBRO del tenant (settings.charging.instructions): se inyectan si el
-  // agente tiene habilitado el link de pago, para guiar el momento del cobro.
+  // COBRO A LOS CLIENTES DEL NEGOCIO (link de pago). En TuBot la tool la decide la versión del
+  // agente, como siempre; en Conversia, el interruptor del dueño en Caja → Cobrar a clientes
+  // con las llaves del proveedor guardadas. La regla vive en `decidirCobroDelTurno`.
   const agentTools = Array.isArray(version.tools) ? (version.tools as string[]) : [];
-  const chargingCfg = (orgSettings.charging ?? {}) as { instructions?: string };
-  const chargingBlock =
-    agentTools.includes("enviarLinkDePago") && chargingCfg.instructions?.trim()
-      ? `\n\n## Cobros (link de pago) — indicaciones del negocio\n${chargingCfg.instructions.trim()}`
-      : "";
+  const chargingCfg = (orgSettings.charging ?? {}) as ConfigDeCobro;
+  // Las llaves solo se buscan con el cobro ENCENDIDO en una cuenta de Conversia: al turno de
+  // TuBot no se le suma ni una consulta. Si la lectura falla, no se cobra (no se abre por defecto).
+  const llavesDeCobro =
+    esConversia && chargingCfg.enabled === true
+      ? await withTenant(organizationId, async (tx) => {
+          const filas = await tx.integrationCredential.findMany({
+            where: { organizationId, provider: { in: ["flow_charge", "getnet_charge"] } },
+            select: { provider: true },
+          });
+          return { flow: filas.some((f) => f.provider === "flow_charge"), getnet: filas.some((f) => f.provider === "getnet_charge") };
+        }).catch(() => ({ flow: false, getnet: false }))
+      : { flow: false, getnet: false };
+  const cobroDelTurno = decidirCobroDelTurno({ marca: brandOf(org).key, herramientas: agentTools, cobro: chargingCfg, llaves: llavesDeCobro });
+  const chargingBlock = cobroDelTurno.bloque;
 
   // Fecha/hora REALES (zona de Chile). Sin esto el modelo usa la fecha de su entrenamiento
   // (equivocada) y falla al interpretar "hoy/mañana/esta semana" o al nombrar los días.
@@ -702,7 +714,8 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
     model: (typeof cfg.model === "string" && cfg.model) || aiCfg.model || getEnv().AI_DEFAULT_MODEL,
     maxTokens: aiCfg.maxTokens ?? 400,
     maxToolRounds: aiCfg.maxToolRounds ?? 5,
-    tools: Array.isArray(version.tools) ? (version.tools as string[]) : [],
+    // En TuBot es la misma lista de la versión; en Conversia puede sumar o quitar el link de pago.
+    tools: cobroDelTurno.herramientas,
   };
 
   const services = await buildToolServices(

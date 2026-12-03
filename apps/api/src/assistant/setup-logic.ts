@@ -39,6 +39,13 @@ const PASO_A_PANTALLA: Record<string, { to: string; target?: CopilotTarget; text
     text: "Activa tu plan y deja una tarjeta de CRÉDITO: con débito no se pueden hacer cobros automáticos y tu asistente se pausaría al quedarse sin créditos.",
   },
   mini_sitio: { to: "/mini-sitio" },
+  // No es un paso del checklist: es el «quiero que mi bot cobre». Las llaves las pega el dueño
+  // en esa pantalla; Convi lo lleva y señala, nunca las pide ni las guarda.
+  cobrar_clientes: {
+    to: "/caja/cobrar",
+    target: "cobrar-clientes",
+    text: "Elige Flow o Getnet, pega tus llaves y activa el cobro: tu asistente manda el link con el monto exacto y la plata llega a tu cuenta.",
+  },
 };
 
 /**

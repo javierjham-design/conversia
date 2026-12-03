@@ -10,6 +10,7 @@ import type { MessageMedia } from "@/lib/message-media";
 import { MessageList } from "@/components/chat/MessageList";
 import { IconoDeRed } from "@/components/brand-icons";
 import { indiceDeConexiones, redesConectadas, type Red } from "@/lib/redes";
+import { PROVEEDORES, RUTA_COBRAR_CLIENTES, esCobroNoListo, estadoDelCobro, type ConfigCobro } from "@/lib/cobrar-clientes";
 
 type Contact = { id: string; firstName: string | null; lastName: string | null; profileName: string | null; phone: string | null; avatarUrl: string | null };
 type ConvItem = {
@@ -887,6 +888,20 @@ function PagoModal({ conversationId, onClose, onCreated }: { conversationId: str
   const [concept, setConcept] = useState("");
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // El cobro sin activar: el aviso mandaba a «Configuración → Cobros», una pantalla que en
+  // Conversia no existe. Ahora se dice antes de llenar nada y se ofrece el botón para ir.
+  const [noListo, setNoListo] = useState<string | null>(null);
+
+  useEffect(() => {
+    // Best-effort: si esto falla, el modal funciona como antes y el aviso llega al generar.
+    api<ConfigCobro>("/charging")
+      .then((c) => {
+        const estado = estadoDelCobro(c);
+        if (estado === "apagado") setNoListo("Todavía no activas el cobro a tus clientes.");
+        else if (estado === "faltan_llaves") setNoListo(`Faltan tus llaves de ${PROVEEDORES[c.provider].nombre}.`);
+      })
+      .catch(() => undefined);
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -904,7 +919,8 @@ function PagoModal({ conversationId, onClose, onCreated }: { conversationId: str
       });
       onCreated(`Aquí está tu link de pago por $${r.amount.toLocaleString("es-CL")} (${r.concept}): ${r.url}`);
     } catch (e) {
-      setErr((e as Error).message);
+      if (esCobroNoListo(e)) setNoListo((e as Error).message);
+      else setErr((e as Error).message);
       setSaving(false);
     }
   }
@@ -919,7 +935,14 @@ function PagoModal({ conversationId, onClose, onCreated }: { conversationId: str
           <h2 className="display" style={{ fontSize: 20, margin: 0 }}>Link de pago</h2>
           <button type="button" onClick={onClose} style={{ marginLeft: "auto", border: "none", background: "transparent", cursor: "pointer", color: "var(--ink-dim)" }} aria-label="Cerrar"><X size={20} /></button>
         </div>
-        <p className="text-dim" style={{ fontSize: 12, margin: "4px 0 0" }}>Se genera con tu cuenta de cobros y se inserta en el mensaje para que lo envíes.</p>
+        <p className="text-dim" style={{ fontSize: 12, margin: "4px 0 0" }}>Se genera con tu cuenta de Flow o Getnet y se inserta en el mensaje para que lo envíes.</p>
+        {noListo ? (
+          <div role="alert" style={{ marginTop: 12, padding: "12px 14px", borderRadius: 12, border: "1px solid var(--warn)", background: "color-mix(in srgb, var(--warn) 9%, transparent)" }}>
+            <p style={{ margin: 0, fontSize: 13.5 }}>{noListo}</p>
+            <p className="text-dim" style={{ margin: "4px 0 10px", fontSize: 12.5 }}>Se configura en Caja → Cobrar a clientes, con tu cuenta de Flow o Getnet.</p>
+            <a href={RUTA_COBRAR_CLIENTES} className="btn-accent" style={{ display: "inline-block", textDecoration: "none", fontSize: 13.5 }}>Configurar el cobro</a>
+          </div>
+        ) : null}
         <label style={lbl}>Monto (CLP)
           <input style={field} value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d]/g, ""))} placeholder="15000" inputMode="numeric" />
         </label>
@@ -927,7 +950,7 @@ function PagoModal({ conversationId, onClose, onCreated }: { conversationId: str
           <input style={field} value={concept} onChange={(e) => setConcept(e.target.value)} placeholder="Reserva de hora" maxLength={120} />
         </label>
         {err ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
-        <button className="btn-accent" type="submit" disabled={saving} style={{ width: "100%", marginTop: 18, opacity: saving ? 0.6 : 1 }}>
+        <button className="btn-accent" type="submit" disabled={saving || !!noListo} style={{ width: "100%", marginTop: 18, opacity: saving || noListo ? 0.6 : 1 }}>
           {saving ? "Generando…" : "Generar link"}
         </button>
       </form>

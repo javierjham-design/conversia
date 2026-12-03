@@ -313,7 +313,7 @@ export function setupToolSpecs(): { read: AIToolSpec[]; write: AIToolSpec[] } {
         // OpenAI y se quedó mudo en producción. Lo ata `copiloto-herramientas.spec.ts`.
         name: "acompanarPaso",
         description:
-          "Lleva al cliente a la pantalla del paso que están haciendo y le resalta qué tocar. Úsalo cuando le propongas un paso del montaje o cuando pregunte dónde está algo. Claves: negocio, servicios, agenda, asistente, whatsapp, prueba, pago, mini_sitio.",
+          "Lleva al cliente a la pantalla del paso que están haciendo y le resalta qué tocar. Úsalo cuando le propongas un paso del montaje o cuando pregunte dónde está algo. Claves: negocio, servicios, agenda, asistente, whatsapp, prueba, pago, mini_sitio, cobrar_clientes (que su asistente cobre a SUS clientes con link de pago de Flow o Getnet).",
         inputJsonSchema: {
           type: "object",
           properties: { paso: { type: "string", description: "Clave del paso del montaje" } },

@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { getEnv } from "@conversia/config";
+import { brandOf, getEnv } from "@conversia/config";
 import { getAdminPrisma, resolveAgentByNameOrSlug, withTenant } from "@conversia/database";
 import { openAssistedSetup } from "./assisted-setup";
 
@@ -1085,6 +1085,10 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
           brand: org?.brand ?? null,
           precios: servicios.map((x) => Number(x.price ?? 0)),
           conCatalogo: conCatalogo > 0,
+          // A dónde vuelve el cliente final tras pagar: la web de la MARCA del negocio. Con
+          // `env.WEB_URL` a secas, el cliente de un negocio de Conversia terminaba en la de TuBot
+          // (en TuBot es el mismo valor de siempre).
+          webUrl: brandOf(org).webUrl,
         };
       });
       const provider = setup.charging.provider === "getnet" ? "getnet" : "flow";
@@ -1119,7 +1123,7 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
             description: input.concepto,
             amount: monto,
             currency: setup.currency,
-            returnUrl: `${env.WEB_URL}`,
+            returnUrl: setup.webUrl,
             notificationUrl: `${env.API_URL}/webhooks/getnet-charge`,
           },
         );
@@ -1143,7 +1147,7 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
             currency: setup.currency,
             email: setup.email || `pagos+${commerceOrder}@tubot.cl`,
             urlConfirmation: `${env.API_URL}/webhooks/flow-charge`,
-            urlReturn: `${env.WEB_URL}`,
+            urlReturn: setup.webUrl,
           },
         );
       }

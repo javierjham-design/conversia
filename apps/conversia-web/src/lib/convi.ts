@@ -40,6 +40,7 @@ export const PANTALLA_DEL_OBJETIVO: Record<string, string> = {
   "comprar-creditos": "/cobros",
   "cobros-metodo-pago": "/cobros",
   "cobros-recarga-automatica": "/cobros",
+  "cobrar-clientes": "/caja/cobrar",
 };
 
 /** "Agenda → Configurar" / "Cobros". `null` si no sabemos dónde está (no se inventa). */
