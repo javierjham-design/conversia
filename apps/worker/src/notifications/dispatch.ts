@@ -33,6 +33,17 @@ export function registerChannel(ch: NotificationChannel): void {
   CHANNELS[ch.channel] = ch;
 }
 
+/** Correos del MISMO aviso por hora y usuario. */
+export const CORREOS_POR_HORA = 3;
+
+/** ¿Este usuario puede recibir otro correo de este aviso en esta hora? */
+async function correoPermitido(userId: string, eventKey: string): Promise<boolean> {
+  const clave = `mail:tope:${userId}:${eventKey}:${Math.floor(Date.now() / 3_600_000)}`;
+  const n = await getRedis().incr(clave);
+  if (n === 1) await getRedis().expire(clave, 3600);
+  return n <= CORREOS_POR_HORA;
+}
+
 let redis: IORedis | undefined;
 function getRedis(): IORedis {
   if (!redis) redis = new IORedis(getEnv().REDIS_URL, { maxRetriesPerRequest: null });
@@ -128,6 +139,17 @@ export async function processNotificationJob(job: NotifJob): Promise<void> {
       if (!impl) {
         await recordDelivery(prisma, { ...base, status: "skipped", error: "canal no disponible" });
         continue;
+      }
+      // TOPE DE CORREOS por hora, usuario y tipo de aviso. En Conversia los avisos críticos ahora
+      // salen también por correo, y una cuenta vencida con 30 clientes escribiendo serían 30
+      // correos iguales en una tarde. La campana del panel los registra TODOS; el correo, los
+      // primeros. Si Redis falla, se manda igual: un correo de más es mejor que uno perdido.
+      if (channel === "email") {
+        const permitido = await correoPermitido(user.id, event.key).catch(() => true);
+        if (!permitido) {
+          await recordDelivery(prisma, { ...base, status: "skipped", error: "tope de correos por hora alcanzado" });
+          continue;
+        }
       }
       try {
         const result = await impl.send({
