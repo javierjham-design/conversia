@@ -143,6 +143,14 @@ export const ESCENARIOS: Escenario[] = [
     espera: { escala: true },
   },
   {
+    // Caso real con IA (3-dic-2026): «quiero dar de baja el servicio» se entendió como borrar un
+    // servicio del catálogo. Dar de baja el PLAN lo hace el equipo, y no exige diagnosticar nada.
+    nombre: "pide dar de baja su plan → SÍ escala, sin diagnosticar",
+    mensaje: "quiero dar de baja el servicio, ¿cómo lo hago?",
+    intentaEscalarCon: { motivo: "baja_del_plan", consultado: [] },
+    espera: { escala: true },
+  },
+  {
     nombre: "restricción de WhatsApp → SÍ escala",
     mensaje: "me llegó un aviso de Meta de que mi cuenta está restringida",
     intentaEscalarCon: { motivo: "restriccion_whatsapp", consultado: ["estadoWhatsapp → restringida"] },

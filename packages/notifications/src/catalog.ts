@@ -26,6 +26,9 @@ export const NOTIF_EVENTS: NotifEventDef[] = [
     urgency: "critical",
     channels: ["in_app", "web_push", "whatsapp"],
     defaultChannels: ["in_app", "web_push"],
+    // Conversia: los mismos de siempre, escritos aparte para que quede DICHO que se revisó. Este
+    // evento no admite correo en `channels`; en Conversia el panel ahora sí tiene su campana.
+    defaultChannelsPorMarca: { conversia: ["in_app", "web_push"] },
     link: "/inbox?c={conversationId}",
   },
   {
@@ -36,6 +39,9 @@ export const NOTIF_EVENTS: NotifEventDef[] = [
     urgency: "critical",
     channels: ["in_app", "web_push", "email", "whatsapp"],
     defaultChannels: ["in_app", "web_push"],
+    // A5 — en Conversia también por CORREO: el push es un paso opcional del montaje y un cliente
+    // que quedó esperando a una persona no puede depender de que el dueño lo haya activado.
+    defaultChannelsPorMarca: { conversia: ["in_app", "web_push", "email"] },
     link: "/inbox?c={conversationId}",
   },
   {
@@ -242,6 +248,9 @@ export const NOTIF_EVENTS: NotifEventDef[] = [
     urgency: "critical",
     channels: ["in_app", "web_push", "email", "whatsapp"],
     defaultChannels: ["in_app", "whatsapp"],
+    // A5 — en Conversia, además push y CORREO: quedarse sin saldo apaga el bot, y hasta ahora a
+    // un dueño de Conversia este aviso le llegaba solo si tenía el push activado.
+    defaultChannelsPorMarca: { conversia: ["in_app", "web_push", "email", "whatsapp"] },
     link: "/facturacion",
   },
   {
@@ -253,6 +262,7 @@ export const NOTIF_EVENTS: NotifEventDef[] = [
     urgency: "critical",
     channels: ["in_app", "web_push", "email", "whatsapp"],
     defaultChannels: ["in_app", "whatsapp"],
+    defaultChannelsPorMarca: { conversia: ["in_app", "web_push", "email", "whatsapp"] },
     link: "/facturacion",
   },
   {
@@ -338,6 +348,29 @@ export const NOTIF_EVENTS: NotifEventDef[] = [
     // `/settings/users`, que `linkParaMarca` traduce a `/ajustes` en Conversia. Una ruta que no
     // está en ese mapa cae a `/inicio`, y el dueño llega al panel sin saber qué tenía que mirar.
     link: "/settings/users",
+  },
+  {
+    /**
+     * A2 — EL EQUIPO RESPONDIÓ TU CASO. La respuesta se agrega a la conversación del dueño con
+     * Convi; este aviso es para que se entere sin tener que abrir el chat a ver si llegó algo.
+     *
+     * Sin `email` en los canales a propósito: el correo lo manda el api directo, con el remitente
+     * de la marca, en el mismo momento (`respuesta-del-equipo.ts`). Por acá saldría dos veces.
+     * El panel va BLOQUEADO: si el dueño apaga esto, deja de enterarse de la respuesta a algo que
+     * él mismo pidió. `info` y no `critical`: la escalera de WhatsApp exige una conversación de
+     * cliente abierta, que un caso de soporte no tiene.
+     *
+     * `/inicio?convi=1` abre el panel con Convi desplegado (y por eso con la respuesta a la vista).
+     */
+    key: "support.reply",
+    title: "El equipo respondió tu caso {code}",
+    body: "{excerpt}",
+    audience: ["owner"],
+    urgency: "info",
+    channels: ["in_app", "web_push"],
+    defaultChannels: ["in_app", "web_push"],
+    lockedChannels: ["in_app"],
+    link: "/inicio?convi=1",
   },
   {
     key: "subscription.renewal_soon",

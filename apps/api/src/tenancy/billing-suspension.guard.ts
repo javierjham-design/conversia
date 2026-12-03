@@ -11,7 +11,22 @@ const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
  * autenticación/salir, plataforma (Super Admin), y las rutas públicas/webhooks
  * que no llevan contexto de tenant.
  */
-const ALLOW_PREFIXES = ["/billing", "/auth", "/platform", "/webhooks", "/public", "/hooks", "/health"];
+const ALLOW_PREFIXES = [
+  "/billing",
+  "/auth",
+  "/platform",
+  "/webhooks",
+  "/public",
+  "/hooks",
+  "/health",
+  // M3 — pedir ayuda a una persona NO es operar el negocio: una cuenta suspendida es justo la que
+  // más la necesita («pagué y sigo suspendido» es un error nuestro). Antes el formulario de
+  // soporte también rebotaba con 402 y el dueño quedaba sin ninguna salida.
+  "/support",
+  // Marcar un aviso como leído no cambia nada del negocio; sin esto la campana quedaba con el
+  // número pegado mientras la cuenta estuviera suspendida.
+  "/notifications/read",
+];
 
 /**
  * Suspensión por impago = panel en SOLO LECTURA. Bloquea toda mutación
@@ -25,7 +40,9 @@ export class BillingSuspensionGuard implements CanActivate {
     const req = ctx.switchToHttp().getRequest<Request>();
     if (READ_METHODS.has(req.method)) return true;
     const path = (req.originalUrl ?? req.url ?? "").split("?")[0];
-    if (ALLOW_PREFIXES.some((p) => path.startsWith(p))) return true;
+    // Por SEGMENTO completo: `/support` deja pasar `/support/messages`, no un `/supporters`
+    // cualquiera que alguien agregue mañana.
+    if (ALLOW_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`))) return true;
 
     const context = getContext();
     if (!context?.organizationId) return true; // sin tenant → otros guards deciden
