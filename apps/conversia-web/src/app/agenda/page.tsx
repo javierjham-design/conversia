@@ -316,8 +316,8 @@ function CalendarGrid({
             return (
               <div key={col.key} style={{ flex: 1, minWidth: colMinWidth, borderRight: "1px solid var(--hairline)", position: "relative" }}>
                 {/* Encabezado de columna */}
-                <div style={{ height: 34, display: "flex", alignItems: "center", justifyContent: "center", gap: 5, borderBottom: "1px solid var(--hairline)", fontSize: 12.5, fontWeight: 600, position: "sticky", top: 0, background: "var(--surface-solid)", textTransform: "capitalize" }}>
-                  {col.label}
+                <div style={{ height: 34, display: "flex", alignItems: "center", justifyContent: "center", gap: 5, borderBottom: "1px solid var(--hairline)", fontSize: 12.5, fontWeight: 600, position: "sticky", top: 0, background: "var(--surface-solid)" }}>
+                  {conMayusculaInicial(col.label)}
                   {col.sublabel ? <span style={{ fontSize: 12, fontWeight: 700, color: col.isToday ? "var(--acc-txt)" : "var(--ink-dim)", background: col.isToday ? "var(--acc-dim)" : "transparent", borderRadius: 999, padding: col.isToday ? "0 6px" : 0 }}>{col.sublabel}</span> : null}
                 </div>
                 {/* Rejilla horaria (clic = crear) */}

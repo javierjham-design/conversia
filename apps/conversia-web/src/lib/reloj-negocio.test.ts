@@ -46,6 +46,18 @@ describe("la hora de Hoy es la del negocio", () => {
   });
 });
 
+describe("las fechas no llevan Mayúscula En Cada Palabra", () => {
+  const sinComentarios = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  // «Jueves, 03 De Diciembre» salía de `text-transform: capitalize` sobre una fecha armada con
+  // Intl. Estas pantallas muestran fechas o nombres: la mayúscula va con conMayusculaInicial().
+  for (const p of ["app/agenda/page.tsx", "app/conversaciones/page.tsx", "components/FichaPanel.tsx"]) {
+    it(`${p} no usa text-transform: capitalize`, () => {
+      const src = sinComentarios(readFileSync(join(__dirname, "..", p), "utf8"));
+      expect(src).not.toMatch(/textTransform:\s*"capitalize"/);
+    });
+  }
+});
+
 describe("Hoy no dibuja la hora en el servidor", () => {
   const sinComentarios = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const src = sinComentarios(readFileSync(join(__dirname, "..", "app", "inicio", "page.tsx"), "utf8"));
