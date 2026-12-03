@@ -145,9 +145,14 @@ describe("la portada tampoco escribe el NOMBRE del plan", () => {
     expect(portada, "hay un nombre de plan escrito a mano en la portada").not.toMatch(/>\s*Base\s*</);
   });
 
-  it("cada recarga se muestra CON SU PLAN", () => {
-    // Las tres recargas son de 400 créditos y dos cuestan lo mismo: sin el nombre del plan,
-    // la lista son dos filas idénticas y una más barata sin explicación.
-    expect(portada).toMatch(/Plan \{x\.name\}/);
+  it("la fila de precios destaca el MISMO plan que el hero y /precios, y las recargas viven en /precios", () => {
+    // Antes la portada destacaba el Mensual como "El plan principal" mientras el hero vendía el
+    // trimestral, y listaba las recargas sueltas: dos filas de 400 créditos al mismo precio que
+    // se leían como un error (revisión del 3-dic-2026). El plan destacado sale del catálogo.
+    expect(portada).toMatch(/destacado \?/);
+    expect(portada).toMatch(/\{destacado\.name\}/);
+    expect(portada).not.toMatch(/El plan principal/);
+    // Si alguna vez vuelven a listarse recargas en la portada, cada una tiene que decir su plan.
+    if (/x\.recarga!?\.credits/.test(portada)) expect(portada).toMatch(/Plan \{x\.name\}/);
   });
 });

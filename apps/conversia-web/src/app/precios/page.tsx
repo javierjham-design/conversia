@@ -129,7 +129,9 @@ export default async function Precios() {
                         arrancaban a dos alturas distintas y la rejilla se veía desarmada; y el
                         texto sale del período, no escrito a mano por plan. */}
                     {plan.destacado ? (
-                      <span className="lp-price-tag">Más conveniente{ahorro ? ` · ahorras ${clp(ahorro)}` : ""}</span>
+                      // El ahorro dice CONTRA QUÉ: la gráfica de abajo muestra otro ahorro (el de 6
+                      // meses) y sin el período los dos números parecían contradecirse.
+                      <span className="lp-price-tag">Más conveniente{ahorro ? ` · ahorras ${clp(ahorro)} en ${plan.periodDays} días` : ""}</span>
                     ) : (
                       <span className="lp-price-tag lp-price-tag-plain">
                         {plan.meses > 1 ? `Cada ${plan.meses} meses` : "Mes a mes"}
@@ -305,6 +307,12 @@ export default async function Precios() {
             <Pregunta q="¿Puedo cambiar de plan?">
               Sí, desde Cobros, y rige desde tu siguiente período: el que ya pagaste sigue igual hasta el final.
             </Pregunta>
+            {multicanal ? (
+              <Pregunta q="¿Funciona también en Instagram y Messenger?">
+                Sí. El mismo asistente atiende WhatsApp, Instagram y Messenger, y todo llega a la misma bandeja. Los
+                créditos son los mismos: se descuenta lo que responde la IA, venga de donde venga el mensaje.
+              </Pregunta>
+            ) : null}
             <Pregunta q="¿Hay contrato?">
               No. La renovación automática la cancelas cuando quieras antes del siguiente período y sigues usando lo que
               ya pagaste hasta que se termine.

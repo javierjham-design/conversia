@@ -33,7 +33,8 @@ export default function Terminos() {
 
       <h2>3. Prueba gratuita y activación</h2>
       <p>
-        El Servicio puede ofrecer una cantidad inicial de conversaciones <strong>gratuitas</strong> para probar, sin requerir
+        El Servicio puede ofrecer una cantidad inicial <strong>gratuita</strong> de créditos o de conversaciones, según el
+        plan de prueba vigente, para probar sin requerir
         medio de pago. Agotadas, el asistente puede quedar temporalmente en modo asistido (copiloto) y luego en pausa hasta
         que usted active un plan de pago. <strong>Sus datos no se eliminan por no activar</strong>; se conservan conforme a la
         Política de Privacidad y a los plazos de retención vigentes.

@@ -130,8 +130,12 @@ export default function Crear() {
     <main style={{ minHeight: "100dvh", display: "flex", flexDirection: "column", alignItems: "center", padding: "32px 18px 60px" }}>
       <div style={{ width: "100%", maxWidth: 560 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center", marginBottom: 6 }}>
-          <Sparkles size={18} style={{ color: "var(--acc)" }} />
-          <span className="text-dim" style={{ fontSize: 13, letterSpacing: 0.3 }}>Conversia</span>
+          {/* El nombre lleva a la portada: la página no tenía cabecera ni pie, y quien llegaba de
+              un anuncio no tenía cómo volver ni ver los precios. */}
+          <a href="/" style={{ display: "inline-flex", alignItems: "center", gap: 8, textDecoration: "none", padding: "8px 4px" }}>
+            <Sparkles size={18} style={{ color: "var(--acc)" }} />
+            <span className="text-dim" style={{ fontSize: 13, letterSpacing: 0.3 }}>Conversia</span>
+          </a>
         </div>
         <h1 className="display" style={{ fontSize: 30, textAlign: "center", margin: "0 0 8px", lineHeight: 1.15 }}>
           Tu recepcionista IA, <span style={{ color: "var(--acc-deep)" }}>armado solo</span>
@@ -196,7 +200,10 @@ export default function Crear() {
                 style={field}
                 data-testid="crear-correo"
               />
-              <span style={{ display: "block", fontSize: 12, marginTop: 4 }}>Te mando tu asistente para que no lo pierdas.</span>
+              <span style={{ display: "block", fontSize: 12, marginTop: 4 }}>
+                Te mandamos tu asistente para que no lo pierdas. Lo usamos solo para eso: ver la{" "}
+                <a href="/legal/privacidad" style={{ color: "inherit", textDecoration: "underline" }}>política de privacidad</a>.
+              </span>
             </label>
             {err ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
             <button className="btn-accent" onClick={createDraft} style={{ width: "100%", marginTop: 20, padding: "13px", fontSize: 15, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
@@ -248,6 +255,15 @@ export default function Crear() {
             </a>
           </div>
         ) : null}
+        <p className="text-dim" style={{ textAlign: "center", fontSize: 12, marginTop: 28 }}>
+          <a href="/" style={{ color: "inherit", padding: "10px 6px", display: "inline-block" }}>Portada</a>
+          {" · "}
+          <a href="/precios" style={{ color: "inherit", padding: "10px 6px", display: "inline-block" }}>Precios</a>
+          {" · "}
+          <a href="/legal/terminos" style={{ color: "inherit", padding: "10px 6px", display: "inline-block" }}>Términos</a>
+          {" · "}
+          <a href="/legal/privacidad" style={{ color: "inherit", padding: "10px 6px", display: "inline-block" }}>Privacidad</a>
+        </p>
       </div>
     </main>
   );

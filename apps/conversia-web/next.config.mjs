@@ -30,7 +30,9 @@ const csp = [
   // visible: solo una línea en la consola que nadie mira.
   "media-src 'self' blob:",
   "font-src 'self' data:",
-  "style-src 'self' 'unsafe-inline'",
+  // accounts.google.com: la hoja de estilos del botón de Google (gsi/style). Bloqueada, el botón
+  // salía sin su diseño y la consola de /login mostraba el error en cada visita.
+  "style-src 'self' 'unsafe-inline' https://accounts.google.com",
   // 'unsafe-eval' SOLO en dev: el runtime de react-refresh de Next lo exige y sin él
   // la página queda sin hidratar (botones muertos). En producción NO se emite.
   // cloudflareinsights: beacon que inyecta Cloudflare en el dominio (evita el error de consola).

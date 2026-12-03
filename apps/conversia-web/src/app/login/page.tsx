@@ -82,7 +82,11 @@ export default function Login() {
         });
         const el = document.getElementById("google-btn");
         if (el) {
-          g.accounts.id.renderButton(el, { theme: "outline", size: "large", width: 324, text: "continue_with" });
+          // Ancho del CONTENEDOR, no 324 fijos: en un teléfono de 360-390 px la tarjeta tiene menos
+          // espacio útil y el botón la empujaba 10-40 px fuera de la pantalla (revisión del
+          // 3-dic-2026). Google acepta entre 200 y 400.
+          const ancho = Math.max(200, Math.min(400, Math.floor(el.parentElement?.clientWidth || el.clientWidth || 324)));
+          g.accounts.id.renderButton(el, { theme: "outline", size: "large", width: ancho, text: "continue_with" });
           setGoogleReady(true);
         }
       } catch {

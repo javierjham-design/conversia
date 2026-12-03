@@ -48,7 +48,9 @@ export function Pie({ enLaPortada = false }: { enLaPortada?: boolean }) {
       </div>
       <div className="lp-foot-bottom">
         <span>© {new Date().getFullYear()} Conversia</span>
-        <span>Hecho en Chile 🇨🇱</span>
+        {/* Sin la bandera en emoji: Windows no tiene emojis de banderas y mostraba "Hecho en
+            Chile CL". */}
+        <span>Hecho en Chile</span>
       </div>
     </footer>
   );
