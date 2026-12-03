@@ -89,6 +89,19 @@ describe("M1 — la regla pura", () => {
   it("sin corte, devuelve lo que escribió el modelo", () => {
     expect(respuestaDeCierre({ reply: "Listo.", cortarPorFallos: false, ultimoFallo: null, agotoRondas: false, consultado: [] })).toEqual({ texto: "Listo.", ofrecerPersona: false });
   });
+
+  it.each(["escalarAHumano", "responderAlEquipo"])("si lo que falló es %s, no vuelve a ofrecer abrir el caso: manda al botón de soporte", (herramienta) => {
+    const r = respuestaDeCierre({ reply: "", cortarPorFallos: true, ultimoFallo: { herramienta, error: "Error: Transaction already closed" }, agotoRondas: false, consultado: [] });
+    expect(r.ofrecerPersona).toBe(true);
+    expect(r.texto).not.toMatch(/con una persona»|abro el caso/);
+    expect(r.texto).toMatch(/botón/);
+    expect(r.texto).not.toMatch(/Transaction/);
+  });
+
+  it("cualquier otra herramienta sigue ofreciendo abrir el caso", () => {
+    const r = respuestaDeCierre({ reply: "", cortarPorFallos: true, ultimoFallo: { herramienta: "probarAsistente", error: "Error: x" }, agotoRondas: false, consultado: [] });
+    expect(r.texto).toMatch(/abro el caso/);
+  });
 });
 
 describe("M8 — el error de una acción confirmada, dicho para el dueño", () => {

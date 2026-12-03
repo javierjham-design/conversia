@@ -23,6 +23,7 @@ import {
   pasoNecesitaClic,
   resumirHorario,
   type TramoEntrada,
+  elegirPlantilla,
 } from "./setup-logic";
 
 /**
@@ -1989,11 +1990,14 @@ export async function runSetupTool(
     if (!nombre) return { content: "Dime cómo quieres que se llame tu asistente.", isError: true };
     const plantillaId = typeof input?.plantilla === "string" ? input.plantilla : "";
     const comoAtiende = typeof input?.comoAtiende === "string" ? input.comoAtiende.trim().slice(0, 2000) : "";
-    const plantilla = plantillaId
-      ? (await plantillasDelRubro(prisma, ctx.organizationId)).agentes.find((a) => a.slug === plantillaId) ?? null
-      : null;
+    const delRubro = plantillaId ? await plantillasDelRubro(prisma, ctx.organizationId) : null;
+    const plantilla = delRubro ? elegirPlantilla(delRubro.agentes, plantillaId, delRubro.rubro) : null;
     if (plantillaId && !plantilla) {
-      return { content: `No encontré la plantilla "${plantillaId}" en el rubro del negocio. Vuelve a mirarlas con listarPlantillasAsistente.`, isError: true };
+      // Interno: el dueño no elige plantillas por su clave, así que no se lo cuentes.
+      return {
+        content: `La clave "${plantillaId}" no es de ninguna plantilla (esto es interno: NO se lo menciones al dueño). Claves válidas: ${delRubro?.agentes.map((a) => a.slug).join(", ") || "ninguna; créalo sin plantilla, con lo que cuente el dueño"}.`,
+        isError: true,
+      };
     }
     // CRE 1 §4 — el modelo lo decide la plataforma (platform_settings), JAMÁS el copiloto ni
     // la plantilla: una plantilla vieja con un modelo caro le cambiaría el costo al cliente.

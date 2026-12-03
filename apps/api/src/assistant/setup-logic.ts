@@ -415,3 +415,35 @@ export function diagnosticarCuenta(e: CuentaEntrada): CuentaDiagnostico {
 
   return { puedeCrear, bloqueos, avisos, resumen };
 }
+
+/**
+ * LOS PASOS QUE FALTAN, EN ORDEN, para que Convi no se salte ninguno.
+ *
+ * Convi veía solo «el siguiente paso». En la prueba funcional del 3-dic-2026, tras guardar los
+ * datos del negocio saltó a «conectar WhatsApp» (el dueño había dicho «asistente de WhatsApp»);
+ * el dueño contestó «eso lo hago después» y Convi se despidió con el profesional, los horarios y
+ * el asistente sin hacer, aunque nada de eso necesita WhatsApp. Con la lista a la vista, y la
+ * regla de seguir con el siguiente que SÍ se puede, el montaje no se queda a medias.
+ */
+export function pasosPendientesEnOrden(steps: ReadonlyArray<{ label: string; done: boolean; blocking: boolean }>): string[] {
+  return steps.filter((s) => s.blocking && !s.done).map((s) => s.label);
+}
+
+/**
+ * LA PLANTILLA QUE QUISO DECIR CONVI.
+ *
+ * `crearAsistente` pide la CLAVE de una plantilla (`recepcion`), pero el modelo a veces manda el
+ * rubro (`barberia`) o el nombre que leyó («Recepción»). En la prueba funcional del 3-dic-2026
+ * eso terminó en Convi diciéndole al dueño «no encontré la plantilla "barberia", la única
+ * disponible es "Recepción"», un detalle interno que no le sirve de nada. Se acepta la clave,
+ * el nombre (sin tildes ni mayúsculas) y, si el rubro tiene UNA sola plantilla, esa.
+ */
+export function elegirPlantilla<T extends { slug: string; name?: string }>(agentes: readonly T[], pedido: string, rubro: string | null): T | null {
+  const norm = (x: string) => x.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const p = norm(pedido);
+  if (!p) return null;
+  const exacta = agentes.find((a) => a.slug === pedido) ?? agentes.find((a) => norm(a.slug) === p || norm(a.name ?? "") === p);
+  if (exacta) return exacta;
+  if (agentes.length === 1 && (p === norm(rubro ?? "") || /^(general|del rubro|rubro|default|predeterminada?)$/.test(p))) return agentes[0]!;
+  return null;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ToolRegistry, buildCoreTools, horaExactaDelTexto } from "./index.js";
+import { ToolRegistry, buildCoreTools, horaExactaDelTexto, resolverServicio } from "./index.js";
 
 /**
  * LO QUE EL CLIENTE FINAL PUEDE HACER CON SU HORA, con la agenda nativa de Conversia.
@@ -282,5 +282,65 @@ describe("la cita nace CON su servicio (agenda nativa)", () => {
     const out = JSON.parse((await reg.execute("createAppointment", { slotId: hora.id }, ctx)).content);
     expect(out.ok).toBe(true);
     expect(sched.appts[0]!.end).toBe(`${DAY}T13:45:00.000Z`);
+  });
+});
+
+describe("el servicio que se consulta tiene que EXISTIR (agenda nativa)", () => {
+  // Prueba funcional del 3-dic-2026: pidieron "limpieza profunda" en un negocio de Instalación y
+  // Visita de diagnóstico, y el bot agendó `limpieza_profunda`, que no existe.
+  const catalogo = [
+    { code: "instalacion", name: "Instalación", durationMin: 120 },
+    { code: "visita-diagnostico", name: "Visita de diagnóstico", durationMin: 60 },
+  ];
+  const ctxCon = (sched: ReturnType<typeof makeScheduling>, conv: string) => {
+    const ctx = makeCtx(sched, conv);
+    ctx.services.listServices = async () => catalogo.map((c) => ({ ...c, price: c.code === "instalacion" ? 0 : 20_000, currency: "CLP", category: null }));
+    return ctx;
+  };
+
+  it("EL DEFECTO: un servicio inventado no trae horas; trae la lista real y la orden de no agendarlo", async () => {
+    const sched = makeScheduling();
+    const r = JSON.parse((await registro().execute("getAvailability", { fromDate: DAY, toDate: DAY, serviceCode: "limpieza_profunda" }, ctxCon(sched, "c-inv"))).content);
+    expect(r.servicioNoExiste).toBe(true);
+    expect(r.horas).toBeUndefined();
+    expect(r.servicios.map((x: { code: string }) => x.code)).toEqual(["instalacion", "visita-diagnostico"]);
+    // Un precio en 0 no se le pasa al modelo como precio: el dueño no lo cargó.
+    expect(r.servicios[0].precio).toBeNull();
+    expect(r.nota).toMatch(/NO lo agendes/);
+  });
+
+  it.each([["visita_diagnostico"], ["Visita de diagnóstico"], ["diagnostico"]])("%j se reconoce como el servicio real", async (pedido) => {
+    const sched = makeScheduling();
+    let consulta: { serviceId?: string } | null = null;
+    const orig = sched.getAvailableSlots.bind(sched);
+    sched.getAvailableSlots = async (q: any) => {
+      consulta = q;
+      return orig(q);
+    };
+    const r = JSON.parse((await registro().execute("getAvailability", { fromDate: DAY, toDate: DAY, serviceCode: pedido }, ctxCon(sched, "c-ok"))).content);
+    expect(r.horas?.length).toBeGreaterThan(0);
+    expect(consulta!.serviceId).toBe("visita-diagnostico");
+  });
+
+  it("una coincidencia parcial AMBIGUA no adivina", () => {
+    expect(resolverServicio([{ code: "a", name: "Corte de pelo" }, { code: "b", name: "Corte + barba" }], "corte")).toBeNull();
+  });
+});
+
+describe("reagendar: el bot sabe que agendar la hora nueva MUEVE la cita", () => {
+  // Prueba funcional del 3-dic-2026 (kinesiología): «no puedo mover tu cita directamente», y en el
+  // turno siguiente la movió con createAppointment. La lista de citas le dice cómo se mueve.
+  it("getPatientAppointments explica que createAppointment mueve la cita existente", async () => {
+    const sched = makeScheduling();
+    const reg = registro();
+    const ctx = makeCtx(sched, "c-mover");
+    const hora = await primeraHora(reg, ctx);
+    await reg.execute("createAppointment", { slotId: hora.id }, ctx);
+    const ctx2 = makeCtx(sched, "c-mover-2");
+    ctx2.services.listContactAppointments = async () =>
+      sched.appts.map((x) => ({ id: x.id, start: x.start, end: x.end, status: x.status, professionalId: x.professionalId, professionalName: null, serviceName: null, serviceId: null, durationMin: 30 }));
+    const r = JSON.parse((await reg.execute("getPatientAppointments", {}, ctx2)).content);
+    expect(r.citas).toHaveLength(1);
+    expect(r.message).toMatch(/createAppointment: eso MUEVE la cita que ya tiene/);
   });
 });

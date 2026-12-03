@@ -112,6 +112,17 @@ export const TRIAL_PLAN_CODES = ["conversia_creditos_trial", "conversia_v2_trial
  * dos interruptores, el día que se encienda uno y no el otro quedarían clientes nuevos
  * contratando un modelo que ya no vendemos, o al revés, sin saldo con que operar.
  */
+/**
+ * EL REGISTRO NO SE CAE POR LENTITUD.
+ *
+ * Su transacción es corta (organización, suscripción, roles, usuario, estados), pero corre en el
+ * cliente `admin`, que tiene 3 conexiones. Con la base cargada, el tope de 5 s por defecto de
+ * Prisma se cumplió dos veces en la prueba funcional del 3-dic-2026 (9 y 11 s): el visitante
+ * recibió «Error interno del servidor» en la puerta de entrada, justo el día que más gente
+ * llega (una campaña). Todo se revierte, pero esa persona no vuelve a intentarlo.
+ */
+export const TX_DEL_REGISTRO = { timeout: 20_000, maxWait: 10_000 } as const;
+
 export async function resolveTrialPlan(
   db: { plan: { findUnique: (args: { where: { code: string } }) => Promise<{ id: string; active: boolean; features: unknown } | null> } },
 ): Promise<{ id: string; active: boolean; features: unknown } | null> {
@@ -492,7 +503,7 @@ export class AuthService {
         },
       });
       return { org, user, role: ownerRole };
-    });
+    }, TX_DEL_REGISTRO);
 
     // Paquete vertical (F2): si el registro trae rubro y hay plantilla activa, se
     // instala tras crear la org (post-commit; tiene su propia transacción con RLS).

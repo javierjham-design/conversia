@@ -21,6 +21,7 @@ vi.mock("../src/agents/agent-test", () => ({
 }));
 
 import { runSetupTool, isSetupWriteTool, setupToolSpecs } from "../src/assistant/setup-tools";
+import { elegirPlantilla } from "../src/assistant/setup-logic";
 
 type Row = Record<string, any>;
 
@@ -322,6 +323,30 @@ describe("crearAsistente", () => {
     const r = await runSetupTool(prisma, ctx, "crearAsistente", { nombre: "X", plantilla: "inventada" });
     expect(r?.isError).toBe(true);
     expect(db.agents).toHaveLength(0);
+    // El error es para el modelo: le da las claves válidas y le dice que no se lo cuente al dueño.
+    expect(r!.content).toContain("recepcion");
+    expect(r!.content).toMatch(/NO se lo menciones al dueño/);
+  });
+
+  // Prueba funcional del 3-dic-2026: el modelo mandó el RUBRO como clave y Convi le contó al dueño
+  // «no encontré la plantilla "barberia", la única disponible es "Recepción"».
+  it.each([["barberia"], ["Recepción"], ["RECEPCION"]])("entiende %j como la plantilla del rubro y crea el asistente", async (pedido) => {
+    const { prisma, db } = fakePrisma({ settings: { general: { industry: "barberia" } } });
+    db.verticalDefinition = vertical;
+    const r = await runSetupTool(prisma, ctx, "crearAsistente", { nombre: "Recepción", plantilla: pedido });
+    expect(r?.isError).toBeFalsy();
+    expect(db.agentVersions[0].systemPrompt).toContain("Prompt del rubro.");
+  });
+});
+
+describe("elegirPlantilla (regla pura)", () => {
+  const dos = [{ slug: "recepcion", name: "Recepción" }, { slug: "ventas", name: "Ventas" }];
+  it("con DOS plantillas, el rubro no alcanza para elegir (no adivina)", () => {
+    expect(elegirPlantilla(dos, "barberia", "barberia")).toBeNull();
+    expect(elegirPlantilla(dos, "Ventas", "barberia")?.slug).toBe("ventas");
+  });
+  it("una clave vacía no elige nada", () => {
+    expect(elegirPlantilla(dos, "", "barberia")).toBeNull();
   });
 });
 

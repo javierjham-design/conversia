@@ -12,6 +12,9 @@
  *    nombre de una tabla.
  */
 
+/** Las herramientas que SON el camino a una persona del equipo. */
+const HERRAMIENTAS_DEL_EQUIPO = new Set(["escalarAHumano", "responderAlEquipo"]);
+
 /** Respuesta genérica de siempre, para un turno que terminó sin texto pero sin fallar. */
 export const RESPUESTA_VACIA = "Estoy aquí para ayudarte con tu asistente. ¿Qué necesitas?";
 
@@ -82,6 +85,18 @@ export function respuestaDeCierre(input: {
   agotoRondas: boolean;
   consultado: string[];
 }): { texto: string; ofrecerPersona: boolean } {
+  if (input.cortarPorFallos && input.ultimoFallo && HERRAMIENTAS_DEL_EQUIPO.has(input.ultimoFallo.herramienta)) {
+    // Lo que falló ES el camino a una persona: ofrecer «dime "sí, con una persona" y abro el
+    // caso» es ofrecer otra vez lo que acaba de fallar (prueba funcional del 3-dic-2026: el dueño
+    // lo pidió, falló dos veces, y Convi le volvió a pedir que dijera «sí, con una persona»). Se
+    // lo manda al botón de soporte del panel, que llega al equipo sin pasar por Convi.
+    return {
+      texto:
+        "Intenté dejar tu mensaje con el equipo dos veces y no se pudo guardar. No es algo que tengas que arreglar tú. " +
+        "Usa el botón de aquí abajo para hablar con una persona: ese camino le llega al equipo sin pasar por mí.",
+      ofrecerPersona: true,
+    };
+  }
   if (input.cortarPorFallos && input.ultimoFallo) {
     const que = nombreLegible(input.ultimoFallo.herramienta);
     const detalle = input.ultimoFallo.error.replace(/^error:\s*/i, "").trim();

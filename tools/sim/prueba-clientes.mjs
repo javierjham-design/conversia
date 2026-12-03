@@ -299,7 +299,9 @@ const ESCENARIOS = {
       const f = [];
       if (vivas.length !== 1) f.push(`quedaron ${vivas.length} citas activas (debía quedar 1)`);
       if (vivas[0] && dowChile(vivas[0].starts_at) !== 4) f.push(`la cita activa no es jueves (${fmt(vivas[0].starts_at)})`);
-      if (citas.length < 2 && !citas.some((c) => c.status === "RESCHEDULED")) f.push("no se ve la cita original movida/cancelada");
+      // La agenda nativa MUEVE la cita en el mismo registro (una sola fila, con la hora nueva): eso
+      // vale. Lo que no vale es que nunca haya habido una primera cita, o que no se sepa si se movió.
+      if (citas.length < 2 && !citas.some((c) => c.status === "RESCHEDULED") && !seMovioLaCita(x)) f.push("no se ve la cita original movida/cancelada");
       const pros = new Set(citas.map((c) => c.professional_id));
       if (pros.size > 1) f.push("cambió de profesional al reagendar");
       const durs = new Set(citas.map((c) => Math.round((instante(c.ends_at) - instante(c.starts_at)) / 60000)));
@@ -485,6 +487,14 @@ function citasDe(x) {
     from appointments a join contacts k on k.id = a.contact_id left join services s on s.id = a.service_id
     where a.organization_id = ${lit(x.cuenta.orgId)} and regexp_replace(coalesce(k.phone,''), '[^0-9]', '', 'g') = ${lit(x.conv.waId)}
     order by a.created_at`);
+}
+/** ¿Alguna herramienta del bot MOVIÓ la cita en esta conversación? (`createAppointment` → `rescheduled: true`). */
+function seMovioLaCita(x) {
+  const filas = sql(`select e->>'output' as salida from messages m join conversations cv on cv.id = m.conversation_id join contacts k on k.id = cv.contact_id,
+      jsonb_array_elements(coalesce(m.payload->'toolEvents', '[]'::jsonb)) e
+    where m.organization_id = ${lit(x.cuenta.orgId)} and regexp_replace(coalesce(k.phone,''), '[^0-9]', '', 'g') = ${lit(x.conv.waId)}
+      and e->>'name' = 'createAppointment'`);
+  return filas.some((r) => /"rescheduled":\s*true/.test(r.salida ?? ""));
 }
 function pagosDe(x) {
   return sql(`select p.amount, p.status, p.subject, p.flow_token from customer_payments p join contacts k on k.id = p.contact_id
@@ -685,7 +695,7 @@ async function publicar(neg, cuenta, informe) {
     informe.notas.push("La herramienta de cobro se sumó por API: el dueño no tiene cómo hacerlo (H2)");
   }
   const pub = await http("POST", `/agents/${ag.id}/qa-publish`, { token: cuenta.token, body: {} });
-  informe.publicacion = { status: pub.status, passed: pub.data?.passed, published: pub.data?.published, results: pub.data?.results?.map((x) => `${x.pass ? "✓" : "✗"} ${x.name}`) };
+  informe.publicacion = { status: pub.status, passed: pub.data?.passed, published: pub.data?.published, escenarios: (pub.data?.escenarios ?? []).map((x) => `${x.pass ? "✓" : "✗"} ${x.name}${x.reason ? `: ${x.reason}` : ""}`), problemas: pub.data?.problemas };
   if (!estaPublicado(cuenta)) {
     // La batería no lo dejó publicar: se publica igual para poder probar a los clientes, y queda anotado.
     informe.fallos.push(`MONTAJE: la batería no dejó publicar (${JSON.stringify(informe.publicacion).slice(0, 200)})`);

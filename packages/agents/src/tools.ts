@@ -211,6 +211,24 @@ export function horaExactaDelTexto(texto: string | undefined | null): string | n
   return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
 }
 
+/**
+ * El servicio del catálogo que nombró el modelo: por código exacto, por código o nombre sin
+ * tildes/guiones/mayúsculas, o por UNA sola coincidencia parcial del nombre. `null` si no es
+ * ninguno: ahí no se adivina.
+ */
+export function resolverServicio<T extends { code: string; name: string }>(catalogo: readonly T[], pedido: string): T | null {
+  const norm = (x: string) => (x ?? "").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const p = norm(pedido);
+  if (!p) return null;
+  const exacto = catalogo.find((c) => c.code === pedido) ?? catalogo.find((c) => norm(c.code) === p || norm(c.name) === p);
+  if (exacto) return exacto;
+  const parcial = catalogo.filter((c) => {
+    const n = norm(c.name);
+    return n.length >= 4 && p.length >= 4 && (n.includes(p) || p.includes(n));
+  });
+  return parcial.length === 1 ? parcial[0]! : null;
+}
+
 export function buildCoreTools(): ToolDefinition<any, any>[] {
   const isoDate = z.string().describe("Fecha ISO YYYY-MM-DD");
 
@@ -464,6 +482,28 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
         const wide = plus(28);
         const to = wantWD || ancla ? wide : input.toDate && input.toDate >= from ? input.toDate : plus(28);
         const sched = services(ctx).scheduling;
+        // EL SERVICIO TIENE QUE EXISTIR (agenda nativa). En la prueba funcional del 3-dic-2026 el
+        // cliente pidió "limpieza profunda" en un negocio que solo tiene Instalación y Visita de
+        // diagnóstico: el modelo inventó `serviceCode: "limpieza_profunda"`, la consulta lo aceptó
+        // y el bot agendó un servicio que no existe, sin precio y con una duración cualquiera. Se
+        // reconoce el código o el NOMBRE (sin tildes ni guiones); si no es ninguno, el bot recibe
+        // la lista real y la orden de no agendarlo. Las agendas externas traen su propio catálogo.
+        let serviceCode = input.serviceCode;
+        if (serviceCode && sched.kind === "native") {
+          const catalogo = await services(ctx).listServices().catch(() => []);
+          if (catalogo.length) {
+            const real = resolverServicio(catalogo, serviceCode);
+            if (!real) {
+              return {
+                servicioNoExiste: true,
+                pedido: serviceCode,
+                servicios: catalogo.slice(0, 12).map((c) => ({ code: c.code, nombre: c.name, precio: c.price && c.price > 0 ? c.price : null })),
+                nota: `"${serviceCode}" NO es un servicio de este negocio. NO lo agendes ni le inventes precio ni duración. Dile al cliente en una frase cuáles SÍ hay (los de esta lista) y pregúntale cuál quiere; si no es ninguno, ofrécele que una persona del equipo le responda (transferToHuman).`,
+              };
+            }
+            serviceCode = real.code;
+          }
+        }
         // RESOLUCIÓN DE PROFESIONAL: el modelo a veces manda el NOMBRE ("Javier Hernán Aedo Mella",
         // "Dr. Aedo") en professionalId en vez del id. Cláriva, al recibir un id que no reconoce,
         // devuelve VACÍO → `all` vacío → sinCupos → el bot escala "no hay hasta [fin de ventana]"
@@ -519,7 +559,7 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
             }
           } catch { /* no se pudo consultar las citas → seguimos sin fijar (comportamiento anterior) */ }
         }
-        const query = { serviceId: input.serviceCode, professionalId: resolvedProfId, clinicId: ctx.clinicId ?? undefined, durationMin: input.durationMin ?? pinnedDurMin ?? undefined };
+        const query = { serviceId: serviceCode, professionalId: resolvedProfId, clinicId: ctx.clinicId ?? undefined, durationMin: input.durationMin ?? pinnedDurMin ?? undefined };
         // FRANJA (hora de Chile): sin este filtro, el tope de opciones dejaba solo las horas más
         // tempranas y el modelo concluía "no hay tarde" aunque sí había.
         const hourChile = (iso: string) => parseInt(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Santiago", hour: "2-digit", hour12: false }).format(new Date(iso)), 10);
@@ -1105,7 +1145,7 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
         return {
           citas,
           message:
-            "Para REAGENDAR: usa SIEMPRE el MISMO profesionalId y la MISMA duracionMin de su cita al llamar getAvailability (nunca otro profesional). Si getAvailability no devuelve cupos con su profesional (p. ej. su doctor no agenda por este medio), NO ofrezcas otro: deriva a una persona con transferToHuman.",
+            "Para REAGENDAR: usa SIEMPRE el MISMO profesionalId y la MISMA duracionMin de su cita al llamar getAvailability (nunca otro profesional). Si getAvailability no devuelve cupos con su profesional (p. ej. su doctor no agenda por este medio), NO ofrezcas otro: deriva a una persona con transferToHuman. Cuando elija la hora nueva, agéndala con createAppointment: eso MUEVE la cita que ya tiene (no crea una segunda ni hay que cancelar antes). No le digas que no puedes moverla: muévela.",
         };
       },
     },
