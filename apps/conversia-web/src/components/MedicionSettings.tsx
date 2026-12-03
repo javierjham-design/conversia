@@ -39,13 +39,13 @@ const CONVERSIONES: { source: string; dest: string; titulo: string; detalle: str
     dest: "Lead",
     titulo: "Alguien te escribe por primera vez",
     detalle:
-      "Si vino de un anuncio, Meta lo atribuye a ese anuncio y aprende a buscar mas gente parecida.",
+      "Si vino de un anuncio, Meta lo atribuye a ese anuncio y aprende a buscar más gente parecida.",
   },
   {
     source: "appointment.created",
     dest: "Schedule",
     titulo: "Reserva una hora",
-    detalle: "La conversion que de verdad vale. Conviene dejarla encendida en cuanto tengas volumen.",
+    detalle: "La conversión que de verdad vale. Conviene dejarla encendida en cuanto tengas volumen.",
   },
 ];
 
@@ -158,9 +158,9 @@ export function MedicionSettings() {
     <section className="card" style={{ padding: 18, display: "grid", gap: 14 }}>
       <header style={{ display: "flex", alignItems: "center", gap: 9 }}>
         <Activity size={18} style={{ color: "var(--acc)" }} />
-        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 650 }}>Medición de anuncios</h2>
+        <h2 className="display" style={{ margin: 0, fontSize: 18 }}>Medición de anuncios</h2>
         {midiendo ? (
-          <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, color: "var(--acc)" }}>
+          <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, color: "var(--acc-txt)" }}>
             <CheckCircle2 size={14} /> midiendo
           </span>
         ) : null}
@@ -185,7 +185,7 @@ export function MedicionSettings() {
           Está en Meta → Administrador de eventos → tu conjunto de datos. Es el número largo que
           aparece bajo el nombre.
         </span>
-        {datasetMal ? <span style={{ fontSize: 12.5, color: "#f87171" }}>Son solo números, entre 8 y 24.</span> : null}
+        {datasetMal ? <span style={{ fontSize: 12.5, color: "var(--danger-txt)" }}>Son solo números, entre 8 y 24.</span> : null}
       </label>
 
       <label style={{ display: "grid", gap: 5 }}>
@@ -219,11 +219,11 @@ export function MedicionSettings() {
           Mide las visitas a tu mini-sitio y los clics en «WhatsApp». Casi siempre es el mismo
           número de arriba. Si lo dejas vacío, el mini-sitio no mide y todo lo demás sigue igual.
         </span>
-        {pixelMal ? <span style={{ fontSize: 12.5, color: "#f87171" }}>Son solo números, entre 8 y 24.</span> : null}
+        {pixelMal ? <span style={{ fontSize: 12.5, color: "var(--danger-txt)" }}>Son solo números, entre 8 y 24.</span> : null}
       </label>
 
       <div style={{ display: "grid", gap: 9, paddingTop: 2 }}>
-        <span style={{ fontSize: 13, fontWeight: 600 }}>Que le enviamos a Meta</span>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>Qué le enviamos a Meta</span>
         {CONVERSIONES.map((c) => (
           <label key={c.source} style={{ display: "flex", alignItems: "flex-start", gap: 9 }}>
             <input
@@ -239,8 +239,8 @@ export function MedicionSettings() {
           </label>
         ))}
         {activo && tieneToken && !alguna ? (
-          <p style={{ margin: 0, fontSize: 12.5, display: "flex", alignItems: "center", gap: 6, color: "#fbbf24" }}>
-            <TriangleAlert size={13} /> Sin ninguna de las dos marcadas no se envia nada, aunque el resto este listo.
+          <p style={{ margin: 0, fontSize: 12.5, display: "flex", alignItems: "center", gap: 6, color: "var(--warn-txt)" }}>
+            <TriangleAlert size={13} /> Sin ninguna de las dos marcadas no se envía nada, aunque el resto esté listo.
           </p>
         ) : null}
       </div>
@@ -274,9 +274,9 @@ export function MedicionSettings() {
         </button>
       </div>
 
-      {msg ? <p style={{ margin: 0, fontSize: 13, color: "var(--acc)" }}>{msg}</p> : null}
+      {msg ? <p style={{ margin: 0, fontSize: 13, color: "var(--ok-txt)" }}>{msg}</p> : null}
       {error ? (
-        <p style={{ margin: 0, fontSize: 13, display: "flex", alignItems: "center", gap: 6, color: "#f87171" }}>
+        <p style={{ margin: 0, fontSize: 13, display: "flex", alignItems: "center", gap: 6, color: "var(--danger-txt)" }}>
           <TriangleAlert size={14} /> {error}
         </p>
       ) : null}

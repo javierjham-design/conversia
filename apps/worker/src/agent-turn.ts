@@ -1,3 +1,6 @@
+import { formatoWhatsapp } from "./formato-whatsapp";
+import { cuidarMontosDeLaRespuesta } from "./montos-de-la-respuesta";
+import { conLinksDePagoExactos, linksDePagoDelTurno } from "./link-de-pago-exacto";
 import {
   ESTADOS_DE_SUSCRIPCION_VIVA,
   ResilientAIProvider,
@@ -16,6 +19,7 @@ import { getAdminPrisma, getPrisma, raiseException, resolveAgentByNameOrSlug, wi
 import { acquireConversationLock, newLockToken, releaseConversationLock } from "./conversation-lock";
 import { requeueAgentTurn } from "./agent-turn-queue";
 import { pauseAiWithFallback } from "./ai-paused-fallback";
+import { corteDeServicio, type CorteDeServicio } from "./corte-de-servicio";
 import type { AIChatMessage, ToolContext } from "@conversia/types";
 import { ChannelAuthError, markChannelAuthError, resolveChannelAuth } from "./channel-auth";
 import { recordServiceSend } from "./service-metering";
@@ -31,6 +35,7 @@ import { emitPlatformEvent } from "./platform-events";
 import { observeTurnModel } from "./ai-health";
 import { buildAssistedSetupStatusBlock, buildToolServices } from "./tool-services";
 import { buildUpcomingAppointmentBlock } from "./appointment-prompt";
+import { decidirCobroDelTurno, type ConfigDeCobro } from "./cobro-del-turno";
 
 const registry = new ToolRegistry();
 for (const tool of buildCoreTools()) registry.register(tool);
@@ -108,6 +113,20 @@ function buildKnownContactBlock(contact: {
     "\n\n## Datos que YA conoces de este contacto (NO los vuelvas a preguntar)\n" +
     known.map((k) => `- ${k}`).join("\n")
   );
+}
+
+/**
+ * A6 — corta el turno por la CUENTA (suspendida o vencida) sin dejar mudo al cliente: deja el
+ * registro de siempre y pasa por `pauseAiWithFallback` (frase al cliente, conversación a una
+ * persona, `ai.escalation` al dueño). El registro no puede costar la frase: va con su propio catch.
+ */
+async function cortarPorServicio(organizationId: string, conversationId: string, corte: CorteDeServicio): Promise<void> {
+  await withTenant(organizationId, (tx) =>
+    tx.integrationEvent.create({
+      data: { organizationId, provider: "ai", type: corte.tipo, status: "warning", message: corte.registro },
+    }),
+  ).catch((err) => console.error(`✖ No se pudo registrar ${corte.tipo} (${organizationId}):`, (err as Error).message));
+  await pauseAiWithFallback(organizationId, conversationId, corte.motivo);
 }
 
 /**
@@ -340,18 +359,12 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
   }
   // Suspensión real: si la organización está SUSPENDED/CANCELLED, la IA deja de
   // operar (deja de gastar). El Super Admin la fija con /platform/organizations/:id/status.
-  if (org?.status === "SUSPENDED" || org?.status === "CANCELLED") {
-    await withTenant(organizationId, (tx) =>
-      tx.integrationEvent.create({
-        data: {
-          organizationId,
-          provider: "ai",
-          type: "ai.org_suspended",
-          status: "warning",
-          message: `IA detenida: organización ${org.status}`,
-        },
-      }),
-    );
+  //
+  // A6 — antes era `return` a secas: el cliente final no recibía NADA y el dueño no se enteraba.
+  // Ahora, como el interruptor y el tope: frase de respaldo (una por conversación) + aviso.
+  const suspendida = corteDeServicio({ orgStatus: org?.status });
+  if (suspendida) {
+    await cortarPorServicio(organizationId, conversationId, suspendida);
     return;
   }
   // Vigencia vencida: el servicio del tenant expiró → la IA deja de operar.
@@ -368,12 +381,10 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
     });
     return evaluarVigencia({ validUntil: orgSettings.validUntil, suscripcion: sub });
   });
-  if (!vigencia.vigente) {
-    await withTenant(organizationId, (tx) =>
-      tx.integrationEvent.create({
-        data: { organizationId, provider: "ai", type: "ai.expired", status: "warning", message: "IA detenida: vigencia del servicio vencida" },
-      }),
-    );
+  const vencida = corteDeServicio({ vigente: vigencia.vigente });
+  if (vencida) {
+    // A6 — mismo arreglo que la suspensión: el cliente recibe la frase y el dueño, el aviso.
+    await cortarPorServicio(organizationId, conversationId, vencida);
     return;
   }
   // Tope diario efectivo: override por-tenant (settings.limits.aiTokensDaily) manda;
@@ -603,14 +614,25 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
   // vínculo solo se veía dentro de una tool y el agente re-pedía el código en cada turno.
   const assistedSetupBlock = await buildAssistedSetupStatusBlock(organizationId, conversation.contactId);
 
-  // Instrucciones de COBRO del tenant (settings.charging.instructions): se inyectan si el
-  // agente tiene habilitado el link de pago, para guiar el momento del cobro.
+  // COBRO A LOS CLIENTES DEL NEGOCIO (link de pago). En TuBot la tool la decide la versión del
+  // agente, como siempre; en Conversia, el interruptor del dueño en Caja → Cobrar a clientes
+  // con las llaves del proveedor guardadas. La regla vive en `decidirCobroDelTurno`.
   const agentTools = Array.isArray(version.tools) ? (version.tools as string[]) : [];
-  const chargingCfg = (orgSettings.charging ?? {}) as { instructions?: string };
-  const chargingBlock =
-    agentTools.includes("enviarLinkDePago") && chargingCfg.instructions?.trim()
-      ? `\n\n## Cobros (link de pago) — indicaciones del negocio\n${chargingCfg.instructions.trim()}`
-      : "";
+  const chargingCfg = (orgSettings.charging ?? {}) as ConfigDeCobro;
+  // Las llaves solo se buscan con el cobro ENCENDIDO en una cuenta de Conversia: al turno de
+  // TuBot no se le suma ni una consulta. Si la lectura falla, no se cobra (no se abre por defecto).
+  const llavesDeCobro =
+    esConversia && chargingCfg.enabled === true
+      ? await withTenant(organizationId, async (tx) => {
+          const filas = await tx.integrationCredential.findMany({
+            where: { organizationId, provider: { in: ["flow_charge", "getnet_charge"] } },
+            select: { provider: true },
+          });
+          return { flow: filas.some((f) => f.provider === "flow_charge"), getnet: filas.some((f) => f.provider === "getnet_charge") };
+        }).catch(() => ({ flow: false, getnet: false }))
+      : { flow: false, getnet: false };
+  const cobroDelTurno = decidirCobroDelTurno({ marca: brandOf(org).key, herramientas: agentTools, cobro: chargingCfg, llaves: llavesDeCobro });
+  const chargingBlock = cobroDelTurno.bloque;
 
   // Fecha/hora REALES (zona de Chile). Sin esto el modelo usa la fecha de su entrenamiento
   // (equivocada) y falla al interpretar "hoy/mañana/esta semana" o al nombrar los días.
@@ -702,7 +724,8 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
     model: (typeof cfg.model === "string" && cfg.model) || aiCfg.model || getEnv().AI_DEFAULT_MODEL,
     maxTokens: aiCfg.maxTokens ?? 400,
     maxToolRounds: aiCfg.maxToolRounds ?? 5,
-    tools: Array.isArray(version.tools) ? (version.tools as string[]) : [],
+    // En TuBot es la misma lista de la versión; en Conversia puede sumar o quitar el link de pago.
+    tools: cobroDelTurno.herramientas,
   };
 
   const services = await buildToolServices(
@@ -802,6 +825,27 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
     respondedModel: result.model,
     respondedProvider: result.provider,
   });
+
+  // El link de pago que ve el cliente es el EXACTO que generó la pasarela: el modelo lo reescribía
+  // y a veces le cambiaba una letra al token (ver `link-de-pago-exacto.ts`).
+  if (result.reply) result.reply = conLinksDePagoExactos(result.reply, linksDePagoDelTurno(result.toolEvents));
+  // Ni una cifra que el negocio no dio (Conversia): un rango de honorarios inventado por el bot de
+  // un estudio de abogados sale de la respuesta antes de enviarla (ver `montos-de-la-respuesta.ts`).
+  if (result.reply && esConversia) {
+    const cuidado = await cuidarMontosDeLaRespuesta(result.reply, {
+      toolEvents: result.toolEvents,
+      textos: [runtime.systemPrompt, ...history.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))],
+      precios: async () => (await services.listServices()).map((x) => Number(x.price ?? 0)),
+      conCatalogo: () => withTenant(organizationId, (tx) => tx.catalogItem.count({ where: { active: true } })).then((n) => n > 0),
+    });
+    if (cuidado.quitados.length) {
+      console.warn(`✖ Montos que nadie dio, quitados de la respuesta (${conversationId}): ${cuidado.quitados.join(", ")}`);
+      result.reply = cuidado.texto;
+    }
+  }
+  // Y con el formato que entiende WhatsApp: el Markdown del modelo (`**x**`, `[t](url)`) se
+  // mostraba literal en el teléfono (ver `formato-whatsapp.ts`).
+  if (result.reply) result.reply = formatoWhatsapp(result.reply);
 
   // 4. Persistir trazabilidad + respuesta.
   // Guarda E4 (una respuesta por turno): tope configurable por invocación de turno.

@@ -32,10 +32,16 @@ const API_ORIGIN = (() => {
  * `User-Agent` de Chrome, tomar la URL del bloque cuyo `unicode-range` incluye
  * U+0000-00FF y guardarla acá.
  *
- * M3 — display:"optional" en los titulares (Fraunces es el elemento LCP): con el fallback
- * ajustado por métricas el titular pinta YA, sin el swap tardío que disparaba el LCP a
- * ~3,4 s bajo 4G. Inter (cuerpo) queda en "swap". `adjustFontFallback` va explícito porque
- * con fuentes locales no se puede deducir de la familia: Fraunces es serif, Inter no.
+ * Fraunces va en "swap", igual que Inter. M3 la había pasado a "optional" para que el titular
+ * (el elemento LCP) pintara sin esperar la fuente, y el costo resultó ser la marca: con
+ * "optional", si los 67 KB no llegan en ~100 ms la página se queda con Times New Roman PARA
+ * SIEMPRE. Medido en producción el 3-dic-2026: 4 de 9 cargas en frío con red normal y 4 de 4
+ * por 4G mostraban el logo, los precios y todos los títulos en Times, y la página siguiente
+ * —ya con la fuente en caché— en Fraunces: la letra de la marca cambiaba dentro de la misma
+ * visita. Con "swap" el titular igual pinta de inmediato con el respaldo, y el ajuste por
+ * métricas (`adjustFontFallback`) hace que el cambio a Fraunces no mueva el diseño.
+ * `adjustFontFallback` va explícito porque con fuentes locales no se puede deducir de la
+ * familia: Fraunces es serif, Inter no.
  */
 const fraunces = localFont({
   src: [
@@ -43,7 +49,7 @@ const fraunces = localFont({
     { path: "./fonts/fraunces-latin-variable-italic.woff2", weight: "100 900", style: "italic" },
   ],
   variable: "--font-fraunces",
-  display: "optional",
+  display: "swap",
   adjustFontFallback: "Times New Roman",
 });
 const inter = localFont({

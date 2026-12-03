@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Bell, BellOff, Loader2, Send, Smartphone } from "lucide-react";
 import { api } from "@/lib/api";
 import { enablePush, disablePush, permissionState, pushSupport } from "@/lib/push";
+import { etiquetaDeAviso } from "@/lib/avisos-etiquetas";
 
 /* M2 — Ajustes › Notificaciones. Conecta conversia-web al backend de push EXISTENTE
  * (/notifications/*). Switch maestro (pide permiso en un gesto), preferencias por tipo y
@@ -109,7 +110,7 @@ export function NotificationsSettings() {
         <>
           {/* Switch maestro */}
           <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 0", borderBottom: "1px solid var(--line)" }}>
-            <span style={{ width: 40, height: 40, borderRadius: 11, background: pushOn ? "var(--acc-dim)" : "var(--line)", color: pushOn ? "var(--acc-deep)" : "var(--ink-dim)", display: "grid", placeItems: "center", flexShrink: 0 }}>
+            <span style={{ width: 40, height: 40, borderRadius: 11, background: pushOn ? "var(--acc-dim)" : "var(--line)", color: pushOn ? "var(--acc-txt)" : "var(--ink-dim)", display: "grid", placeItems: "center", flexShrink: 0 }}>
               {pushOn ? <Bell size={19} /> : <BellOff size={19} />}
             </span>
             <div style={{ flex: 1, minWidth: 0 }}>
@@ -140,8 +141,10 @@ export function NotificationsSettings() {
               return (
                 <label key={e.key} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 0", fontSize: 13.5, cursor: locked ? "default" : "pointer", opacity: pushOn ? 1 : 0.55 }}>
                   <input type="checkbox" checked={on} disabled={locked || !pushOn} onChange={() => toggleEvent(e)} />
-                  <span style={{ flex: 1 }}>{e.title}</span>
-                  {e.urgency === "critical" ? <span style={{ fontSize: 10.5, fontWeight: 600, color: "var(--warn)" }}>importante</span> : null}
+                  {/* El título del catálogo es la PLANTILLA del aviso («Nuevo mensaje de
+                      {contactName}»): acá va el nombre de la categoría. */}
+                  <span style={{ flex: 1 }}>{etiquetaDeAviso(e)}</span>
+                  {e.urgency === "critical" ? <span style={{ fontSize: 10.5, fontWeight: 600, color: "var(--warn-txt)" }}>importante</span> : null}
                   {locked ? <span className="text-dim" style={{ fontSize: 11 }}>siempre</span> : null}
                 </label>
               );

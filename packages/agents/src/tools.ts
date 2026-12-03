@@ -181,6 +181,64 @@ export function diaDelMesPedido(text: string | undefined | null): { day: number;
 }
 
 /** Tools estándar de la plataforma (sección 29). */
+/**
+ * Cómo dicen los proveedores de agenda "esa hora ya no está": Cláriva con 409/slot_taken, la
+ * agenda nativa con "doble reserva evitada" o "ya no está disponible" (Google), y la reserva
+ * definitiva de la nativa con `slot_taken`.
+ */
+const HORA_OCUPADA = /409|slot_taken|ya tiene una cita|doble reserva|ya no est[aá] disponible/i;
+
+/**
+ * La hora EXACTA que pidió el paciente ("a las 16:00", "a las 4 de la tarde", "16 hrs", "16:30"),
+ * en HH:MM de 24 horas, o `null`. No toma las condiciones ("después de las 18", "antes de las
+ * 12"): esas las maneja el filtro de franja horaria.
+ */
+export function horaExactaDelTexto(texto: string | undefined | null): string | null {
+  const t = (texto ?? "").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+  if (/(despues|mas tarde|a partir|desde|antes|hasta)\s+(de\s+)?las?\s+\d/.test(t)) return null;
+  const m =
+    t.match(/\ba\s+las?\s+(\d{1,2})(?:[:.](\d{2})(?!\d))?(?!\d|[.,]\d)\s*(hrs?\b|horas\b|de la (?:tarde|noche|manana)|pm|am)?/) ??
+    // Los minutos no van seguidos de otro dígito: «12.345.678-5» es un RUT, no las 12:34 (ronda 4).
+    t.match(/\b(\d{1,2})[:.](\d{2})(?!\d)\s*(hrs?\b|horas\b|de la (?:tarde|noche|manana)|pm|am)?/) ??
+    t.match(/\b(\d{1,2})\s*(hrs?)\b/);
+  if (!m) return null;
+  let h = parseInt(m[1]!, 10);
+  const min = m[2] && /^\d{2}$/.test(m[2]) ? parseInt(m[2], 10) : 0;
+  const cola = (m[3] ?? m[2] ?? "").toString();
+  if (h < 12 && /(tarde|noche|pm)/.test(cola)) h += 12;
+  // "a las 4" en una agenda es las 16:00, no las 4 de la madrugada.
+  else if (h >= 1 && h <= 7 && !/(am|manana)/.test(cola)) h += 12;
+  if (h > 23 || min > 59) return null;
+  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+}
+
+/**
+ * El servicio del catálogo que nombró el modelo: por código exacto, por código o nombre sin
+ * tildes/guiones/mayúsculas, o por UNA sola coincidencia parcial del nombre. `null` si no es
+ * ninguno: ahí no se adivina.
+ */
+export function resolverServicio<T extends { code: string; name: string }>(catalogo: readonly T[], pedido: string): T | null {
+  const norm = (x: string) => (x ?? "").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const p = norm(pedido);
+  if (!p) return null;
+  const exacto = catalogo.find((c) => c.code === pedido) ?? catalogo.find((c) => norm(c.code) === p || norm(c.name) === p);
+  if (exacto) return exacto;
+  const parcial = catalogo.filter((c) => {
+    const n = norm(c.name);
+    return n.length >= 4 && p.length >= 4 && (n.includes(p) || p.includes(n));
+  });
+  if (parcial.length === 1) return parcial[0]!;
+  // Por PALABRAS que distinguen: "sesion_laser_cara" es la "Sesión láser (zona)" (ronda 5: el bot
+  // le dijo a la clienta que no había láser para la cara). Solo si UN servicio comparte alguna.
+  const fichas = (x: string) => norm(x).split(" ").filter((w) => w.length >= 4 && !PALABRAS_GENERICAS.has(w));
+  const pedidas = new Set(fichas(pedido));
+  const porPalabra = catalogo.filter((c) => [...fichas(c.name), ...fichas(c.code)].some((w) => pedidas.has(w)));
+  return porPalabra.length === 1 ? porPalabra[0]! : null;
+}
+
+/** Palabras que aparecen en muchos servicios y no dicen cuál es. */
+const PALABRAS_GENERICAS = new Set(["sesion", "sesiones", "zona", "zonas", "consulta", "servicio", "general", "atencion", "hora", "cita", "para", "plan", "clase", "clases"]);
+
 export function buildCoreTools(): ToolDefinition<any, any>[] {
   const isoDate = z.string().describe("Fecha ISO YYYY-MM-DD");
 
@@ -262,6 +320,15 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
   // conversación, no se crea otra dentro de la ventana; se devuelve la ya creada.
   const BOOKING_LOCK_MS = 3 * 60000;
   const bookedCache = new Map<string, { appt: SchedAppointment; cuando: string; at: number }>();
+  // LA HORA QUE EL PACIENTE YA PIDIÓ, por conversación. Ronda 4 de la prueba funcional
+  // (3-dic-2026): pidió «el sábado a las 16:00», el bot le preguntó el servicio, y en el turno
+  // siguiente («Corte + barba») el mensaje ya no traía la hora: la muestra dejó afuera las 16:00
+  // y el bot le dijo «las 16:00 no están disponibles» estando libres. Al minuto se las dieron a
+  // otro cliente. Se recuerda 30 min y se borra al agendar.
+  const HORA_PEDIDA_MS = 30 * 60000;
+  const horaPedidaCache = new Map<string, { hhmm: string; dia: string | null; at: number }>();
+  const horaChile = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "America/Santiago", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
+  const diaChile = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
 
   return [
     {
@@ -434,6 +501,28 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
         const wide = plus(28);
         const to = wantWD || ancla ? wide : input.toDate && input.toDate >= from ? input.toDate : plus(28);
         const sched = services(ctx).scheduling;
+        // EL SERVICIO TIENE QUE EXISTIR (agenda nativa). En la prueba funcional del 3-dic-2026 el
+        // cliente pidió "limpieza profunda" en un negocio que solo tiene Instalación y Visita de
+        // diagnóstico: el modelo inventó `serviceCode: "limpieza_profunda"`, la consulta lo aceptó
+        // y el bot agendó un servicio que no existe, sin precio y con una duración cualquiera. Se
+        // reconoce el código o el NOMBRE (sin tildes ni guiones); si no es ninguno, el bot recibe
+        // la lista real y la orden de no agendarlo. Las agendas externas traen su propio catálogo.
+        let serviceCode = input.serviceCode;
+        if (serviceCode && sched.kind === "native") {
+          const catalogo = await services(ctx).listServices().catch(() => []);
+          if (catalogo.length) {
+            const real = resolverServicio(catalogo, serviceCode);
+            if (!real) {
+              return {
+                servicioNoExiste: true,
+                pedido: serviceCode,
+                servicios: catalogo.slice(0, 12).map((c) => ({ code: c.code, nombre: c.name, precio: c.price && c.price > 0 ? c.price : null })),
+                nota: `"${serviceCode}" NO es un servicio de este negocio. NO lo agendes ni le inventes precio ni duración. Dile al cliente en una frase cuáles SÍ hay (los de esta lista) y pregúntale cuál quiere; si no es ninguno, ofrécele que una persona del equipo le responda (transferToHuman).`,
+              };
+            }
+            serviceCode = real.code;
+          }
+        }
         // RESOLUCIÓN DE PROFESIONAL: el modelo a veces manda el NOMBRE ("Javier Hernán Aedo Mella",
         // "Dr. Aedo") en professionalId en vez del id. Cláriva, al recibir un id que no reconoce,
         // devuelve VACÍO → `all` vacío → sinCupos → el bot escala "no hay hasta [fin de ventana]"
@@ -489,7 +578,7 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
             }
           } catch { /* no se pudo consultar las citas → seguimos sin fijar (comportamiento anterior) */ }
         }
-        const query = { serviceId: input.serviceCode, professionalId: resolvedProfId, clinicId: ctx.clinicId ?? undefined, durationMin: input.durationMin ?? pinnedDurMin ?? undefined };
+        const query = { serviceId: serviceCode, professionalId: resolvedProfId, clinicId: ctx.clinicId ?? undefined, durationMin: input.durationMin ?? pinnedDurMin ?? undefined };
         // FRANJA (hora de Chile): sin este filtro, el tope de opciones dejaba solo las horas más
         // tempranas y el modelo concluía "no hay tarde" aunque sí había.
         const hourChile = (iso: string) => parseInt(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Santiago", hour: "2-digit", hour12: false }).format(new Date(iso)), 10);
@@ -658,6 +747,27 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
             chosen = slots.slice(0, 6);
           }
         }
+        // HORA EXACTA PEDIDA ("a las 16:00"). La muestra (2 por día, 6 por día puntual) podía dejarla
+        // afuera estando libre, y el modelo concluía "no tengo a las 16:00" — al segundo cliente se
+        // la dieron minutos después (prueba funcional del 3-dic-2026). Si está libre, entra SIEMPRE
+        // en la lista y la nota le dice al modelo que la agende sin volver a preguntar.
+        const exactaDelTexto = !hasHora ? horaExactaDelTexto(ctx.lastUserText) : null;
+        const llaveHora = cacheKey(ctx);
+        if (exactaDelTexto) horaPedidaCache.set(llaveHora, { hhmm: exactaDelTexto, dia: diaPedido ?? null, at: Date.now() });
+        const recordada = horaPedidaCache.get(llaveHora);
+        const vigente =
+          !exactaDelTexto && !hasHora && recordada && Date.now() - recordada.at < HORA_PEDIDA_MS && (!diaPedido || !recordada.dia || recordada.dia === diaPedido)
+            ? recordada
+            : null;
+        const exacta = exactaDelTexto ?? vigente?.hhmm ?? null;
+        const diaDeLaHora = diaPedido ?? vigente?.dia ?? null;
+        let slotExacto: (typeof slots)[number] | null = null;
+        if (exacta) {
+          slotExacto = slots.find((x) => horaChile(x.start) === exacta && (!diaDeLaHora || dayOf(x.start) === diaDeLaHora)) ?? null;
+          if (slotExacto && !chosen.some((x) => x.start === slotExacto!.start && x.professionalId === slotExacto!.professionalId)) {
+            chosen = [...chosen.slice(0, Math.max(0, Math.min(chosen.length, 7))), slotExacto].sort((a, b) => a.start.localeCompare(b.start));
+          }
+        }
         const top = chosen.map((s) => ({ start: s.start, end: s.end, professionalId: s.professionalId, clinicId: s.clinicId, serviceId: s.serviceId }));
         const byId = putSlots(cacheKey(ctx), top);
         // Ids AUTODESCRIPTIVOS (h0409-1015 = 04-09 a las 10:15) + `cuando` legible. Para
@@ -673,6 +783,12 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
         // entusiasmo. PROHIBIDO decir "solo tengo las 09:15" o "no hay disponibilidad" si esta lista
         // trae horas — nombra todas las que trae. Tu objetivo es ayudar a reservar, nunca cerrar puertas.
         notas.push("Estas son horas REALES disponibles: ofrécelas TODAS al paciente de forma positiva. NUNCA digas 'solo tengo una' ni 'no hay disponibilidad' si esta lista tiene horas; nombra las que aparecen.");
+        if (slotExacto) {
+          const idExacto = [...byId.entries()].find(([, x]) => x.start === slotExacto!.start && x.professionalId === slotExacto!.professionalId)?.[0];
+          if (idExacto) notas.push(`La hora EXACTA que pidió el paciente (${slotWhen.format(new Date(slotExacto.start))}) ESTÁ LIBRE: id ${idExacto}. Si el paciente ya la eligió, agéndala directamente con createAppointment (no le repitas la lista ni le vuelvas a preguntar).`);
+        } else if (exacta) {
+          notas.push(`La hora exacta que pidió el paciente (${exacta}) NO está libre${diaPedido ? " ese día" : ""}. Díselo en una frase y ofrécele las más cercanas de esta lista.`);
+        }
         // DOBLE FRANJA: si la lista incluye mañana Y tarde, decírselo explícitamente para que el
         // modelo no afirme que falta una franja (nunca más "no hay tarde" teniendo tarde en la lista).
         if (chosen.some((s) => hourChile(s.start) < 14) && chosen.some((s) => hourChile(s.start) >= 14)) {
@@ -735,21 +851,22 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
           .boolean()
           .optional()
           .describe("SOLO true si el paciente pide una cita ADICIONAL además de la que YA tiene (no mover la existente). Si está REAGENDANDO su hora (cambiarla de día/hora), NO lo pases: el sistema moverá su cita y no creará una segunda."),
+        serviceCode: z
+          .string()
+          .optional()
+          .describe("El code del servicio que eligió el paciente. Si createAppointment te preguntó qué servicio es, vuelve a llamarla con el MISMO slotId y este campo."),
       }),
       async execute(ctx, input: any) {
         const s = services(ctx);
         const convId = cacheKey(ctx);
-        // GUARDIA: si ya se agendó una cita en esta conversación hace poco, NO crear otra
-        // (el modelo a veces reintenta/agenda dos slots) → se devuelve la ya creada.
-        const prior = bookedCache.get(convId);
-        if (prior && Date.now() - prior.at < BOOKING_LOCK_MS) {
-          return {
-            ok: true,
-            alreadyBooked: true,
-            appointment: prior.appt,
-            message: `Ya quedó agendada la cita para ${prior.cuando}. No se creó otra. Confírmasela al paciente; si pide una hora DISTINTA, avísale que ya tiene una reservada.`,
-          };
-        }
+        // GUARDIA: si ya se agendó una cita en esta conversación hace poco, un REINTENTO de la
+        // MISMA hora devuelve la ya creada (el modelo a veces reintenta). Una hora DISTINTA ya no se
+        // bloquea acá: es un reagendamiento, y lo resuelve la guardia persistente de más abajo
+        // MOVIENDO la cita que tiene (nunca creando una segunda). Antes esta guardia contestaba
+        // "ya tienes una reservada" a todo, y reagendar en la misma conversación era imposible: el
+        // bot terminaba diciendo "no se pudo crear otra" (prueba funcional del 3-dic-2026).
+        const priorEntry = bookedCache.get(convId);
+        const prior = priorEntry && Date.now() - priorEntry.at < BOOKING_LOCK_MS ? priorEntry : null;
         const contact = await s.contactInfo();
         let phone = contact.phone;
         // Canales SIN número propio (Instagram/Messenger): si el modelo trae el teléfono
@@ -830,6 +947,14 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
             }
           }
         }
+        if (prior && new Date(prior.appt.start).getTime() === new Date(slot.start).getTime() && (!prior.appt.professionalId || prior.appt.professionalId === slot.professionalId)) {
+          return {
+            ok: true,
+            alreadyBooked: true,
+            appointment: prior.appt,
+            message: `Ya quedó agendada la cita para ${prior.cuando}. No se creó otra. Confírmasela al paciente tal cual.`,
+          };
+        }
         // GUARDIA PERSISTENTE anti doble-agendamiento (sobrevive reinicios del worker y
         // ventanas largas, al revés que bookedCache que es memoria por 3 min). Consulta las
         // citas REALES del paciente en el proveedor y, si YA tiene una cita ACTIVA:
@@ -896,7 +1021,49 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
           }
         } catch {
           // Si el proveedor no responde la consulta/cambio, seguimos al flujo de creación normal:
-          // preferimos agendar a bloquear por un bache de red (bookedCache cubre el mismo turno).
+          // preferimos agendar a bloquear por un bache de red. SALVO que en esta misma conversación
+          // ya se haya agendado otra hora: ahí crear sería dejarle DOS citas al paciente.
+          if (prior && !input.esCitaAdicional) {
+            return { error: "No pude mover la hora que el paciente ya tiene reservada. Discúlpate en una frase y deriva a una persona con transferToHuman para que haga el cambio." };
+          }
+        }
+        // EL SERVICIO QUE DIJO EL PACIENTE, en la misma llamada. Ronda 5 de la prueba funcional
+        // (3-dic-2026): tras preguntarle el servicio, el modelo volvía a llamar con la misma hora y
+        // SIN decir cuál, y recibía de nuevo "¿qué servicio?" (seis turnos para una cita).
+        if (input.serviceCode && s.scheduling.kind === "native" && typeof s.listServices === "function") {
+          const catalogo = (await s.listServices().catch(() => [])).filter((c) => c.durationMin > 0);
+          if (catalogo.length) {
+            const real = resolverServicio(catalogo, String(input.serviceCode));
+            if (!real) {
+              return {
+                servicioNoExiste: true,
+                pedido: String(input.serviceCode),
+                servicios: catalogo.slice(0, 12).map((c) => ({ code: c.code, nombre: c.name })),
+                nota: `"${input.serviceCode}" NO es un servicio de este negocio. Usa el code de uno de esta lista; si el paciente pidió algo que no está, díselo y ofrécele los que sí hay.`,
+              };
+            }
+            Object.assign(slot, { serviceId: real.code, end: new Date(new Date(slot.start).getTime() + real.durationMin * 60000).toISOString() });
+          }
+        }
+        // EL SERVICIO DE LA CITA (agenda nativa; las externas traen el suyo). 23 de 24 citas de la
+        // prueba funcional del 3-dic-2026 quedaron SIN servicio aunque el cliente lo había dicho: el
+        // dueño no sabía qué se agendó, y una "mantención" de 120 min ocupaba los 30 por defecto.
+        // Con un solo servicio, es ese. Con varios de DISTINTA duración, no se adivina: se pregunta.
+        if (!slot.serviceId && s.scheduling.kind === "native") {
+          const catalogo = typeof s.listServices === "function" ? await s.listServices().catch(() => []) : [];
+          const conDuracion = catalogo.filter((c) => c.durationMin > 0);
+          if (conDuracion.length === 1) {
+            const unico = conDuracion[0]!;
+            Object.assign(slot, { serviceId: unico.code, end: new Date(new Date(slot.start).getTime() + unico.durationMin * 60000).toISOString() });
+          } else if (new Set(conDuracion.map((c) => c.durationMin)).size > 1) {
+            // La hora que eligió queda recordada: al volver a consultar con el servicio, entra en la lista.
+            horaPedidaCache.set(convId, { hhmm: horaChile(slot.start), dia: diaChile(slot.start), at: Date.now() });
+            return {
+              preguntarServicio: true,
+              servicios: conDuracion.slice(0, 12).map((c) => ({ code: c.code, nombre: c.name, duracionMin: c.durationMin })),
+              nota: "Antes de agendar necesito saber QUÉ servicio es: cambia cuánto dura la cita. Si el paciente ya lo dijo, vuelve a llamar createAppointment con el MISMO slotId y serviceCode = el code de ese servicio (no hace falta volver a consultar horas). Si no lo dijo, pregúntale en UNA frase cuál de estos servicios quiere.",
+            };
+          }
         }
         const end = slot.end ?? new Date(new Date(slot.start).getTime() + 30 * 60000).toISOString();
         // Firma de origen en el comentario de la cita: siempre se sabe qué agente agendó.
@@ -921,16 +1088,31 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
           });
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
-          // 409 slot_taken: la hora se ocupó (por otro canal o por una reserva previa).
-          if (/409|slot_taken|ya tiene una cita/i.test(msg)) {
+          // 409 slot_taken: la hora se ocupó (por otro canal o por una reserva previa). La agenda
+          // nativa lo dice con otras palabras ("doble reserva evitada", "ya no está disponible"):
+          // sin reconocerlas, el error llegaba CRUDO al modelo y el cliente leía un mensaje técnico.
+          if (HORA_OCUPADA.test(msg)) {
             return { error: "Esa hora ya está ocupada. Llama de nuevo a getAvailability y ofrécele al paciente otro horario disponible; no repitas el mismo." };
           }
           throw e;
         }
         const cuando = slotWhen.format(new Date(slot.start));
+        // La reserva DEFINITIVA es `recordAppointment`: en la agenda nativa ahí se toma el candado
+        // del profesional y se mira por última vez si la hora sigue libre. Si otra persona la tomó
+        // entre la consulta y este momento, NO se confirma nada.
+        try {
+          await s.recordAppointment(appt);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          if (HORA_OCUPADA.test(msg)) {
+            return { error: "Esa hora la acaba de tomar otra persona. Discúlpate en una frase, vuelve a llamar getAvailability y ofrécele las horas libres; no repitas la misma." };
+          }
+          throw e;
+        }
         bookedCache.set(convId, { appt, cuando, at: Date.now() });
+        horaPedidaCache.delete(convId);
+        if (horaPedidaCache.size > 1000) for (const [k, v] of horaPedidaCache) if (Date.now() - v.at > HORA_PEDIDA_MS) horaPedidaCache.delete(k);
         if (bookedCache.size > 1000) for (const [k, v] of bookedCache) if (Date.now() - v.at > BOOKING_LOCK_MS) bookedCache.delete(k);
-        await s.recordAppointment(appt);
         // `cuando` legible de la cita REAL: el modelo debe confirmar ESTA fecha/hora
         // textual (hubo casos donde anunciaba una fecha distinta a la agendada).
         return { ok: true, cuando, message: `Cita creada para ${cuando}. Confirma al paciente EXACTAMENTE esta fecha y hora (copia "${cuando}" tal cual); si no coincide con lo que pidió, discúlpate y corrige.`, appointment: appt };
@@ -1016,7 +1198,7 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
         return {
           citas,
           message:
-            "Para REAGENDAR: usa SIEMPRE el MISMO profesionalId y la MISMA duracionMin de su cita al llamar getAvailability (nunca otro profesional). Si getAvailability no devuelve cupos con su profesional (p. ej. su doctor no agenda por este medio), NO ofrezcas otro: deriva a una persona con transferToHuman.",
+            "Para REAGENDAR: usa SIEMPRE el MISMO profesionalId y la MISMA duracionMin de su cita al llamar getAvailability (nunca otro profesional). Si getAvailability no devuelve cupos con su profesional (p. ej. su doctor no agenda por este medio), NO ofrezcas otro: deriva a una persona con transferToHuman. Cuando elija la hora nueva, agéndala con createAppointment: eso MUEVE la cita que ya tiene (no crea una segunda ni hay que cancelar antes). No le digas que no puedes moverla: muévela.",
         };
       },
     },
@@ -1082,6 +1264,44 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
       async execute(ctx, input: { reason: string }) {
         await services(ctx).requestHumanHandoff(input.reason);
         return { ok: true, message: "Conversación escalada al equipo humano" };
+      },
+    },
+    {
+      name: "cancelarCita",
+      description:
+        "CANCELA la hora futura del paciente cuando él lo pide y NO quiere otra fecha ('cancélala', 'ya no voy a ir', 'anúlala', 'no la necesito'). Si quiere OTRO día u hora, NO canceles: reagenda con getAvailability + createAppointment. Si tiene más de una hora futura, primero pregúntale cuál y pasa su id (de getPatientAppointments). Nunca canceles sin que el paciente lo haya pedido de forma explícita. Después confírmale qué hora quedó cancelada y que puede volver a agendar cuando quiera.",
+      inputSchema: z.object({
+        appointmentId: z.string().optional().describe("Id de la cita a cancelar (de getPatientAppointments). Hace falta solo si tiene más de una hora futura."),
+      }),
+      async execute(ctx, input: { appointmentId?: string }) {
+        const s = services(ctx);
+        const contact = await s.contactInfo();
+        if (!contact.phone) return { error: "No tengo el teléfono del paciente, no puedo ubicar su cita. Deriva a una persona con transferToHuman." };
+        const ahora = Date.now();
+        const futuras = ((await s.scheduling.getPatientAppointments(contact.phone).catch(() => [])) ?? []).filter(
+          (a) => (a.status === "pending" || a.status === "confirmed") && new Date(a.start).getTime() > ahora,
+        );
+        if (!futuras.length) return { citas: [], message: "El paciente no tiene horas futuras para cancelar. Díselo con calidez y pregúntale si quiere agendar una." };
+        // El id lo propone el modelo: se acepta SOLO si es una cita de ESTE paciente (no se puede
+        // cancelar la hora de otro por un id escrito en la conversación).
+        const elegida = input.appointmentId ? futuras.find((a) => String(a.id) === String(input.appointmentId)) : futuras.length === 1 ? futuras[0] : undefined;
+        if (!elegida) {
+          return {
+            preguntar: true,
+            citas: futuras.map((a) => ({ id: a.id, cuando: slotWhen.format(new Date(a.start)) })),
+            message: "Tiene más de una hora futura (o el id no es suyo). Pregúntale cuál quiere cancelar, mostrando estas horas, y vuelve a llamar con su id.",
+          };
+        }
+        try {
+          await s.scheduling.cancelAppointment(elegida.id, "patient_cancel");
+        } catch {
+          await s.requestHumanHandoff("El paciente pidió cancelar su hora y no se pudo cancelar automáticamente");
+          return { ok: false, message: "No pude cancelarla en la agenda. Dile con calidez que una persona del equipo la cancelará y lo confirmará en breve." };
+        }
+        const cuando = slotWhen.format(new Date(elegida.start));
+        await s.addInternalNote(`Cita cancelada por el paciente por WhatsApp: ${cuando}.`).catch(() => undefined);
+        bookedCache.delete(cacheKey(ctx));
+        return { ok: true, cancelada: cuando, message: `Listo: quedó CANCELADA la hora del ${cuando}. Confírmaselo y dile que puede volver a agendar cuando quiera.` };
       },
     },
     {

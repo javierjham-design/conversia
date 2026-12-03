@@ -56,6 +56,24 @@ const FALLBACK_VERTICALS: Vertical[] = [
   { key: "generico", emoji: "✨", label: "Otro rubro", desc: "Configuración general lista para adaptar" },
 ];
 
+/**
+ * El orden y el ícono de los rubros. El servidor los manda por clave alfabética, así que la
+ * grilla abría con "Estudio jurídico" y dejaba "Otro rubro" en el medio. Va el orden curado del
+ * respaldo (lo más común primero) y "Otro rubro" SIEMPRE al final; y el ícono del respaldo cuando
+ * existe, porque algunos emojis compuestos (🧑‍⚕️) en Windows se dibujan partidos en dos.
+ */
+function ordenarRubros(rows: Vertical[]): Vertical[] {
+  const rango = new Map(FALLBACK_VERTICALS.map((v, i) => [v.key, i] as const));
+  const iconos = new Map(FALLBACK_VERTICALS.map((v) => [v.key, v.emoji] as const));
+  return rows
+    .map((r) => ({ ...r, emoji: iconos.get(r.key) ?? r.emoji }))
+    .sort((a, b) => {
+      if (a.key === "generico") return 1;
+      if (b.key === "generico") return -1;
+      return (rango.get(a.key) ?? 999) - (rango.get(b.key) ?? 999) || a.label.localeCompare(b.label, "es");
+    });
+}
+
 export default function Register() {
   const router = useRouter();
   const [name, setName] = useState("");
@@ -77,7 +95,7 @@ export default function Register() {
   useEffect(() => {
     api<{ key: string; name: string; emoji: string; tagline: string }[]>("/public/verticals")
       .then((rows) => {
-        if (rows.length) setVerticals(rows.map((r) => ({ key: r.key, emoji: r.emoji || "✨", label: r.name, desc: r.tagline || "" })));
+        if (rows.length) setVerticals(ordenarRubros(rows.map((r) => ({ key: r.key, emoji: r.emoji || "✨", label: r.name, desc: r.tagline || "" }))));
       })
       .catch(() => {});
   }, []);
@@ -217,9 +235,10 @@ export default function Register() {
                 onClick={() => setVertical(v.key)}
                 style={{ display: "flex", alignItems: "center", gap: 12, textAlign: "left", padding: "12px 14px", borderRadius: 14, cursor: "pointer", border: on ? "none" : "1px solid var(--line)", background: on ? "var(--acc-dim)" : "transparent", boxShadow: on ? "inset 0 0 0 2px var(--acc)" : "none" }}
               >
-                <span style={{ fontSize: 24 }}>{v.emoji}</span>
+                {/* Caja de ancho fijo: el texto de cada rubro arrancaba entre x=97 y x=140 según el emoji. */}
+                <span aria-hidden style={{ fontSize: 24, flex: "0 0 32px", width: 32, textAlign: "center" }}>{v.emoji}</span>
                 <span>
-                  <span style={{ display: "block", fontWeight: 600, fontSize: 14, color: on ? "var(--acc-deep)" : "var(--ink)" }}>{v.label}</span>
+                  <span style={{ display: "block", fontWeight: 600, fontSize: 14, color: on ? "var(--acc-txt)" : "var(--ink)" }}>{v.label}</span>
                   <span className="text-dim" style={{ fontSize: 12 }}>{v.desc}</span>
                 </span>
               </button>
@@ -227,7 +246,7 @@ export default function Register() {
           })}
         </div>
 
-        {error ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 14 }}>{error}</p> : null}
+        {error ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 14 }}>{error}</p> : null}
         <button className="btn-accent" type="submit" disabled={loading} style={{ width: "100%", marginTop: 20, opacity: loading ? 0.6 : 1 }}>
           {loading ? "Creando…" : "Crear cuenta"}
         </button>

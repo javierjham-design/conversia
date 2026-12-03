@@ -115,14 +115,17 @@ export default function Ajustes() {
           bajada="Los datos de tu negocio, cómo se ve el panel y tu cuenta."
           indice={[
             { id: "negocio", label: "Tu negocio" },
+            // Estaba en la pantalla y no en el índice: quien venía a conectar su Pixel no la
+            // encontraba sin bajar entera la página.
+            { id: "medicion", label: "Medición de anuncios" },
             { id: "apariencia", label: "Apariencia" },
             { id: "avisos", label: "Avisos" },
             { id: "perfil", label: "Perfil" },
             { id: "acceso", label: "Acceso" },
           ]}
         />
-        {msg ? <p style={{ color: "var(--ok)", fontSize: 13 }}>{msg}</p> : null}
-        {error ? <p style={{ color: "var(--danger)", fontSize: 13 }}>{error}</p> : null}
+        {msg ? <p style={{ color: "var(--ok-txt)", fontSize: 13 }}>{msg}</p> : null}
+        {error ? <p style={{ color: "var(--danger-txt)", fontSize: 13 }}>{error}</p> : null}
 
         {/* COP 1 — primero el negocio: es el paso bloqueante nº1 del montaje y el checklist
             manda a esta pantalla. La apariencia y el perfil personal van después. */}

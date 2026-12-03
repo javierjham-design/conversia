@@ -9,6 +9,11 @@ import Link from "next/link";
  *
  * Usa los tokens del design system (Nocturna) para respetar claro/oscuro y el acento
  * elegido, igual que el resto del panel. Es un componente de servidor: sin JS.
+ *
+ * Le habla a QUIEN LLEGA, que casi siempre es un visitante (un enlace de un anuncio mal
+ * copiado), no un cliente con cuenta: antes decía "tu cuenta y tus conversaciones están
+ * intactas" y el único botón llevaba a /inicio, o sea al login. Ahora la salida principal es
+ * la portada, y entrar a la cuenta queda como segunda opción.
  */
 export default function NotFound() {
   return (
@@ -19,10 +24,10 @@ export default function NotFound() {
           No encontramos <span className="display-italic">esta página</span>
         </h1>
         <p className="text-dim" style={{ fontSize: 14, lineHeight: 1.5, margin: "0 0 20px" }}>
-          El enlace puede estar roto o la página ya no existe. Tu cuenta y tus conversaciones están intactas.
+          El enlace puede estar roto o la página ya no existe.
         </p>
         <Link
-          href="/inicio"
+          href="/"
           style={{
             display: "inline-block",
             padding: "11px 18px",
@@ -34,8 +39,11 @@ export default function NotFound() {
             textDecoration: "none",
           }}
         >
-          Ir a mi inicio
+          Ir a la portada
         </Link>
+        <p style={{ margin: "16px 0 0", fontSize: 13 }}>
+          <Link href="/inicio" className="text-dim">¿Tienes cuenta? Entra a tu panel</Link>
+        </p>
       </div>
     </main>
   );

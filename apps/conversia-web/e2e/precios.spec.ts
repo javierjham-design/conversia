@@ -178,14 +178,17 @@ test.describe("el tema con el que nace la vitrina", () => {
 
   test("la vitrina nace en CLARO y el panel en Nocturna", async ({ page }) => {
     await sinPreferencia(page);
-    for (const ruta of ["/", "/precios"]) {
+    // TODO el embudo público: portada → precios → registro → login, sin cambiar de piel a mitad
+    // del camino (el formulario de alta salía oscuro y se leía como "me mandaron a otro sitio").
+    for (const ruta of ["/", "/precios", "/registro", "/login"]) {
       await page.goto(ruta);
       expect(await page.evaluate(() => document.documentElement.getAttribute("data-theme")), ruta).toBe("light");
       // `color-scheme` es lo único que entienden los controles NATIVOS: sin él, la pista del
       // deslizador de la calculadora se pinta NEGRA sobre la página clara.
       expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), ruta).toBe("light");
     }
-    await page.goto("/login");
+    // La puerta del super admin ya es panel.
+    await page.goto("/admin/login");
     expect(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))).toBe("dark");
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe("dark");
   });

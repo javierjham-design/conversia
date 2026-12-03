@@ -326,24 +326,30 @@ export * from "./credit-usage.js";
 /**
  * V2-8 — levanta una excepción en la cola de operación (idempotente por dedupeKey abierto).
  * La usan los módulos V2-1…V2-7 (API y worker). `admin` = cliente sin RLS (getAdminPrisma()).
+ *
+ * Devuelve si la excepción QUEDÓ en la cola (creada ahora, o ya había una abierta igual). Los
+ * que la usaban como `void` siguen igual; quien necesita saber si alguien se va a enterar —el
+ * escalamiento de soporte, que le promete una respuesta al dueño— ya no tiene que suponerlo.
  */
 export async function raiseException(
   admin: PrismaClient,
   input: { organizationId: string; type: string; title: string; severity?: "info" | "warning" | "critical"; detail?: string; dedupeKey?: string },
-): Promise<void> {
+): Promise<boolean> {
   try {
     if (input.dedupeKey) {
       const open = await admin.platformException.findFirst({
         where: { organizationId: input.organizationId, type: input.type, dedupeKey: input.dedupeKey, status: { in: ["open", "assigned"] } },
         select: { id: true },
       });
-      if (open) return; // ya hay una abierta igual
+      if (open) return true; // ya hay una abierta igual
     }
     await admin.platformException.create({
       data: { organizationId: input.organizationId, type: input.type, title: input.title, severity: input.severity ?? "warning", detail: input.detail ?? null, dedupeKey: input.dedupeKey ?? null },
     });
+    return true;
   } catch (e) {
     console.error(`✖ raiseException (${input.type}/${input.organizationId}):`, (e as Error).message);
+    return false;
   }
 }
 

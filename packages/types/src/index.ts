@@ -964,6 +964,12 @@ export type AssistantAction =
    * leyó, no lo que mande el navegador.
    */
   | { type: "confirm"; id: string; texto: string }
+  /**
+   * Un caso de soporte: la tarjeta con el CÓDIGO que el dueño tiene que poder leer aunque el
+   * modelo no lo repita en su texto (o aunque la ronda siguiente del modelo falle). `respondido`
+   * marca la respuesta del equipo que llega a su conversación con Convi.
+   */
+  | { type: "ticket"; codigo: string; estado: "abierto" | "respondido"; titulo?: string }
   /** La UI recarga el avance del montaje (tras un cambio que lo mueve). */
   | { type: "checklist_refresh" }
   /** Celebración corta al completar un paso del montaje. */

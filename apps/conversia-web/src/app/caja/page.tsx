@@ -91,11 +91,13 @@ export default function Caja() {
         <EncabezadoSeccion
           ruta="/caja"
           acciones={
-            <button onClick={exportCsv} className="nav-item" style={{ width: "auto", height: 36, padding: "0 12px", border: "1px solid var(--line)", background: "transparent", cursor: "pointer", fontSize: 13 }}>Exportar CSV</button>
+            // «Planilla» y no «CSV»: el dueño no tiene por qué saber qué es un CSV; lo que baja
+            // se abre en Excel o en Google Sheets.
+            <button onClick={exportCsv} className="btn-ghost" title="Descarga los movimientos del mes (se abre en Excel o Google Sheets)" style={{ fontSize: 13 }}>Descargar planilla</button>
           }
         />
-        {error ? <p style={{ color: "var(--danger)", fontSize: 13 }}>{error}</p> : null}
-        {msg ? <p style={{ color: "var(--ok)", fontSize: 13 }}>{msg}</p> : null}
+        {error ? <p style={{ color: "var(--danger-txt)", fontSize: 13 }}>{error}</p> : null}
+        {msg ? <p style={{ color: "var(--ok-txt)", fontSize: 13 }}>{msg}</p> : null}
 
         {s ? (
           <div className="card" style={{ padding: 20, marginBottom: 16 }}>
@@ -114,9 +116,36 @@ export default function Caja() {
           <form onSubmit={addEntry} className="card" style={{ padding: 18 }}>
             <h2 className="display" style={{ fontSize: 17, margin: "0 0 10px" }}>Registrar movimiento</h2>
             <div style={{ display: "flex", gap: 6 }}>
-              {(["ingreso", "egreso"] as const).map((t) => (
-                <button key={t} type="button" onClick={() => setType(t)} style={{ flex: 1, padding: "8px", borderRadius: 10, cursor: "pointer", border: type === t ? "none" : "1px solid var(--line)", background: type === t ? (t === "ingreso" ? "var(--ok)" : "var(--danger)") : "transparent", color: type === t ? "#fff" : "var(--ink-dim)", fontWeight: 600, fontSize: 14 }}>{t === "ingreso" ? "Ingreso" : "Egreso"}</button>
-              ))}
+              {/* El activo iba en BLANCO sobre el verde del semáforo: 1,9:1 en Nocturna y 3,2 en
+                  claro. Ahora va como el resto de los estados del canon (§2: texto + fondo tenue
+                  + borde), con el tono de TEXTO de cada color, que sí se lee en los dos modos. */}
+              {(["ingreso", "egreso"] as const).map((t) => {
+                const activo = type === t;
+                const base = t === "ingreso" ? "var(--ok)" : "var(--danger)";
+                const texto = t === "ingreso" ? "var(--ok-txt)" : "var(--danger-txt)";
+                return (
+                  <button
+                    key={t}
+                    type="button"
+                    aria-pressed={activo}
+                    onClick={() => setType(t)}
+                    style={{
+                      flex: 1,
+                      minHeight: 40,
+                      padding: "8px",
+                      borderRadius: 10,
+                      cursor: "pointer",
+                      border: activo ? `1.5px solid ${base}` : "1px solid var(--line)",
+                      background: activo ? `color-mix(in srgb, ${base} 14%, transparent)` : "transparent",
+                      color: activo ? texto : "var(--ink-dim)",
+                      fontWeight: activo ? 700 : 600,
+                      fontSize: 14,
+                    }}
+                  >
+                    {t === "ingreso" ? "Ingreso" : "Egreso"}
+                  </button>
+                );
+              })}
             </div>
             <label style={{ fontSize: 12, color: "var(--ink-dim)", display: "block", marginTop: 12 }}>Monto (CLP)
               <input style={field} inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="40000" />
@@ -149,13 +178,13 @@ export default function Caja() {
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {day?.entries.map((e) => (
               <div key={e.id} className="card" style={{ padding: 12, display: "flex", alignItems: "center", gap: 12 }}>
-                <span style={{ fontWeight: 700, fontSize: 15, color: e.amount < 0 ? "var(--danger)" : "var(--ok)", minWidth: 96 }}>{clp(e.amount)}</span>
+                <span style={{ fontWeight: 700, fontSize: 15, color: e.amount < 0 ? "var(--danger-txt)" : "var(--ok-txt)", minWidth: 96 }}>{clp(e.amount)}</span>
                 <span style={{ flex: 1, minWidth: 0 }}>
                   <span style={{ fontSize: 13 }}>{e.concept || (e.type === "reversa" ? "Reversa" : e.type)}</span>
                   <br /><span className="text-dim" style={{ fontSize: 11 }}>{METHOD_LABEL[e.method] ?? e.method} · {e.status === "conciliado" ? "conciliado" : "declarado"} · {new Date(e.createdAt).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })}</span>
                 </span>
                 {e.type !== "reversa" ? (
-                  <button onClick={() => reverse(e.id)} title="Reversar" className="text-dim" style={{ border: "none", background: "transparent", cursor: "pointer" }}><RotateCcw size={15} /></button>
+                  <button onClick={() => reverse(e.id)} title="Reversar" aria-label="Reversar este movimiento" className="boton-icono"><RotateCcw size={15} /></button>
                 ) : null}
               </div>
             ))}

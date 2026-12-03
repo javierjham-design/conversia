@@ -37,11 +37,12 @@ export function LegalShell({ title, children }: { title: string; children: React
     <main style={{ minHeight: "100dvh", padding: "clamp(20px, 5vw, 48px) 20px" }}>
       <div style={{ maxWidth: 760, margin: "0 auto" }}>
         <header style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 28 }}>
-          <a href="/crear" className="display" style={{ fontSize: 20, textDecoration: "none", color: "var(--acc-deep)" }}>{LEGAL.marca}</a>
+          {/* El logo lleva a la PORTADA (antes a /crear, y no había ningún enlace a la portada). */}
+          <a href="/" className="display" style={{ fontSize: 20, textDecoration: "none", color: "var(--ink)" }}>{LEGAL.marca}</a>
           <span className="text-dim" style={{ fontSize: 13, marginLeft: "auto" }}>
-            <a href="/legal/terminos" className="text-dim" style={{ textDecoration: "none" }}>Términos</a>
+            <a href="/legal/terminos" className="text-dim" style={{ textDecoration: "none", display: "inline-block", padding: "10px 4px" }}>Términos</a>
             {" · "}
-            <a href="/legal/privacidad" className="text-dim" style={{ textDecoration: "none" }}>Privacidad</a>
+            <a href="/legal/privacidad" className="text-dim" style={{ textDecoration: "none", display: "inline-block", padding: "10px 4px" }}>Privacidad</a>
           </span>
         </header>
         <h1 className="display" style={{ fontSize: "clamp(26px, 5vw, 34px)", margin: "0 0 6px" }}>{title}</h1>
@@ -56,12 +57,14 @@ export function LegalShell({ title, children }: { title: string; children: React
       {/* Tipografía de lectura para los textos legales (hereda tokens Nocturna). */}
       <style>{`
         .legal-body { color: var(--ink); font-size: 15px; line-height: 1.7; }
-        .legal-body h2 { font-size: 18px; margin: 28px 0 8px; }
-        .legal-body h3 { font-size: 15px; margin: 18px 0 6px; }
+        .legal-body h2 { font-size: 18px; margin: 28px 0 8px; font-weight: 650; color: var(--ink); }
+        .legal-body h3 { font-size: 15px; margin: 18px 0 6px; font-weight: 650; color: var(--ink); }
         .legal-body p, .legal-body li { color: var(--ink-dim); }
-        .legal-body ul { padding-left: 20px; margin: 8px 0; }
+        .legal-body ul { padding-left: 20px; margin: 8px 0; list-style: disc; }
+        .legal-body ol { padding-left: 20px; margin: 8px 0; list-style: decimal; }
         .legal-body li { margin: 4px 0; }
-        .legal-body a { color: var(--acc-deep); }
+        .legal-body a { color: color-mix(in srgb, var(--acc-deep) 74%, #000); text-decoration: underline; text-underline-offset: 2px; }
+        [data-theme="dark"] .legal-body a { color: var(--acc); }
         .legal-body strong { color: var(--ink); }
       `}</style>
     </main>

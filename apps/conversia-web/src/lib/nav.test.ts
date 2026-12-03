@@ -118,6 +118,17 @@ describe("pestañas", () => {
     expect(pestanaActiva(undefined, "/caja")).toBeNull();
   });
 
+  it("Cobrar a clientes es una pestaña de CAJA, nunca de Cobros", () => {
+    // «Cobros» es lo que Conversia le cobra al dueño. Cobrarle a SUS clientes es plata del
+    // negocio que entra: si cuelga de Cobros, el dueño mezcla su plan con sus ventas.
+    const caja = SECCIONES.find((s) => s.href === "/caja")!;
+    expect(caja.pestanas?.map((p) => p.href)).toEqual(["/caja", "/caja/cobrar"]);
+    expect(seccionActiva("/caja/cobrar")?.label).toBe("Caja");
+    expect(pestanaActiva(caja.pestanas, "/caja/cobrar")?.label).toBe("Cobrar a clientes");
+    const cobros = SECCIONES.find((s) => s.href === "/cobros")!;
+    expect((cobros.pestanas ?? []).some((p) => /cobrar/i.test(p.label))).toBe(false);
+  });
+
   it("ninguna pestaña se llama igual que un control de su propia pantalla", () => {
     // La Agenda tiene botones de vista Día/Semana/Próximas. Una pestaña "Semana" al lado
     // sería otra cosa con el mismo nombre en la misma pantalla.
@@ -185,8 +196,20 @@ describe("el riel y las pantallas usan la tabla", () => {
     expect(Object.keys(EXENTAS)).toEqual(["/conversaciones"]);
   });
 
+  /**
+   * Las pantallas = cada sección + cada pestaña. Antes la lista era las secciones más
+   * "/agenda/configurar" escrito a mano: una pestaña nueva quedaba fuera del guardián sin que
+   * nadie se enterara. Ahora sale de la tabla, y el primer test comprueba que de verdad las trae.
+   */
+  const PANTALLAS = [...new Set([...SECCIONES.map((s) => s.href), ...SECCIONES.flatMap((s) => (s.pestanas ?? []).map((p) => p.href))])];
+
+  it("la lista de pantallas incluye las pestañas (si no, el guardián no las estaría mirando)", () => {
+    expect(PANTALLAS).toContain("/agenda/configurar");
+    expect(PANTALLAS).toContain("/caja/cobrar");
+  });
+
   it("toda pantalla del panel pone su título desde la tabla", () => {
-    const rutas = [...SECCIONES.map((s) => s.href), "/agenda/configurar"].filter((h) => !(h in EXENTAS));
+    const rutas = PANTALLAS.filter((h) => !(h in EXENTAS));
     for (const href of rutas) {
       const src = leer(`app${href}/page.tsx`);
       expect(src, `${href} no usa EncabezadoSeccion`).toContain("EncabezadoSeccion");
@@ -197,7 +220,7 @@ describe("el riel y las pantallas usan la tabla", () => {
   it("ninguna pantalla del panel escribe su título a mano", () => {
     // Un `<h1>` escrito a mano es exactamente cómo el menú decía "Mi página" y la pantalla
     // "Tu página web". El título lo pone el componente; acá no debe quedar ninguno.
-    for (const href of [...SECCIONES.map((s) => s.href), "/agenda/configurar"]) {
+    for (const href of PANTALLAS) {
       if (href in EXENTAS) continue;
       const src = leer(`app${href}/page.tsx`);
       expect(src, `${href} todavía tiene un <h1> propio`).not.toMatch(/<h1/);

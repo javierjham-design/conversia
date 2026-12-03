@@ -77,7 +77,7 @@ export default function MiniSitio() {
           </div>
         ) : null}
         {err ? (
-          <div className="card" style={{ padding: 13, marginBottom: 16, fontSize: 14, color: "var(--warn)" }}>{err}</div>
+          <div className="card" style={{ padding: 13, marginBottom: 16, fontSize: 14, color: "var(--warn-txt)" }}>{err}</div>
         ) : null}
 
         {!cfg && !err ? (
@@ -87,10 +87,10 @@ export default function MiniSitio() {
             {/* Estado + enlace */}
             <div className="card" style={{ padding: 18, marginBottom: 16 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                <span style={{ width: 42, height: 42, borderRadius: 12, background: "var(--acc-dim)", color: "var(--acc-deep)", display: "grid", placeItems: "center", flexShrink: 0 }}><Globe size={20} /></span>
+                <span style={{ width: 42, height: 42, borderRadius: 12, background: "var(--acc-dim)", color: "var(--acc-txt)", display: "grid", placeItems: "center", flexShrink: 0 }}><Globe size={20} /></span>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <p style={{ margin: 0, fontWeight: 600, fontSize: 15 }}>{cfg.enabled ? "Tu página está publicada" : "Tu página no está publicada"}</p>
-                  <a href={appPath} target="_blank" rel="noreferrer" style={{ margin: "2px 0 0", fontSize: 13, color: "var(--acc-deep)", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  <a href={appPath} target="_blank" rel="noreferrer" style={{ margin: "2px 0 0", fontSize: 13, color: "var(--acc-txt)", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 5 }}>
                     {publicUrl} <ExternalLink size={13} />
                   </a>
                 </div>
@@ -99,7 +99,7 @@ export default function MiniSitio() {
                 </button>
               </div>
               {!cfg.derived.whatsappConnected && !cfg.whatsapp ? (
-                <p className="text-dim" style={{ margin: "12px 0 0", fontSize: 12.5 }}>Aún no tienes un WhatsApp conectado: conéctalo en <a href="/canales" style={{ color: "var(--acc-deep)" }}>Canales</a> o escribe un número abajo para que el botón funcione.</p>
+                <p className="text-dim" style={{ margin: "12px 0 0", fontSize: 12.5 }}>Aún no tienes un WhatsApp conectado: conéctalo en <a href="/canales" style={{ color: "var(--acc-txt)" }}>Canales</a> o escribe un número abajo para que el botón funcione.</p>
               ) : null}
             </div>
 

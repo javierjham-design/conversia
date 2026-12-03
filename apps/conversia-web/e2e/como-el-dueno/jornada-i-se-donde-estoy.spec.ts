@@ -180,7 +180,7 @@ test.describe("Jornada I — sé en qué menú estoy", () => {
     expect(
       await page.locator("nav.indice a").evaluateAll((as) => as.map((a) => a.getAttribute("href") ?? "")),
       "cambiaron los atajos del índice de /ajustes",
-    ).toEqual(["#negocio", "#apariencia", "#avisos", "#perfil", "#acceso"]);
+    ).toEqual(["#negocio", "#medicion", "#apariencia", "#avisos", "#perfil", "#acceso"]);
   });
 
   test("el logo vuelve al inicio y la campana lleva a lo que anuncia", async ({ page, request }) => {
@@ -195,11 +195,14 @@ test.describe("Jornada I — sé en qué menú estoy", () => {
       await page.goto("/inicio", { waitUntil: "domcontentloaded" });
     }
 
-    // La campana era un botón sin onClick: el punto de aviso invitaba a apretar algo que no
-    // hacía nada. Ahora es un enlace a las conversaciones, que es lo que el punto anuncia.
-    // El nombre accesible siempre habla de "conversaciones que te esperan" para no chocar con
-    // el ítem "Conversaciones" del menú, que es otra cosa.
-    const campana = page.getByRole("link", { name: /conversaciones .*te esperan/i });
-    await expect(campana).toHaveAttribute("href", "/conversaciones");
+    // La campana fue primero un botón sin onClick y después un enlace a Conversaciones; los
+    // avisos del panel (saldo, un cliente esperando a una persona, la respuesta del equipo a un
+    // caso) no tenían dónde verse. Ahora ABRE la lista de avisos, y las conversaciones que esperan
+    // van arriba de esa lista con su enlace. Su nombre accesible empieza por "Avisos" (o "N avisos
+    // sin leer") para no chocar con el ítem "Conversaciones" del menú.
+    const campana = page.getByRole("button", { name: /avisos/i }).first();
+    await expect(campana).toBeVisible();
+    await campana.click();
+    await expect(page.getByRole("dialog", { name: "Avisos" })).toBeVisible();
   });
 });

@@ -130,11 +130,15 @@ export default function Crear() {
     <main style={{ minHeight: "100dvh", display: "flex", flexDirection: "column", alignItems: "center", padding: "32px 18px 60px" }}>
       <div style={{ width: "100%", maxWidth: 560 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center", marginBottom: 6 }}>
-          <Sparkles size={18} style={{ color: "var(--acc)" }} />
-          <span className="text-dim" style={{ fontSize: 13, letterSpacing: 0.3 }}>Conversia</span>
+          {/* El nombre lleva a la portada: la página no tenía cabecera ni pie, y quien llegaba de
+              un anuncio no tenía cómo volver ni ver los precios. */}
+          <a href="/" style={{ display: "inline-flex", alignItems: "center", gap: 8, textDecoration: "none", padding: "8px 4px" }}>
+            <Sparkles size={18} style={{ color: "var(--acc)" }} />
+            <span className="text-dim" style={{ fontSize: 13, letterSpacing: 0.3 }}>Conversia</span>
+          </a>
         </div>
         <h1 className="display" style={{ fontSize: 30, textAlign: "center", margin: "0 0 8px", lineHeight: 1.15 }}>
-          Tu recepcionista IA, <span style={{ color: "var(--acc-deep)" }}>armado solo</span>
+          Tu recepcionista IA, <span style={{ color: "var(--acc-txt)" }}>armado solo</span>
         </h1>
         <p className="text-dim" style={{ textAlign: "center", fontSize: 15, margin: "0 0 24px" }}>Pruébalo en 60 segundos. Sin cuenta, sin tarjeta.</p>
 
@@ -170,7 +174,7 @@ export default function Crear() {
               ) : null}
               {verticals.length === 0 && !verticalsError ? <span className="text-dim" style={{ fontSize: 13 }}>Cargando rubros…</span> : null}
               {verticalsError ? (
-                <span style={{ fontSize: 13, color: "var(--danger)" }}>
+                <span style={{ fontSize: 13, color: "var(--danger-txt)" }}>
                   No pudimos cargar los rubros.{" "}
                   <button onClick={loadVerticals} style={{ background: "none", border: "none", color: "var(--acc)", cursor: "pointer", fontSize: 13, padding: 0, textDecoration: "underline" }}>Reintentar</button>
                 </span>
@@ -196,9 +200,12 @@ export default function Crear() {
                 style={field}
                 data-testid="crear-correo"
               />
-              <span style={{ display: "block", fontSize: 12, marginTop: 4 }}>Te mando tu asistente para que no lo pierdas.</span>
+              <span style={{ display: "block", fontSize: 12, marginTop: 4 }}>
+                Te mandamos tu asistente para que no lo pierdas. Lo usamos solo para eso: ver la{" "}
+                <a href="/legal/privacidad" style={{ color: "inherit", textDecoration: "underline" }}>política de privacidad</a>.
+              </span>
             </label>
-            {err ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
+            {err ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
             <button className="btn-accent" onClick={createDraft} style={{ width: "100%", marginTop: 20, padding: "13px", fontSize: 15, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
               Crear mi asistente <ArrowRight size={18} />
             </button>
@@ -211,7 +218,7 @@ export default function Crear() {
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               {steps.map((s, i) => (
                 <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, opacity: i <= stepIdx ? 1 : 0.35, transition: "opacity .3s" }}>
-                  <span style={{ width: 20, height: 20, borderRadius: "50%", display: "grid", placeItems: "center", background: i < stepIdx ? "var(--ok)" : "var(--acc-dim)", color: i < stepIdx ? "#fff" : "var(--acc-deep)", fontSize: 12, flexShrink: 0 }}>{i < stepIdx ? "✓" : i + 1}</span>
+                  <span style={{ width: 20, height: 20, borderRadius: "50%", display: "grid", placeItems: "center", background: i < stepIdx ? "var(--ok)" : "var(--acc-dim)", color: i < stepIdx ? "#fff" : "var(--acc-txt)", fontSize: 12, flexShrink: 0 }}>{i < stepIdx ? "✓" : i + 1}</span>
                   <span style={{ fontSize: 14 }}>{s}</span>
                 </div>
               ))}
@@ -224,7 +231,7 @@ export default function Crear() {
           <div>
             <div className="card" style={{ padding: 0, overflow: "hidden" }}>
               <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--hairline)", display: "flex", alignItems: "center", gap: 10, background: "var(--surface-solid)" }}>
-                <span style={{ width: 36, height: 36, borderRadius: "50%", background: "var(--acc-dim)", color: "var(--acc-deep)", display: "grid", placeItems: "center", fontWeight: 700 }}>{name.slice(0, 1).toUpperCase()}</span>
+                <span style={{ width: 36, height: 36, borderRadius: "50%", background: "var(--acc-dim)", color: "var(--acc-txt)", display: "grid", placeItems: "center", fontWeight: 700 }}>{name.slice(0, 1).toUpperCase()}</span>
                 <div>
                   <b style={{ fontSize: 14, display: "block" }}>{name}</b>
                   <span className="text-dim" style={{ fontSize: 11 }}>Demo · asistente de {verticalName}</span>
@@ -248,6 +255,15 @@ export default function Crear() {
             </a>
           </div>
         ) : null}
+        <p className="text-dim" style={{ textAlign: "center", fontSize: 12, marginTop: 28 }}>
+          <a href="/" style={{ color: "inherit", padding: "10px 6px", display: "inline-block" }}>Portada</a>
+          {" · "}
+          <a href="/precios" style={{ color: "inherit", padding: "10px 6px", display: "inline-block" }}>Precios</a>
+          {" · "}
+          <a href="/legal/terminos" style={{ color: "inherit", padding: "10px 6px", display: "inline-block" }}>Términos</a>
+          {" · "}
+          <a href="/legal/privacidad" style={{ color: "inherit", padding: "10px 6px", display: "inline-block" }}>Privacidad</a>
+        </p>
       </div>
     </main>
   );

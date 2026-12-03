@@ -21,6 +21,8 @@ export type AssistantAction =
   // E2.d - confirmar en el chat lo que cuesta dinero o borra datos. Solo viajan el id y el
   // TEXTO: los argumentos quedan en el servidor, asi que lo que se ejecuta es lo que se leyo.
   | { type: "confirm"; id: string; texto: string }
+  // M2 — la tarjeta de un caso de soporte, con su código. `respondido` = la respuesta del equipo.
+  | { type: "ticket"; codigo: string; estado: "abierto" | "respondido"; titulo?: string }
   | { type: "checklist_refresh" }
   | { type: "celebrate"; step: string };
 

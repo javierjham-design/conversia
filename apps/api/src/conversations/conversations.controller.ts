@@ -151,6 +151,47 @@ export function buildViewWhere(
   };
 }
 
+/**
+ * CONVERSACIONES QUE ESPERAN RESPUESTA: abiertas (o pendientes) cuyo último mensaje que el
+ * cliente VE es del cliente.
+ *
+ * Existe porque «Hoy» contaba solo las de estado `PENDING`, y una conversación queda `OPEN`
+ * aunque nadie le conteste: con tres clientes escribiendo y ningún asistente publicado, la
+ * pantalla decía «Tu asistente está al día. Nada pendiente». `unreadCount` tampoco sirve: se
+ * pone en cero con solo ABRIR el chat, sin responder nada.
+ *
+ * Qué NO cuenta como respuesta, porque el cliente no lo recibió: una nota interna, una
+ * sugerencia del copiloto sin aprobar (`SUGGESTED`) y un envío que falló (`FAILED`). Y qué no
+ * cuenta como mensaje del cliente: una reacción (👍 a lo que se le dijo no espera nada) y las
+ * tarjetas de sistema. Lo vigila `test/conversaciones-esperando.spec.ts`.
+ *
+ * El `organization_id` va explícito y no se confía en el RLS de `withTenant`: con el
+ * superusuario en `DATABASE_URL` el RLS no filtra nada y no avisa.
+ */
+export async function idsEsperandoRespuesta(
+  tx: { $queryRaw: <T>(strings: TemplateStringsArray, ...values: unknown[]) => Promise<T> },
+  organizationId: string,
+): Promise<string[]> {
+  const filas = await tx.$queryRaw<{ id: string }[]>`
+    SELECT c.id
+    FROM conversations c
+    CROSS JOIN LATERAL (
+      SELECT m.direction
+      FROM messages m
+      WHERE m.organization_id = c.organization_id
+        AND m.conversation_id = c.id
+        AND m.visibility = 'PUBLIC'
+        AND m.status NOT IN ('SUGGESTED', 'FAILED')
+        AND m.type NOT IN ('SYSTEM', 'NOTE', 'REACTION')
+      ORDER BY m.created_at DESC
+      LIMIT 1
+    ) ultimo
+    WHERE c.organization_id = ${organizationId}
+      AND c.status <> 'CLOSED'
+      AND ultimo.direction = 'INBOUND'`;
+  return filas.map((f) => f.id);
+}
+
 @Controller("conversations")
 export class ConversationsController {
   constructor(
@@ -179,9 +220,13 @@ export class ConversationsController {
     @Query("view") viewId?: string,
     @Query("order") order?: string,
     @Query("cursor") cursor?: string,
+    /** `1` = solo las que esperan respuesta (ver `idsEsperandoRespuesta`). Va AL FINAL: los
+     *  parámetros son posicionales y los tests llaman `list()` a mano. */
+    @Query("waiting") waiting?: string,
   ) {
     const ctx = requireContext();
     return this.prisma.withTenant(ctx.organizationId, async (tx) => {
+      const esperando = waiting === "1" ? await idsEsperandoRespuesta(tx, ctx.organizationId) : null;
       // Bandeja guardada: su definición manda; los params sueltos la complementan.
       let viewDef: InboxViewDefinition = {};
       if (viewId) {
@@ -233,6 +278,8 @@ export class ConversationsController {
         ...(agentId ? { activeAgentId: agentId, aiEnabled: true } : {}),
         ...(teamId ? { assignedTeamId: teamId } : {}),
         ...(unanswered === "1" ? { unreadCount: { gt: 0 } } : {}),
+        // Lista VACÍA si no hay ninguna: `in: []` no trae nada, que es la respuesta correcta.
+        ...(esperando ? { id: { in: esperando } } : {}),
         ...(stage
           ? { contact: { leads: { some: { status: { code: stage } } }, blocked: false } }
           : blocked === "1"

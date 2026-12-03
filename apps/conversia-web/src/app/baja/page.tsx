@@ -47,7 +47,7 @@ export default async function Baja({ searchParams }: { searchParams: Promise<{ o
           </p>
         )}
         <p style={{ marginTop: 20 }}>
-          <a href="/" style={{ color: "var(--acc-deep)", fontSize: 14 }}>Ir a Conversia</a>
+          <a href="/" style={{ color: "var(--acc-txt)", fontSize: 14 }}>Ir a Conversia</a>
         </p>
       </div>
     </main>

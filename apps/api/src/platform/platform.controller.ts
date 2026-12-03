@@ -73,6 +73,9 @@ import { signAppToken } from "../auth/jwt";
 import { PlatformGuard, assertConversiaBrand, assertTubotBrand, type PlatformRequest } from "./platform.guard";
 import { isFullPlatformAdmin } from "./platform-policy";
 import { getRailwayInfra } from "./railway-metrics";
+import { ordenarExcepciones } from "./orden-excepciones";
+import { cerrarAvisoDeTicket, esperaAlEquipo, ordenarPorActividad, ultimaActividad } from "../organizations/soporte-tickets";
+import { entregarRespuestaDelEquipo } from "../assistant/respuesta-del-equipo";
 import { randomBytes } from "node:crypto";
 import * as bcryptMod from "bcryptjs";
 
@@ -193,10 +196,14 @@ export class PlatformController {
     const orgIds = await this.brandOrgIds(req);
     const where: Record<string, unknown> = { organizationId: { in: orgIds } };
     where.status = status && status !== "all" ? status : { in: ["open", "assigned"] };
-    const rows = await this.prisma.admin.platformException.findMany({ where, orderBy: [{ severity: "desc" }, { createdAt: "desc" }], take: 200 });
+    // El orden por gravedad se hace ACÁ y no en la base: `severity` es texto, y ordenado
+    // alfabéticamente al revés queda warning > info > critical — lo crítico iba AL FINAL.
+    const filas = await this.prisma.admin.platformException.findMany({ where, orderBy: { createdAt: "desc" }, take: 200 });
+    const rows = ordenarExcepciones(filas);
     const orgs = await this.prisma.admin.organization.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.organizationId))] } }, select: { id: true, name: true } });
     const nameById = new Map(orgs.map((o) => [o.id, o.name]));
-    return rows.map((r) => ({ id: r.id, organizationId: r.organizationId, orgName: nameById.get(r.organizationId) ?? null, type: r.type, severity: r.severity, title: r.title, detail: r.detail, status: r.status, assignedToId: r.assignedToId, createdAt: r.createdAt }));
+    // `dedupeKey` viaja para poder enlazar la excepción con lo que la causó (el ticket de soporte).
+    return rows.map((r) => ({ id: r.id, organizationId: r.organizationId, orgName: nameById.get(r.organizationId) ?? null, type: r.type, severity: r.severity, title: r.title, detail: r.detail, status: r.status, assignedToId: r.assignedToId, dedupeKey: r.dedupeKey, createdAt: r.createdAt }));
   }
 
   /** Conteo de excepciones abiertas (badge de la consola). */
@@ -1927,10 +1934,13 @@ export class PlatformController {
         : status === "all"
           ? brandWhere
           : { ...brandWhere, status: "open" };
-    const [tickets, openCount] = await Promise.all([
-      this.prisma.admin.supportTicket.findMany({ where, orderBy: { createdAt: "desc" }, take: 200 }),
+    const [recientes, openCount] = await Promise.all([
+      this.prisma.admin.supportTicket.findMany({ where, orderBy: { createdAt: "desc" }, take: 300 }),
       this.prisma.admin.supportTicket.count({ where: { ...brandWhere, status: "open" } }),
     ]);
+    // Por ÚLTIMA ACTIVIDAD, no por creación: un dueño que vuelve a escalar sobre su caso de la
+    // semana pasada tiene que aparecer arriba, no enterrado debajo de todo lo creado después.
+    const tickets = ordenarPorActividad(recientes).slice(0, 200);
     const orgIds = [...new Set(tickets.map((t) => t.organizationId))];
     const userIds = tickets.map((t) => t.userId).filter(Boolean) as string[];
     const [orgs, users] = await Promise.all([
@@ -1943,6 +1953,9 @@ export class PlatformController {
       openCount,
       tickets: tickets.map((t) => ({
         id: t.id,
+        // El CÓDIGO es lo que el cliente tiene en la mano («mi caso es el CV-…»): sin él en la
+        // lista, buscar su ticket era abrir uno por uno.
+        code: t.code,
         org: orgName.get(t.organizationId) ?? t.organizationId,
         user: t.userId ? userName.get(t.userId) ?? null : null,
         email: t.email,
@@ -1950,6 +1963,10 @@ export class PlatformController {
         message: t.message,
         url: t.url,
         status: t.status,
+        // De dónde vino: Convi lo escaló (asunto «Convi · …») o lo escribió en el formulario.
+        origen: (t.subject ?? "").startsWith("Convi · ") ? "convi" : "formulario",
+        esperaAlEquipo: esperaAlEquipo(t),
+        lastActivityAt: ultimaActividad(t),
         createdAt: t.createdAt,
         resolvedAt: t.resolvedAt,
       })),
@@ -1971,6 +1988,8 @@ export class PlatformController {
       where: { id },
       data: { status: parsed.data.status, resolvedAt: parsed.data.status === "resolved" ? new Date() : null },
     });
+    // Resuelto = ya nadie espera: la alarma de la cola de excepciones se apaga con él.
+    if (parsed.data.status === "resolved") await cerrarAvisoDeTicket(this.prisma.admin, ticket.organizationId, id, "Ticket marcado como resuelto");
     return { ok: true, status: t.status };
   }
 
@@ -1987,18 +2006,39 @@ export class PlatformController {
     return { ...t, organizationName: org?.name ?? t.organizationId, clientContext };
   }
 
-  /** El equipo responde el ticket: agrega su mensaje al hilo (lo ve el cliente en el widget). */
+  /**
+   * El equipo responde el ticket.
+   *
+   * A2 — antes la respuesta SOLO se agregaba al hilo del ticket, y el panel de Conversia nunca
+   * lee ese hilo: el dueño no la veía jamás, aunque Convi le había prometido «te respondo por acá
+   * mismo». Ahora además se entrega en su conversación con Convi, en su campana y por correo, y
+   * la consola recibe POR DÓNDE salió (`entrega`) para no volver a suponerlo.
+   */
   @Post("support/:id/reply")
   async supportReply(@Param("id") id: string, @Body() body: unknown, @Req() req: PlatformRequest) {
     const parsed = z.object({ body: z.string().trim().min(1).max(4000) }).safeParse(body);
     if (!parsed.success) throw new BadRequestException("Mensaje requerido");
-    const t = await this.prisma.admin.supportTicket.findUnique({ where: { id }, select: { organizationId: true, thread: true } });
+    const t = await this.prisma.admin.supportTicket.findUnique({
+      where: { id },
+      select: { organizationId: true, thread: true, userId: true, email: true, code: true },
+    });
     if (!t) throw new NotFoundException("Ticket no encontrado");
     await this.assertOrgBrand(req, t.organizationId);
     const thread = [...((t.thread as unknown as { author: string; body: string; at: string }[]) ?? []), { author: "team", body: parsed.data.body, at: new Date().toISOString() }];
     await this.prisma.admin.supportTicket.update({ where: { id }, data: { thread: thread as object, status: "open" } });
     await this.audit(req, "platform.support.reply", "support_ticket", id);
-    return { ok: true };
+    // Ya respondió alguien: la alarma de la cola deja de sonar. Si el cliente vuelve a escribir
+    // en su caso, Convi la vuelve a levantar.
+    await cerrarAvisoDeTicket(this.prisma.admin, t.organizationId, id, "El equipo respondió el ticket");
+    const entrega = await entregarRespuestaDelEquipo(
+      { prisma: this.prisma, notificar: (job) => this.queues.notify(job) },
+      { id, organizationId: t.organizationId, userId: t.userId, email: t.email, code: t.code },
+      parsed.data.body,
+    ).catch((e) => {
+      console.error(`✖ Soporte: no se pudo entregar la respuesta del ticket ${id} (${(e as Error).message?.slice(0, 160)})`);
+      return { enLaConversacion: false, aviso: false, correo: false, motivo: "Error al entregar; revisa el log del api." };
+    });
+    return { ok: true, entrega };
   }
 
   // --------------------------- Demos / CRM ---------------------------

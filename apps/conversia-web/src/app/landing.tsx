@@ -8,6 +8,7 @@ import { Cabecera } from "@/components/publico/Cabecera";
 import { Pie } from "@/components/publico/Pie";
 import { GraficaPlanes } from "@/components/publico/GraficaPlanes";
 import { clp, usarPrecios, type CatalogoInicial } from "@/lib/usar-precios";
+import { porMesQueSePuedeAnunciar } from "@/lib/precios-nucleo";
 
 /**
  * LANDING PÚBLICA de Conversia (apex conversia.cl). La ve CUALQUIERA, con sesión o sin ella.
@@ -32,7 +33,9 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
   // `inicial` es el catálogo que ya leyó el servidor, así que el precio sale en el HTML y no
   // un instante después. `basePrice` es `null` cuando NO se pudo confirmar: en ese caso no se
   // muestra ningún precio (ver `precios-nucleo.ts`).
-  const { esCreditos, unidad, basePrice, baseName, baseIncluded, pruebaGratis, porConversacion, packs, planes, conv, aprox, destacado } = usarPrecios(inicial);
+  const { esCreditos, unidad, basePrice, baseName, baseIncluded, pruebaGratis, porConversacion, packs, planes, resp, aprox, destacado } = usarPrecios(inicial);
+  // El mes a mes: el plan de período más corto que no es el destacado (el Mensual en v3).
+  const mesAMes = [...planes].filter((x) => x.code !== destacado?.code).sort((a, b) => a.periodDays - b.periodDays)[0] ?? null;
 
   return (
     <div className="lp">
@@ -193,12 +196,17 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
             ? "Una respuesta normal de tu asistente es 1 crédito. Las más largas, o las que tienen que buscar en tu información, cuestan algo más."
             : "Una conversación es toda la atención a un cliente dentro de 24 horas — da igual cuántos mensajes se envíen."}
         />
+        {/* LA FILA DE PRECIOS cuenta lo MISMO que el hero y que /precios: el plan destacado es el
+            del catálogo (el Trimestral) y al lado va el mes a mes. Antes la portada destacaba el
+            Mensual como "El plan principal" mientras el hero vendía el trimestral y /precios lo
+            marcaba "Más conveniente" (revisión del 3-dic-2026), y la tercera tarjeta —"Recarga",
+            "+ créditos"— se leía como el precio de un plan. Las recargas viven en /precios. */}
         <div className="lp-price-grid">
           <div className="lp-price card">
             <span className="lp-price-tag lp-price-tag-free"><Gift size={14} /> Para empezar</span>
             <h3 className="display">Gratis</h3>
             <p className="lp-price-amount display">{pruebaGratis} <span>{unidad}</span></p>
-            {esCreditos ? <p className="lp-price-note">≈ {conv(pruebaGratis).toLocaleString("es-CL")} conversaciones, según cuánto conversen tus clientes.</p> : null}
+            {esCreditos ? <p className="lp-price-note">≈ {resp(pruebaGratis).toLocaleString("es-CL")} respuestas de tu asistente, sin límite de clientes.</p> : null}
             <p className="lp-price-note">Sin tarjeta. Pruébalo con clientes reales.</p>
             <ul className="lp-check">
               <li><Check size={15} /> Tu asistente completo</li>
@@ -208,85 +216,74 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
             <a href="/crear" className="lp-ghost lp-ghost-lg lp-full">Empezar gratis</a>
           </div>
 
-          <div className="lp-price card lp-price-feat">
-            {/* M0 — era "El más elegido": no tenemos con qué sostenerlo y el dueño lo prohibió.
-                "El plan principal" es un hecho del catálogo (`esPlanBase: true`). */}
-            <span className="lp-price-tag"><Sparkles size={14} /> El plan principal</span>
-            {/* El nombre del plan es un dato del catálogo. Escrito a mano decía «Base», que
-                es como se llamaba antes de v3: la portada vendía un «plan Base» y el
-                checkout, `/precios` y el correo de cobro hablaban del «Mensual». Sin
-                catálogo confirmado la tarjeta ya dice «Consulta el precio», así que un
-                rótulo genérico es lo honesto. */}
-            <h3 className="display">{baseName ?? "El plan"}</h3>
-            {/* Sin catálogo confirmado la tarjeta queda sin cifra, no con una inventada. */}
-            {basePrice ? <p className="lp-price-amount display">{basePrice}<span>/mes</span></p> : <p className="lp-price-amount display lp-price-sin-dato">Consulta el precio</p>}
-            {/* El adjetivo CONCUERDA con la unidad: la frase estaba escrita para "créditos
-                incluidos" y con el catálogo de conversaciones activo quedaba "conversaciones
-                incluidos". M2 copia esta tarjeta a cuatro páginas de rubro, así que el
-                ternario va acá y no en cada una. */}
-            {baseIncluded !== null ? (
-              <p className="lp-price-note">{baseIncluded.toLocaleString("es-CL")} {unidad} {esCreditos ? "incluidos" : "incluidas"} al mes{aprox(baseIncluded)}{esCreditos ? " · IVA incluido" : ""}.</p>
-            ) : (
-              <p className="lp-price-note">Escríbenos y te confirmamos el plan vigente.</p>
-            )}
-            <ul className="lp-check">
-              <li><Check size={15} /> Todo lo de la prueba</li>
-              {/* M0 — se cayó "Multicanal (WhatsApp, IG, Messenger)": Conversia conecta solo
-                  WhatsApp en autoservicio. Ver la tarjeta de Funciones. */}
-              <li><Check size={15} /> Plantillas y cobros por WhatsApp</li>
-              <li><Check size={15} /> El bot nunca queda mudo por saldo</li>
-            </ul>
-            <a href="/crear" className="lp-btn lp-full">Crear mi asistente</a>
-          </div>
+          {destacado ? (
+            <div className="lp-price card lp-price-feat">
+              <span className="lp-price-tag"><Sparkles size={14} /> Más conveniente</span>
+              <h3 className="display">{destacado.name}</h3>
+              <p className="lp-price-amount display">{destacado.precio}<span> / {destacado.periodDays} días</span></p>
+              <p className="lp-price-note">
+                {porMesQueSePuedeAnunciar(destacado) ?? `${destacado.porMes} al mes`}
+                {destacado.ahorroVsMensual ? ` · ahorras ${clp(destacado.ahorroVsMensual)} frente a pagar mes a mes` : ""}
+                {esCreditos ? " · IVA incluido" : ""}.
+              </p>
+              <ul className="lp-check">
+                {destacado.creditos ? (
+                  <li><Check size={15} /> {destacado.creditos.toLocaleString("es-CL")} créditos · ≈ {(destacado.respuestas ?? 0).toLocaleString("es-CL")} respuestas</li>
+                ) : null}
+                <li><Check size={15} /> Clientes y contactos sin límite</li>
+                <li><Check size={15} /> Te avisamos antes de que se acabe el saldo</li>
+              </ul>
+              <a href="/precios" className="lp-btn lp-btn-lg lp-full">Ver planes y pagar</a>
+            </div>
+          ) : (
+            <div className="lp-price card lp-price-feat">
+              <span className="lp-price-tag"><Sparkles size={14} /> El plan</span>
+              {/* Sin catálogo confirmado la tarjeta queda sin cifra, no con una inventada. */}
+              <h3 className="display">{baseName ?? "El plan"}</h3>
+              {basePrice ? <p className="lp-price-amount display">{basePrice}<span>/mes</span></p> : <p className="lp-price-amount display lp-price-sin-dato">Consulta el precio</p>}
+              {baseIncluded !== null ? (
+                <p className="lp-price-note">{baseIncluded.toLocaleString("es-CL")} {unidad} {esCreditos ? "incluidos" : "incluidas"} al mes{aprox(baseIncluded)}{esCreditos ? " · IVA incluido" : ""}.</p>
+              ) : (
+                <p className="lp-price-note">Escríbenos y te confirmamos el plan vigente.</p>
+              )}
+              <ul className="lp-check">
+                <li><Check size={15} /> Todo lo de la prueba</li>
+                <li><Check size={15} /> Clientes y contactos sin límite</li>
+                <li><Check size={15} /> Te avisamos antes de que se acabe el saldo</li>
+              </ul>
+              <a href="/crear" className="lp-btn lp-btn-lg lp-full">Crear mi asistente</a>
+            </div>
+          )}
 
-          <div className="lp-price card">
-            <span className="lp-price-tag"><Zap size={14} /> Cuando creces</span>
-            <h3 className="display">{esCreditos ? "Recarga" : "Packs"}</h3>
-            <p className="lp-price-amount display">+ {unidad}</p>
-            <p className="lp-price-note">Suma cuando lo necesites. No vencen pronto{esCreditos ? " · IVA incluido" : ""}.</p>
-            {/* v3 — la portada es el resumen; el detalle (qué incluye cada plan, la recarga de
-                cada uno y las preguntas) vive en `/precios`, que antes era un 404 al que ya
-                enlazaban el bot vendedor y el texto de consentimiento. */}
-            <p className="lp-price-note" style={{ marginTop: 10 }}>
-              <a href="/precios">Ver todos los planes y qué incluye cada uno</a>
-            </p>
-            <ul className="lp-check">
-              {/* Los packs los manda el servidor con su bono YA CALCULADO desde el precio y
-                  los créditos: un bono escrito a mano se desincroniza del precio en la primera
-                  edición y la página pasa a prometer un extra que el pack no da. El respaldo
-                  (cuando la llamada no llega) vive en `@/lib/precios-respaldo` y lo compara un
-                  test contra el catálogo. */}
-              {/* v3 — cada recarga va CON SU PLAN. Las tres son de 400 créditos y dos valen
-                  lo mismo, así que la lista salía con dos filas idénticas una sobre otra y
-                  una tercera más barata sin decir por qué: se lee como un error de la página.
-                  Nombrando el plan, la misma lista es el argumento del trimestral. */}
-              {planes.length
-                ? planes
-                    .filter((x) => x.recarga)
-                    .map((x) => (
-                      <li key={x.code}>
-                        <Check size={15} /> Plan {x.name}: {x.recarga!.credits.toLocaleString("es-CL")} {unidad} ·{" "}
-                        {clp(x.recarga!.priceClp)}
-                      </li>
-                    ))
-                : packs.map((p) => (
-                <li key={p.code}>
-                  <Check size={15} /> {p.credits.toLocaleString("es-CL")} {unidad}{aprox(p.credits)} · {clp(p.priceClp)}
-                  {esCreditos && (p.bonoPct ?? 0) > 0 ? <strong className="lp-bono"> +{p.bonoPct}% extra</strong> : null}
-                  {/* M0 — "Más elegido" era una afirmación de popularidad sin dato detrás: pasa
-                      a "Recomendado", que es una recomendación NUESTRA y no un hecho sobre el
-                      mundo. "Mejor precio por crédito" SE QUEDA: es comprobable y hay un test
-                      en `precios-respaldo.test.ts` que verifica que de verdad lo sea. */}
-                  {/* v3 — ya no hay packs de volumen que comparar: las tres recargas son de 400
-                      créditos y lo único que cambia es su precio según el plan. Un cartel de
-                      «mejor precio por crédito» sobre filas de 400 créditos mandaría al cliente
-                      a cambiar de PLAN creyendo que cambia de pack. */}
-                </li>
-              ))}
-            </ul>
-            <a href="/crear" className="lp-ghost lp-ghost-lg lp-full">Empezar gratis</a>
-          </div>
+          {mesAMes ? (
+            <div className="lp-price card">
+              <span className="lp-price-tag lp-price-tag-plain">Mes a mes</span>
+              <h3 className="display">{mesAMes.name}</h3>
+              <p className="lp-price-amount display">{mesAMes.precio}<span> / {mesAMes.periodDays} días</span></p>
+              <p className="lp-price-note">Sin compromiso más largo{esCreditos ? " · IVA incluido" : ""}.</p>
+              <ul className="lp-check">
+                {mesAMes.creditos ? (
+                  <li><Check size={15} /> {mesAMes.creditos.toLocaleString("es-CL")} créditos · ≈ {(mesAMes.respuestas ?? 0).toLocaleString("es-CL")} respuestas</li>
+                ) : null}
+                <li><Check size={15} /> Clientes y contactos sin límite</li>
+                <li><Check size={15} /> Sin contrato: lo cancelas cuando quieras</li>
+              </ul>
+              <a href="/precios" className="lp-ghost lp-ghost-lg lp-full">Comparar los planes</a>
+            </div>
+          ) : (
+            <div className="lp-price card">
+              <span className="lp-price-tag lp-price-tag-plain">Todos los planes</span>
+              <h3 className="display">Recargas y planes</h3>
+              <p className="lp-price-note">Los planes, lo que incluye cada uno y sus recargas están en una sola página.</p>
+              <a href="/precios" className="lp-ghost lp-ghost-lg lp-full">Ver precios</a>
+            </div>
+          )}
         </div>
+        {/* El camino a /precios bajo las tarjetas: ahí están los tres planes, la calculadora y las
+            recargas (la tarjeta "Recarga" que hacía de enlace se fue de la portada). */}
+        <p className="lp-price-note" style={{ textAlign: "center", marginTop: 18 }}>
+          ¿Quieres compararlos? <a href="/precios">Mira los tres planes, la calculadora y las recargas</a>.
+        </p>
         {/* La portada mostraba UN precio y un enlace; los otros dos planes —incluido el
             trimestral, que es el que financia la pauta— no aparecían por ninguna parte. La
             gráfica los pone a los tres sin repetir las tarjetas de `/precios`. */}
@@ -300,7 +297,7 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
       <section className="lp-section" id="faq">
         <SectionHead eyebrow="Preguntas frecuentes" title={<>Lo que todos <span className="display-italic lp-accent">se preguntan</span></>} />
         <div className="lp-faq">
-          {faqs({ esCreditos, pruebaGratis, conv, unidad, porConversacion }).map((f, i) => (
+          {faqs({ esCreditos, pruebaGratis, resp, unidad, porConversacion }).map((f, i) => (
             <div key={i} className={faq === i ? "lp-faq-item open" : "lp-faq-item"}>
               <button onClick={() => setFaq(faq === i ? null : i)} aria-expanded={faq === i}>
                 <span>{f.q}</span><ChevronDown size={18} />
@@ -377,22 +374,22 @@ function BuilderMock() {
 
 /**
  * Preguntas frecuentes. Es una FUNCIÓN y no una constante porque dos de las respuestas
- * dicen cifras: los créditos de regalo de la prueba y su equivalencia en conversaciones.
+ * dicen cifras: los créditos de regalo de la prueba y su equivalencia en respuestas.
  * Mientras fue constante decía "30 conversaciones gratis" —el regalo del modelo viejo—
  * aunque la cuenta nueva reciba 200 créditos: una cifra equivocada en la pregunta que lee
  * justo quien está decidiendo si probar.
  */
-function faqs(ctx: { esCreditos: boolean; pruebaGratis: number; conv: (c: number) => number; unidad: string; porConversacion: number }) {
-  const { esCreditos, pruebaGratis, conv } = ctx;
+function faqs(ctx: { esCreditos: boolean; pruebaGratis: number; resp: (c: number) => number; unidad: string; porConversacion: number }) {
+  const { esCreditos, pruebaGratis, resp } = ctx;
   const regalo = esCreditos
-    ? `${pruebaGratis.toLocaleString("es-CL")} créditos gratis (≈ ${conv(pruebaGratis).toLocaleString("es-CL")} conversaciones)`
+    ? `${pruebaGratis.toLocaleString("es-CL")} créditos gratis (≈ ${resp(pruebaGratis).toLocaleString("es-CL")} respuestas de tu asistente)`
     : `${pruebaGratis} conversaciones gratis`;
   return [
     // M0 — se cayó "es la forma más justa y predecible de cobrar" (opinión disfrazada de
     // hecho) y la respuesta sigue al modelo activo: con Créditos IA la unidad de cobro ya no
     // es la conversación, así que explicarla como la unidad sería falso.
     esCreditos
-      ? { q: "¿Qué me cuesta atender a un cliente?", a: `Se cobra por respuesta de tu asistente: una respuesta normal es 1 crédito. Medimos que una conversación completa sale en promedio ${ctx.porConversacion.toLocaleString("es-CL")} créditos, así que ${pruebaGratis.toLocaleString("es-CL")} créditos alcanzan para unas ${conv(pruebaGratis).toLocaleString("es-CL")} conversaciones. Depende de cuánto conversen tus clientes.` }
+      ? { q: "¿Qué me cuesta atender a un cliente?", a: `Solo pagas los mensajes que responde tu asistente: una respuesta normal es 1 crédito, y las que consultan la agenda o arman un cobro usan un poco más. No hay límite de clientes ni de contactos, y lo que la IA no responde no gasta nada: si alguien te escribe y no sigue, o no contesta tu campaña, no te cuesta. ${pruebaGratis.toLocaleString("es-CL")} créditos son unas ${resp(pruebaGratis).toLocaleString("es-CL")} respuestas.` }
       : { q: "¿Qué cuenta como una “conversación”?", a: "Toda la atención a un mismo cliente dentro de una ventana de 24 horas, sin importar cuántos mensajes se intercambien." },
     { q: "¿Necesito tarjeta para probar?", a: `No. Creas tu asistente y tienes ${regalo} para probarlo con clientes reales. La tarjeta se pide al activar un plan, no para probar.` },
     { q: "¿Cómo se paga?", a: "El plan y las recargas se cobran con Flow. Para el cobro automático necesitas una tarjeta de CRÉDITO: las de débito y prepago (incluida Redcompra) no permiten cargos automáticos, y con ellas se paga con un link cada vez." },

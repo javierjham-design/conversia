@@ -166,8 +166,8 @@ export function PasskeysSettings() {
         teléfono</strong>: el aparato guarda una llave y tu biometría solo la destraba.
       </p>
 
-      {msg ? <p style={{ color: "var(--ok)", fontSize: 13, margin: "0 0 12px" }}>{msg}</p> : null}
-      {error ? <p style={{ color: "var(--danger)", fontSize: 13, margin: "0 0 12px" }}>{error}</p> : null}
+      {msg ? <p style={{ color: "var(--ok-txt)", fontSize: 13, margin: "0 0 12px" }}>{msg}</p> : null}
+      {error ? <p style={{ color: "var(--danger-txt)", fontSize: 13, margin: "0 0 12px" }}>{error}</p> : null}
 
       {!soporte?.webauthn ? (
         <p className="text-dim" style={{ fontSize: 13, margin: 0 }}>

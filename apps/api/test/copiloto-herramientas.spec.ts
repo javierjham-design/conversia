@@ -21,6 +21,7 @@ vi.mock("../src/agents/agent-test", () => ({
 }));
 
 import { runSetupTool, isSetupWriteTool, setupToolSpecs } from "../src/assistant/setup-tools";
+import { elegirPlantilla } from "../src/assistant/setup-logic";
 
 type Row = Record<string, any>;
 
@@ -30,6 +31,7 @@ function fakePrisma(initial: { settings?: Row; name?: string } = {}) {
     org: { name: initial.name ?? "Mi negocio", settings: initial.settings ?? {} },
     auditLogs: [] as Row[],
     professionals: [] as Row[],
+    servicios: [] as Row[],
     agents: [] as Row[],
     agentVersions: [] as Row[],
     canales: { activos: 0, sinAgente: 0 },
@@ -43,6 +45,7 @@ function fakePrisma(initial: { settings?: Row; name?: string } = {}) {
     verticalDefinition: null as Row | null,
   };
   const tx = {
+    service: { findMany: async () => db.servicios },
     professional: {
       findFirst: async () => db.professionals.find((p) => p.active) ?? null,
       create: async ({ data, select }: Row) => {
@@ -50,6 +53,7 @@ function fakePrisma(initial: { settings?: Row; name?: string } = {}) {
         db.professionals.push(row);
         return select ? { id: row.id } : row;
       },
+      updateMany: async () => ({ count: 0 }),
     },
     agent: {
       findUnique: async () => null,
@@ -230,7 +234,9 @@ describe("crearProfesional", () => {
       tramos: [{ dia: "lun", desde: "9", hasta: "18" }],
     });
     expect(r?.didWrite).toBe(true);
-    expect(db.professionals[0].meta.workingHours).toEqual([{ day: "mon", start: "09:00", end: "18:00" }]);
+    // Día NÚMERO (0 = domingo), como lo lee la agenda. Antes esta prueba esperaba `day: "mon"` y
+    // con eso el profesional que cargaba Convi no tenía ni una hora ofrecible (3-dic-2026).
+    expect(db.professionals[0].meta.workingHours).toEqual([{ day: 1, start: "09:00", end: "18:00" }]);
   });
 
   it("SIN horario no lo guarda: no generaría ninguna hora ofrecible", async () => {
@@ -317,10 +323,55 @@ describe("crearAsistente", () => {
     const r = await runSetupTool(prisma, ctx, "crearAsistente", { nombre: "X", plantilla: "inventada" });
     expect(r?.isError).toBe(true);
     expect(db.agents).toHaveLength(0);
+    // El error es para el modelo: le da las claves válidas y le dice que no se lo cuente al dueño.
+    expect(r!.content).toContain("recepcion");
+    expect(r!.content).toMatch(/NO se lo menciones al dueño/);
+  });
+
+  // Prueba funcional del 3-dic-2026: el modelo mandó el RUBRO como clave y Convi le contó al dueño
+  // «no encontré la plantilla "barberia", la única disponible es "Recepción"».
+  it.each([["barberia"], ["Recepción"], ["RECEPCION"]])("entiende %j como la plantilla del rubro y crea el asistente", async (pedido) => {
+    const { prisma, db } = fakePrisma({ settings: { general: { industry: "barberia" } } });
+    db.verticalDefinition = vertical;
+    const r = await runSetupTool(prisma, ctx, "crearAsistente", { nombre: "Recepción", plantilla: pedido });
+    expect(r?.isError).toBeFalsy();
+    expect(db.agentVersions[0].systemPrompt).toContain("Prompt del rubro.");
+  });
+});
+
+describe("elegirPlantilla (regla pura)", () => {
+  const dos = [{ slug: "recepcion", name: "Recepción" }, { slug: "ventas", name: "Ventas" }];
+  it("con DOS plantillas, el rubro no alcanza para elegir (no adivina)", () => {
+    expect(elegirPlantilla(dos, "barberia", "barberia")).toBeNull();
+    expect(elegirPlantilla(dos, "Ventas", "barberia")?.slug).toBe("ventas");
+  });
+  it("una clave vacía no elige nada", () => {
+    expect(elegirPlantilla(dos, "", "barberia")).toBeNull();
   });
 });
 
 describe("publicarAsistente", () => {
+  it("EL DEFECTO: con servicios en $0 o sin precio NO publica sin que el dueño los confirme", async () => {
+    // Prueba funcional del 3-dic-2026: un estudio de yoga quedó publicado con "Atención estándar
+    // $0" de la plantilla, o sea que el asistente iba a ofrecer las clases gratis.
+    const { prisma, db } = fakePrisma();
+    db.agents.push({ id: "ag-1", name: "Recepción" });
+    db.servicios.push({ name: "Atención estándar", price: 0, durationMin: 60 }, { name: "Clase grupal", price: 8000, durationMin: 60 });
+    const r = await runSetupTool(prisma, ctx, "publicarAsistente", {});
+    expect(r?.isError).toBe(true);
+    expect(r?.content).toMatch(/Atención estándar: \$0 \(gratis\)/);
+    expect(r?.content).toMatch(/preciosConfirmados: true/);
+    expect(r?.didWrite).toBeUndefined();
+  });
+
+  it("y con la confirmación del dueño sí publica", async () => {
+    const { prisma, db } = fakePrisma();
+    db.agents.push({ id: "ag-1", name: "Recepción" });
+    db.servicios.push({ name: "Atención estándar", price: 0, durationMin: 60 });
+    const r = await runSetupTool(prisma, ctx, "publicarAsistente", { preciosConfirmados: true });
+    expect(r?.didWrite).toBe(true);
+  });
+
   it("publica y celebra cuando la prueba pasa", async () => {
     const { prisma, db } = fakePrisma();
     db.agents.push({ id: "ag-1", name: "Recepción" });

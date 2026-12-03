@@ -5,6 +5,7 @@ import { AppShell } from "@/components/AppShell";
 import { EncabezadoSeccion } from "@/components/EncabezadoSeccion";
 import { GoogleSyncButton } from "@/components/GoogleSyncButton";
 import { api } from "@/lib/api";
+import { conMayusculaInicial } from "@/lib/reloj-negocio";
 
 type Appt = {
   id: string;
@@ -25,7 +26,7 @@ type Pro = { id: string; name: string; workingHours?: { day: number; start: stri
 type Svc = { id: string; name: string; durationMin: number };
 type ContactLite = { id: string; firstName: string | null; lastName: string | null; profileName: string | null; phone: string | null };
 
-const STATUS_COLOR: Record<string, string> = { CONFIRMED: "var(--ok)", BOOKED: "var(--acc-deep)", PENDING: "var(--warn)", CANCELLED: "var(--danger)", COMPLETED: "var(--ink-dim)" };
+const STATUS_COLOR: Record<string, string> = { CONFIRMED: "var(--ok)", BOOKED: "var(--acc-txt)", PENDING: "var(--warn)", CANCELLED: "var(--danger)", COMPLETED: "var(--ink-dim)" };
 
 function dayKey(iso: string): string {
   return new Date(iso).toLocaleDateString("es-CL", { weekday: "long", day: "2-digit", month: "long" });
@@ -158,14 +159,14 @@ export default function Agenda() {
               <button onClick={() => setCursor((c) => addDays(c, -step))} aria-label="Anterior" style={navBtn}><ChevronLeft size={16} /></button>
               <button onClick={() => setCursor(startOfDay(new Date()))} style={{ ...navBtn, width: "auto", padding: "0 12px", fontSize: 13 }}>Hoy</button>
               <button onClick={() => setCursor((c) => addDays(c, step))} aria-label="Siguiente" style={navBtn}><ChevronRight size={16} /></button>
-              <span className="text-dim" style={{ fontSize: 13, textTransform: "capitalize", marginLeft: 4, minWidth: 0 }}>{label}</span>
+              <span className="text-dim" style={{ fontSize: 13, marginLeft: 4, minWidth: 0 }}>{conMayusculaInicial(label)}</span>
             </div>
           ) : (
             <span className="text-dim" style={{ fontSize: 14, marginLeft: "auto" }}>Próximas citas (30 días).</span>
           )}
         </div>
 
-        {error ? <p style={{ color: "var(--danger)" }}>{error}</p> : null}
+        {error ? <p style={{ color: "var(--danger-txt)" }}>{error}</p> : null}
 
         {loading ? (
           <p className="text-dim">Cargando…</p>
@@ -235,7 +236,7 @@ function ListView({ appts, onAppt }: { appts: Appt[]; onAppt: (a: Appt) => void 
     <>
       {groups.map((g) => (
         <div key={g.day} style={{ marginBottom: 22 }}>
-          <p className="display" style={{ fontSize: 15, margin: "0 0 10px", textTransform: "capitalize" }}>{g.day}</p>
+          <p className="display" style={{ fontSize: 15, margin: "0 0 10px" }}>{conMayusculaInicial(g.day)}</p>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {g.items.map((a) => {
               const cancelled = a.status === "CANCELLED";
@@ -315,9 +316,9 @@ function CalendarGrid({
             return (
               <div key={col.key} style={{ flex: 1, minWidth: colMinWidth, borderRight: "1px solid var(--hairline)", position: "relative" }}>
                 {/* Encabezado de columna */}
-                <div style={{ height: 34, display: "flex", alignItems: "center", justifyContent: "center", gap: 5, borderBottom: "1px solid var(--hairline)", fontSize: 12.5, fontWeight: 600, position: "sticky", top: 0, background: "var(--surface-solid)", textTransform: "capitalize" }}>
-                  {col.label}
-                  {col.sublabel ? <span style={{ fontSize: 12, fontWeight: 700, color: col.isToday ? "var(--acc-deep)" : "var(--ink-dim)", background: col.isToday ? "var(--acc-dim)" : "transparent", borderRadius: 999, padding: col.isToday ? "0 6px" : 0 }}>{col.sublabel}</span> : null}
+                <div style={{ height: 34, display: "flex", alignItems: "center", justifyContent: "center", gap: 5, borderBottom: "1px solid var(--hairline)", fontSize: 12.5, fontWeight: 600, position: "sticky", top: 0, background: "var(--surface-solid)" }}>
+                  {conMayusculaInicial(col.label)}
+                  {col.sublabel ? <span style={{ fontSize: 12, fontWeight: 700, color: col.isToday ? "var(--acc-txt)" : "var(--ink-dim)", background: col.isToday ? "var(--acc-dim)" : "transparent", borderRadius: 999, padding: col.isToday ? "0 6px" : 0 }}>{col.sublabel}</span> : null}
                 </div>
                 {/* Rejilla horaria (clic = crear) */}
                 <div style={{ position: "relative", height: gridH }}>
@@ -355,7 +356,7 @@ function CalendarGrid({
                     const top = (minsOf(a.startsAt) - startH * 60) / 60 * HOUR_PX;
                     const dur = Math.max(18, (minsOf(a.endsAt) - minsOf(a.startsAt)) / 60 * HOUR_PX - 2);
                     const cancelled = a.status === "CANCELLED";
-                    const color = STATUS_COLOR[a.status] ?? "var(--acc-deep)";
+                    const color = STATUS_COLOR[a.status] ?? "var(--acc-txt)";
                     return (
                       <button
                         key={a.id}
@@ -436,7 +437,7 @@ function ApptActions({ appt, onClose, onDone }: { appt: Appt; onClose: () => voi
         <p className="text-dim" style={{ fontSize: 13, margin: "0 0 6px" }}>
           {new Date(appt.startsAt).toLocaleString("es-CL", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} · {[appt.serviceName, appt.professionalName].filter(Boolean).join(" · ") || "Cita"}
         </p>
-        {err ? <p style={{ color: "var(--danger)", fontSize: 13 }}>{err}</p> : null}
+        {err ? <p style={{ color: "var(--danger-txt)", fontSize: 13 }}>{err}</p> : null}
 
         {/* Etapa 3 — el evento se borró en Google y la cita quedó para revisar. Las dos
             acciones son explícitas a propósito: un borrado por error en Google no puede
@@ -602,7 +603,7 @@ function NewAppointment({ onClose, onCreated, prefill }: { onClose: () => void; 
         <label style={LBL}>Notas (opcional)</label>
         <input style={FIELD} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Ej: primera consulta" />
 
-        {err ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
+        {err ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
         <button className="btn-accent" type="submit" disabled={saving} style={{ width: "100%", marginTop: 18, opacity: saving ? 0.6 : 1 }}>
           {saving ? "Guardando…" : "Crear cita"}
         </button>

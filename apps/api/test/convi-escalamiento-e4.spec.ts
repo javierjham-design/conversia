@@ -20,9 +20,11 @@ import {
  */
 
 describe("la lista es CERRADA", () => {
-  it("tiene exactamente los cinco motivos acordados", () => {
+  it("tiene exactamente los seis motivos acordados", () => {
+    // `baja_del_plan` (3-dic-2026): la promesa pública es «nos escribes y damos de baja tu plan»,
+    // y la baja la confirma una persona del equipo.
     expect([...MOTIVOS_DE_ESCALAMIENTO].sort()).toEqual(
-      ["disputa_de_cobro", "inconsistencia_interna", "pidio_una_persona", "restriccion_whatsapp", "verificacion_meta"].sort(),
+      ["baja_del_plan", "disputa_de_cobro", "inconsistencia_interna", "pidio_una_persona", "restriccion_whatsapp", "verificacion_meta"].sort(),
     );
   });
 
@@ -49,6 +51,14 @@ describe("hay que haber MIRADO algo antes", () => {
     const d = decidirEscalamiento({ motivo: "restriccion_whatsapp", consultado: [] });
     expect(d.escala).toBe(false);
     expect(d.enVezDe).toMatch(/al menos una herramienta de diagnóstico/i);
+  });
+
+  it("el rechazo empuja a TERMINAR: diagnosticar y volver a escalar, sin preguntarle al dueño (ronda 5, doble cobro)", () => {
+    const d = decidirEscalamiento({ motivo: "disputa_de_cobro", consultado: [] });
+    expect(d.escala).toBe(false);
+    expect(d.enVezDe).toMatch(/verHistorialDeCobros/);
+    expect(d.enVezDe).toMatch(/vuelve a llamar escalarAHumano/);
+    expect(d.enVezDe).toMatch(/No le preguntes al dueño si quiere que lo escales/);
   });
 
   it("con un diagnóstico hecho, sí escala", () => {

@@ -1,0 +1,52 @@
+# Override de la PRUEBA FUNCIONAL REAL (tools/sim/prueba-clientes.mjs): el stack de simulacion
+# con la IA DE PRODUCCION en la api (Convi) Y en el worker (el bot que atiende WhatsApp), y un
+# Flow de juguete que se hace pasar por `sandbox.flow.cl` / `www.flow.cl` DENTRO de la red.
+#
+# Por que existe aparte de `docker-compose.eval.yml`: aquel solo enciende la IA en la api, que
+# es donde vive Convi. El bot del negocio corre en el WORKER, y con IA de juguete no llama
+# herramientas: no consulta horas, no agenda, no cobra. Una prueba de "agenda y cobra" contra
+# el mock no prueba nada.
+#
+# LAS LLAVES NO TOCAN EL DISCO. Viajan por el entorno del comando, inyectadas por `railway run`
+# desde el worker de produccion (que tiene las dos). Si falta alguna, el `${...:?}` corta el `up`
+# en el acto: nunca se corre una prueba "con IA real" que en realidad hablo con el mock.
+#
+#   openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=sandbox.flow.cl" \
+#     -addext "subjectAltName=DNS:sandbox.flow.cl,DNS:www.flow.cl" \
+#     -keyout tools/sim/out/flow-tls-key.pem -out tools/sim/out/flow-tls-cert.pem
+#   railway run -s worker -- docker compose -f tools/sim/docker-compose.sim.yml \
+#     -f tools/sim/docker-compose.real.yml up -d --force-recreate api worker mock-flow
+#   railway run -s worker -- node tools/sim/prueba-clientes.mjs
+#
+# Al terminar, devolver todo al mock para no gastar sin querer:
+#   docker compose -f tools/sim/docker-compose.sim.yml up -d --force-recreate api worker mock-flow
+#
+# Sin secretos: lo que se versiona es el procedimiento, no la credencial.
+services:
+  api:
+    environment:
+      AI_PROVIDER: openai
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?falta OPENAI_API_KEY - corre el comando con `railway run -s worker --` delante}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?falta ANTHROPIC_API_KEY - corre el comando con `railway run -s worker --` delante}
+  worker:
+    environment:
+      # Igual que produccion: AI_PROVIDER=anthropic con las dos llaves; el router manda cada
+      # modelo a su proveedor (gpt-4o-mini, el de las cuentas Conversia, va a OpenAI).
+      AI_PROVIDER: anthropic
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?falta OPENAI_API_KEY - corre el comando con `railway run -s worker --` delante}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?falta ANTHROPIC_API_KEY - corre el comando con `railway run -s worker --` delante}
+      # El worker de produccion corre con 16; el de la laptop con 8 se queda corto con 15
+      # negocios conversando a la vez y la latencia mediria la laptop, no el producto.
+      WORKER_CONCURRENCY: "16"
+  mock-flow:
+    environment:
+      MOCK_FLOW_TLS_CERT: /app/cert.pem
+      MOCK_FLOW_TLS_KEY: /app/key.pem
+    volumes:
+      - ./out/flow-tls-cert.pem:/app/cert.pem:ro
+      - ./out/flow-tls-key.pem:/app/key.pem:ro
+    networks:
+      default:
+        aliases:
+          - sandbox.flow.cl
+          - www.flow.cl

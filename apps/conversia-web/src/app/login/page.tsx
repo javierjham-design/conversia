@@ -82,7 +82,11 @@ export default function Login() {
         });
         const el = document.getElementById("google-btn");
         if (el) {
-          g.accounts.id.renderButton(el, { theme: "outline", size: "large", width: 324, text: "continue_with" });
+          // Ancho del CONTENEDOR, no 324 fijos: en un teléfono de 360-390 px la tarjeta tiene menos
+          // espacio útil y el botón la empujaba 10-40 px fuera de la pantalla (revisión del
+          // 3-dic-2026). Google acepta entre 200 y 400.
+          const ancho = Math.max(200, Math.min(400, Math.floor(el.parentElement?.clientWidth || el.clientWidth || 324)));
+          g.accounts.id.renderButton(el, { theme: "outline", size: "large", width: ancho, text: "continue_with" });
           setGoogleReady(true);
         }
       } catch {
@@ -235,7 +239,7 @@ export default function Login() {
           Entra a tu <span className="display-italic">negocio</span>
         </h1>
         {expired ? (
-          <p style={{ fontSize: 13, margin: "0 0 16px", padding: "10px 12px", borderRadius: 10, background: "var(--acc-dim)", color: "var(--acc-deep)", lineHeight: 1.45 }}>
+          <p style={{ fontSize: 13, margin: "0 0 16px", padding: "10px 12px", borderRadius: 10, background: "var(--acc-dim)", color: "var(--acc-txt)", lineHeight: 1.45 }}>
             Tu sesión expiró por seguridad. Entra de nuevo y seguimos donde estabas.
           </p>
         ) : null}
@@ -273,7 +277,7 @@ export default function Login() {
           Contraseña
           <input style={field} type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
         </label>
-        {error ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{error}</p> : null}
+        {error ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 12 }}>{error}</p> : null}
         <button className="btn-accent" type="submit" disabled={loading} style={{ width: "100%", marginTop: 20, opacity: loading ? 0.6 : 1 }}>
           {loading ? "Entrando…" : "Entrar"}
         </button>

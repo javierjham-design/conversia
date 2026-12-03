@@ -37,7 +37,10 @@ export function SubirLogo({ onCambio }: { onCambio?: (hayLogo: boolean) => void 
   // pedirlo con el token y convertirlo en un blob local.
   const cargar = useCallback(async () => {
     try {
-      const res = await fetch(`${apiBase()}/settings/logo`, { headers: { authorization: `Bearer ${getToken() ?? ""}` } });
+      // `siNoHay=vacio`: sin logo la API responde 204 en vez de 404. Un 404 lo deja el
+      // navegador en rojo en la consola en CADA visita de una cuenta sin logo (lo normal al
+      // empezar), aunque acá se maneje bien. 204 → cae abajo, al marcador de «sin logo».
+      const res = await fetch(`${apiBase()}/settings/logo?siNoHay=vacio`, { headers: { authorization: `Bearer ${getToken() ?? ""}` } });
       // Solo lo tratamos como imagen si de verdad lo es: un 200 que no sea una imagen dejaría
       // un <img> roto en pantalla en vez del marcador de "sin logo".
       if (res.ok && res.headers.get("content-type")?.startsWith("image/")) {
@@ -130,7 +133,7 @@ export function SubirLogo({ onCambio }: { onCambio?: (hayLogo: boolean) => void 
           ) : null}
         </div>
       </div>
-      {error ? <p style={{ margin: "8px 0 0", fontSize: 12, color: "var(--warn)" }}>{error}</p> : null}
+      {error ? <p style={{ margin: "8px 0 0", fontSize: 12, color: "var(--warn-txt)" }}>{error}</p> : null}
       <input
         ref={inputRef}
         type="file"

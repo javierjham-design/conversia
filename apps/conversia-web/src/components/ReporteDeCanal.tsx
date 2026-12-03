@@ -223,7 +223,7 @@ export function ReporteDeCanal({
   if (cargando) {
     return (
       <div className="card" style={{ padding: 20, marginBottom: 14, display: "flex", alignItems: "center", gap: 10 }}>
-        <Loader2 size={18} className="lp-spin" style={{ color: "var(--acc-deep)" }} />
+        <Loader2 size={18} className="lp-spin" style={{ color: "var(--acc-txt)" }} />
         <span className="text-dim" style={{ fontSize: 13.5 }}>Revisando tu conexión…</span>
       </div>
     );
@@ -254,7 +254,7 @@ export function ReporteDeCanal({
     <div className="card" data-reporte-canal={r.channelId} style={{ padding: 20, marginBottom: 14 }}>
       {/* Encabezado: número, estado y quién atiende */}
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-        <span style={{ width: 44, height: 44, borderRadius: 13, background: "var(--acc-dim)", color: "var(--acc-deep)", display: "grid", placeItems: "center", flexShrink: 0 }}>
+        <span style={{ width: 44, height: 44, borderRadius: 13, background: "var(--acc-dim)", color: "var(--acc-txt)", display: "grid", placeItems: "center", flexShrink: 0 }}>
           {icono ?? <WhatsAppIcon size={22} />}
         </span>
         <div style={{ flex: 1, minWidth: 0 }}>

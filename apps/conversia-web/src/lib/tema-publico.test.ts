@@ -38,10 +38,18 @@ const RUTAS: [string, string][] = [
   ["/admin", "dark"],
   ["/admin/marketing", "dark"],
   ["/n/clinica-sonrie", "dark"],
-  ["/login", "dark"],
+  // El embudo público entero nace en claro: portada → /crear → /registro sin cambiar de piel.
+  ["/registro", "light"],
+  ["/login", "light"],
+  ["/recuperar", "light"],
+  ["/verify", "light"],
+  ["/baja", "light"],
+  // …pero la puerta del SUPER ADMIN es parte del panel.
+  ["/admin/login", "dark"],
   // La trampa del prefijo: `/preciosito` NO es la página de precios.
   ["/preciosito", "dark"],
   ["/crearcuenta", "dark"],
+  ["/registros-viejos", "dark"],
 ];
 
 describe("el tema con el que nace cada ruta", () => {

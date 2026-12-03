@@ -43,10 +43,13 @@ test.describe("Jornada G — pago mi plan", () => {
     await expect(metodo).toBeVisible({ timeout: 20_000 });
     await expect(metodo.getByText(/Registra tu tarjeta una sola vez/i)).toBeVisible();
 
-    // Contrato el plan. Con Flow sin configurar en el sim, la UI cae al checkout único:
-    // mock → se confirma sin cobro real y queda dicho en pantalla.
+    // Contrato el plan: primero lo ELIJO en su tarjeta (el texto de la recarga y el botón de
+    // pago van una sola vez, debajo, con las cifras de ese plan) y después pago. Con Flow sin
+    // configurar en el sim, la UI cae al checkout único: mock → se confirma sin cobro real y
+    // queda dicho en pantalla.
+    await page.locator(`[data-copilot="cobros-elegir-${plan!.code}"]`).click();
     await page.locator(`[data-copilot="cobros-contratar-${plan!.code}"]`).click();
-    await expect(page.getByRole("status")).toContainText(/Pago de PRUEBA confirmado/i, { timeout: 30_000 });
+    await expect(page.locator("[data-cobros-aviso]")).toContainText(/Pago de PRUEBA confirmado/i, { timeout: 30_000 });
     // Nunca salimos de /cobros (no hay redirección a un /billing inexistente).
     await expect(page).toHaveURL(/\/cobros$/);
 
@@ -94,20 +97,20 @@ test.describe("Jornada G — pago mi plan", () => {
 
     // Pagó: volvemos a SU pantalla con el aviso de pago recibido (lo confirma el webhook).
     await page.goto("/cobros?pago=ok", { waitUntil: "domcontentloaded" });
-    await expect(page.getByRole("status")).toContainText(/Pago recibido/i, { timeout: 20_000 });
+    await expect(page.locator("[data-cobros-aviso]")).toContainText(/Pago recibido/i, { timeout: 20_000 });
     await expect(page.locator('[data-cobros-aviso="ok"]')).toBeVisible();
     // La URL queda limpia: refrescar no repite el aviso.
     await expect(page).toHaveURL(/\/cobros$/);
 
     // Canceló: se le dice que no se le cobró nada.
     await page.goto("/cobros?pago=cancelado", { waitUntil: "domcontentloaded" });
-    await expect(page.getByRole("status")).toContainText(/no te cobramos nada/i, { timeout: 20_000 });
+    await expect(page.locator("[data-cobros-aviso]")).toContainText(/no te cobramos nada/i, { timeout: 20_000 });
     await expect(page.locator('[data-cobros-aviso="warn"]')).toBeVisible();
 
     // Volvió del registro de tarjeta en otro navegador (sin el token de la operación):
     // no se queda en blanco ni miente — explica qué pasó y qué mirar.
     await page.goto("/cobros?card=1", { waitUntil: "domcontentloaded" });
-    await expect(page.getByRole("status")).toContainText(/no pudimos retomar la operación/i, { timeout: 20_000 });
+    await expect(page.locator("[data-cobros-aviso]")).toContainText(/no pudimos retomar la operación/i, { timeout: 20_000 });
   });
 
   test("la API devuelve los retornos de la MARCA de la org (y los de TuBot no cambian)", async ({ request }) => {

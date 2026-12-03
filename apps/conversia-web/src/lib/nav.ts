@@ -69,6 +69,13 @@ export const GRUPOS: Grupo[] = [
         label: "Caja",
         Icon: Wallet,
         bajada: "El dinero que entra y sale de tu negocio hoy.",
+        // Cobrar a TUS clientes por WhatsApp vive acá y no en Cobros: es plata del negocio que
+        // entra (los pagos del link aparecen en la caja del día), y «Cobros» es lo que
+        // Conversia le cobra al dueño. Pestaña y no destino nuevo: el menú no crece.
+        pestanas: [
+          { href: "/caja", label: "Caja del día" },
+          { href: "/caja/cobrar", label: "Cobrar a clientes" },
+        ],
       },
       {
         href: "/mini-sitio",

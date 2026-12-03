@@ -45,7 +45,7 @@ const MOTOR = sinComentarios(leer("packages", "scheduling", "src", "availability
 
 /** Los cuatro que construyen una agenda, cada uno con el trozo que le toca. */
 const LLAMADORES: Array<[string, string]> = [
-  ["bot (agenda nativa)", trozo(TOOL_SERVICES, "return new NativeSchedulingProvider({", "export interface ToolTargets", "bot nativo")],
+  ["bot (agenda nativa)", trozo(TOOL_SERVICES, "const motor = new NativeSchedulingProvider({", "export interface ToolTargets", "bot nativo")],
   // Las marcas son CÓDIGO, no comentarios: `sinComentarios` ya se los llevó.
   ["bot (Dentalink)", trozo(TOOL_SERVICES, 'if (kind === "DENTALINK" && connection)', "const data = await withTenant(orgId", "bot dentalink")],
   ["panel (horas libres)", trozo(AGENDA_CTRL, "const free = computeNativeSlots({", "return { source:", "panel")],

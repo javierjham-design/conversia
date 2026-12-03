@@ -13,18 +13,31 @@ export interface UserNotifPrefs {
 /** Canales que interrumpen (los silencia el horario silencioso si no es crítico). */
 const INTRUSIVE: NotifChannel[] = ["web_push", "native_push", "whatsapp"];
 
+/**
+ * Canales por defecto del evento PARA UNA MARCA. Sin marca (o sin entrada para esa marca),
+ * los de siempre: así TuBot no cambia en nada.
+ *
+ * Existe porque el panel de Conversia no tenía dónde mostrar los avisos del panel y el push es
+ * opcional: un aviso de «te quedan pocos créditos» o «la IA pasó un cliente a una persona» le
+ * llegaba a un dueño de Conversia solo si había activado el push en algún aparato.
+ */
+export function defaultChannelsFor(event: NotifEventDef, brand?: string | null): NotifChannel[] {
+  const propios = brand ? event.defaultChannelsPorMarca?.[brand as "tubot" | "conversia"] : undefined;
+  return (propios ?? event.defaultChannels).filter((c) => event.channels.includes(c));
+}
+
 /** ¿Está habilitado un canal para este evento y usuario? Los bloqueados van sí o sí. */
-export function isChannelEnabled(event: NotifEventDef, channel: NotifChannel, prefs: UserNotifPrefs): boolean {
+export function isChannelEnabled(event: NotifEventDef, channel: NotifChannel, prefs: UserNotifPrefs, brand?: string | null): boolean {
   if (!event.channels.includes(channel)) return false;
   if (event.lockedChannels?.includes(channel)) return true;
   const override = prefs.matrix?.[event.key]?.[channel];
   if (override !== undefined) return override;
-  return event.defaultChannels.includes(channel);
+  return defaultChannelsFor(event, brand).includes(channel);
 }
 
-/** Canales efectivos para (evento, usuario), antes del horario silencioso. */
-export function resolveEnabledChannels(event: NotifEventDef, prefs: UserNotifPrefs): NotifChannel[] {
-  return event.channels.filter((c) => isChannelEnabled(event, c, prefs));
+/** Canales efectivos para (evento, usuario, marca), antes del horario silencioso. */
+export function resolveEnabledChannels(event: NotifEventDef, prefs: UserNotifPrefs, brand?: string | null): NotifChannel[] {
+  return event.channels.filter((c) => isChannelEnabled(event, c, prefs, brand));
 }
 
 /** Minutos del día (0..1439) de una fecha en una zona horaria. */

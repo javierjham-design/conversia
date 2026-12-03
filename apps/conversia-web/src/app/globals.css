@@ -30,6 +30,14 @@
   --ok: #0ea371;
   --warn: #d97706;
   --danger: #dc2626;
+  /* TEXTO de estado. El semáforo de arriba es para el anillo, las barras y los puntos: como
+     letra chica sobre porcelana daba 2,9 (ok) y 2,87 (warn) — «Asistente en preparación» o
+     «Falta la dirección.» casi no se leían. Parten del texto del canon §2 (#13795b / #9a6c10),
+     un poco más oscuros: el del canon daba 4,1 sobre la porcelana y 3,6 sobre el fondo tenido
+     del propio aviso. `acc-txt.test.ts` mide los tres en los dos modos. */
+  --ok-txt: #127155;
+  --warn-txt: #835c0e;
+  --danger-txt: #b91c1c;
 }
 
 [data-theme="dark"] {
@@ -49,6 +57,9 @@
   --ok: #34d399;
   --warn: #fbbf24;
   --danger: #f87171;
+  --ok-txt: #9fe0c3;
+  --warn-txt: #e5b164;
+  --danger-txt: #f87171;
 }
 
 /* ---- Acentos de la paleta curada (ambos modos). Hex EXACTOS de CONVERSIA_DISENO.md §3. ---- */
@@ -94,6 +105,20 @@
   --acc-ink: #271103;
   --acc-dim: rgba(251, 146, 60, 0.16);
   --acc-glow: rgba(251, 146, 60, 0.36);
+}
+
+/* TEXTO EN EL COLOR DEL ACENTO (ítem activo del menú, pestañas, iniciales, enlaces).
+   El panel usaba `--acc-deep` como letra en los dos modos, y el canon §3 lo dice al revés:
+   `acc-deep` es el texto del modo CLARO; en Nocturna el texto va en `acc`. Medido el 3-dic-2026
+   con Menta: ítem activo del menú 3,5:1, pestaña 3,9, iniciales 2,8-3,9, «Ahora no» 2,82 —
+   todo bajo el 4,5 que pide la letra chica. Y en claro `#0d9488` tampoco llega (3,6 sobre la
+   porcelana), así que se oscurece un cuarto, igual que hizo la vitrina con `--lp-acc-txt` (que
+   vive acotado a `.lp` y no se toca). `acc-txt.test.ts` mide los seis acentos en los dos modos. */
+:root {
+  --acc-txt: color-mix(in srgb, var(--acc-deep) 74%, #000);
+}
+[data-theme="dark"] {
+  --acc-txt: var(--acc);
 }
 
 * {
@@ -183,14 +208,19 @@ body::after {
   font-style: italic;
 }
 
-/* Tarjeta de vidrio esmerilado (borde hairline + highlight superior). */
+/* Tarjeta de vidrio esmerilado (borde hairline + highlight superior).
+
+   `backdrop-filter` va SOLO, sin el `-webkit-` escrito a mano. Con los dos, el optimizador del
+   build (lightningcss, el de Tailwind) se quedaba con el ÚLTIMO y botaba el estándar: en Chrome,
+   Edge y Android el desenfoque calculado era `none` y el vidrio era un 4% de blanco que dejaba
+   leer todo lo de atrás. El prefijo lo agrega el optimizador solo (como en `.lp-nav`). Lo
+   vigila `vidrio.test.ts` compilando este archivo con ese mismo optimizador. */
 .card {
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: 18px;
   box-shadow: var(--shadow);
   backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
 }
 
 .btn-accent {
@@ -210,11 +240,136 @@ body::after {
   box-shadow: 0 0 0 3px var(--acc-dim);
 }
 .text-accent {
-  color: var(--acc-deep);
+  color: var(--acc-txt);
 }
 .text-dim {
   color: var(--ink-dim);
 }
+
+/* ---- Piezas de formulario del panel ----
+   `MedicionSettings` usaba `className="input"`, `"btn"` y `"spin"`, y Cobros `"btn-ghost"`:
+   ninguna existía, así que los campos se veían como texto gris suelto y «Pasarme al…» como un
+   enlace de 20px de alto. Lo vigila `clases-del-panel.test.ts` (toda clase usada, definida). */
+.input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+.input:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 1px;
+}
+.btn,
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 8px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-ghost {
+  background: transparent;
+}
+.btn:hover,
+.btn-ghost:hover {
+  border-color: var(--acc);
+  color: var(--acc-txt);
+}
+.btn:disabled,
+.btn-ghost:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.spin {
+  animation: lpspin 1s linear infinite;
+}
+/* Botón de solo icono (papelera, ×, +): el dibujo puede medir 16px, el DEDO no. 40px es el
+   mínimo que se toca sin errarle en un teléfono (§6: targets ≥44px en móvil; 40 en filas
+   densas donde 44 rompe la línea). */
+.boton-icono {
+  display: inline-grid;
+  place-items: center;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+.boton-icono:hover {
+  background: var(--acc-dim);
+  color: var(--acc-txt);
+}
+/* Las casillas nativas salían en el azul del navegador, fuera de la paleta. */
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--acc-txt);
+}
+
+/* ---- Aviso superior del panel (correo sin confirmar, Face ID) ----
+   Va en el flujo, nunca flotando (ver `nada-tapa-la-barra.test.ts`). Hubo DOS apilados que en
+   un teléfono de 844px se comían ~210px en cada pantalla y empujaban la bandeja fuera: ahora
+   se muestra uno a la vez (`lib/avisos-superiores.ts`) y en el teléfono va en una línea. */
+.aviso-superior {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  margin: 12px 16px 0;
+  border-radius: 12px;
+  background: var(--acc-dim);
+  color: var(--acc-txt);
+  font-size: 13px;
+}
+.aviso-superior-texto {
+  flex: 1;
+  min-width: 0;
+}
+.aviso-superior-accion {
+  border: none;
+  border-radius: 8px;
+  padding: 5px 12px;
+  min-height: 32px;
+  background: var(--acc);
+  color: var(--acc-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.aviso-superior-cerrar {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  min-height: 32px;
+  min-width: 32px;
+  display: inline-grid;
+  place-items: center;
+}
+/* (La versión compacta para el teléfono va en el bloque de media de menos de 768px del panel,
+   más abajo: los guardianes leen ESE bloque como «el CSS del teléfono», buscándolo por su
+   texto, así que no se abre otro antes ni se lo nombra literal en un comentario.) */
 
 /* ---- Navegación unificada (F3 Tramo 2): riel CON NOMBRE ≥768px · tabs <768px ----
    El riel era de solo-iconos con tooltip. Con nueve destinos eso no se entiende (reporte
@@ -240,7 +395,6 @@ body::after {
   background: var(--surface);
   border-right: 1px solid var(--hairline);
   backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   z-index: 20;
 }
 .shell-brand {
@@ -307,13 +461,13 @@ body::after {
 }
 .nav-link:hover {
   background: var(--acc-dim);
-  color: var(--acc-deep);
+  color: var(--acc-txt);
 }
 /* Activo: fondo + color + PESO + barra a la izquierda. Antes era solo un fondo tenue, que a
    un metro de distancia no se ve. El color nunca es el único indicador (§4 del diseño). */
 .nav-link.activa {
   background: var(--acc-dim);
-  color: var(--acc-deep);
+  color: var(--acc-txt);
   font-weight: 700;
   box-shadow: inset 2px 0 0 var(--acc);
 }
@@ -331,11 +485,11 @@ body::after {
 }
 .nav-item:hover {
   background: var(--acc-dim);
-  color: var(--acc-deep);
+  color: var(--acc-txt);
 }
 .nav-item.active {
   background: var(--acc-dim);
-  color: var(--acc-deep);
+  color: var(--acc-txt);
   box-shadow: inset 2px 0 0 var(--acc);
 }
 .shell-body {
@@ -357,6 +511,15 @@ body::after {
 }
 @media (prefers-reduced-motion: reduce) {
   .shell-body { transition: none; }
+}
+/* La bandeja (Conversaciones) son paneles de altura completa: el cuerpo del panel pasa a ser
+   una columna del alto de la ventana y la bandeja se queda con lo que dejan los avisos de
+   arriba. Con `height: 100dvh` fijo, un aviso arriba empujaba el redactor fuera de la pantalla.
+   En el teléfono la reserva de abajo (barra + Convi) ya va dentro del alto: `box-sizing`. */
+:root[data-bandeja="1"] .shell-body {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
 }
 .shell-tabs {
   display: none;
@@ -421,18 +584,38 @@ body::after {
   white-space: nowrap;
 }
 .pestana:hover {
-  color: var(--acc-deep);
+  color: var(--acc-txt);
   border-color: var(--acc);
 }
 .pestana.activa {
   background: var(--acc-dim);
   border-color: var(--acc);
-  color: var(--acc-deep);
+  color: var(--acc-txt);
   font-weight: 700;
 }
 .topbar-fecha {
   flex: 1 1 auto;
   min-width: 0;
+}
+/* Hoy: agenda a la izquierda, «Te esperan» + Créditos a la derecha — solo con espacio para
+   dos columnas. Era una rejilla fija de dos columnas: en un teléfono de 390px la derecha medía
+   128px («Créditos» con una palabra por línea y el anillo de 10px). 1100 es el mismo quiebre
+   con el que se compacta la bandeja (§5): con el riel de 214px, menos que eso ya va apretado. */
+.hoy-columnas {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 1099px) {
+  .hoy-columnas {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* En una columna, si hay clientes esperando respuesta, eso va antes que la agenda: es lo
+     único de la pantalla que pide hacer algo YA. */
+  .hoy-columnas[data-urgente="1"] > :last-child {
+    order: -1;
+  }
 }
 /* Aviso de instalar / actualizar la PWA: va EN EL FLUJO, arriba del contenido. No flota,
    así que no puede taparle nada a nadie (flotando abajo se comía la barra de pestañas, que
@@ -454,7 +637,7 @@ body::after {
   padding-bottom: 1px;
 }
 .indice a:hover {
-  color: var(--acc-deep);
+  color: var(--acc-txt);
   border-bottom-color: var(--acc);
 }
 /* Que el ancla no deje el título pegado al borde de la ventana. Acotado al panel: fuera de
@@ -489,10 +672,13 @@ body::after {
     display: flex;
     justify-content: space-around;
     align-items: center;
-    background: var(--surface);
+    /* SÓLIDA, no vidrio. Es el menú ENTERO del teléfono y el contenido pasa por detrás al
+       hacer scroll: con el 4% de blanco de `--surface` (y el desenfoque perdido en el build,
+       ver `.card`) los nombres de las pestañas se pisaban con lo de atrás — «Hoy» encima de
+       «$149.900». Con desenfoque disponible se deja ver un poco de color, nunca letras. */
+    background: var(--surface-solid);
     border-top: 1px solid var(--hairline);
     backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
     /* 45 y no 20: en teléfono esta barra es la ÚNICA navegación, así que gana el toque por
        APILADO y no por aritmética. Con 20 quedaba debajo de todo lo que flota (acceso de
        Convi 40, burbuja 41, menús 50, modales 60) y bastaba que uno la rozara un píxel
@@ -520,7 +706,36 @@ body::after {
     padding: 6px 8px;
   }
   .tab-item.active {
-    color: var(--acc-deep);
+    color: var(--acc-txt);
+  }
+  /* CHAT ABIERTO EN EL TELÉFONO (canon §5: «en chat abierto a pantalla completa, la tab bar se
+     oculta»). Lo marca la pantalla de Conversaciones en <html> mientras hay un chat abierto en
+     teléfono, igual que `data-convi`. Sin esto la barra quedaba debajo del redactor, la página
+     medía 140px de reserva más que la ventana y abrir un chat corría la ventana 287px: el
+     encabezado del chat (con «Volver») quedaba fuera de la pantalla. */
+  :root[data-chat-abierto="1"] .shell-tabs {
+    display: none;
+  }
+  :root[data-chat-abierto="1"] .shell-body {
+    padding-bottom: 0;
+  }
+  /* Aviso superior compacto: una línea, la explicación larga solo en escritorio. */
+  .aviso-superior {
+    margin: 8px 12px 0;
+    padding: 4px 4px 4px 12px;
+    gap: 6px;
+    font-size: 12.5px;
+    line-height: 1.3;
+  }
+  .aviso-superior-extra {
+    display: none;
+  }
+  .aviso-superior-accion,
+  .aviso-superior-cerrar {
+    min-height: 40px;
+  }
+  .aviso-superior-cerrar {
+    min-width: 40px;
   }
   /* El título ocupa menos en una pantalla de teléfono, pero sigue siendo el título. */
   .encabezado-titulo {
@@ -551,6 +766,13 @@ body::after {
    de un `<style>` de un .tsx (que es exactamente cómo se perdieron).
    ═══════════════════════════════════════════════════════════════════════════════════════ */
 .lp { --lp-max: 1120px; color: var(--ink); overflow-x: hidden; }
+/* CONTRASTE DE LA VITRINA. `--acc-deep` es un color de FONDO y de iconos: como color de TEXTO
+   chico daba 3,0-3,6 sobre blanco y 2,5 sobre el fondo oscuro (medido el 3-dic-2026), o sea que
+   justo lo que se quiere destacar —«Más conveniente», la oferta del hero, el ahorro— era lo que
+   peor se leía. El texto de acento usa este token: el mismo tono, oscurecido en claro (≥4,5:1) y
+   el acento brillante en Nocturna. El gris secundario se oscurece por la misma razón (4,2 → 5,6). */
+.lp { --lp-acc-txt: color-mix(in srgb, var(--acc-deep) 74%, #000); --lp-ok-txt: color-mix(in srgb, var(--ok) 62%, #000); --ink-dim: #5b5f66; }
+[data-theme="dark"] .lp { --lp-acc-txt: var(--acc); --lp-ok-txt: var(--ok); --ink-dim: #9a9ea6; }
 /* Los enlaces heredan el color del texto que los rodea, pero como VALOR POR DEFECTO: va en
    `:where()`, que no suma especificidad, así que cualquier regla posterior le gana con solo
    nombrarla.
@@ -564,26 +786,27 @@ body::after {
    `:where()` no hay carrera de especificidad que correr. Lo vigila `e2e/precios.spec.ts`. */
 :where(.lp a) { color: inherit; }
 .lp .display-italic { font-style: italic; }
-.lp-accent { color: var(--acc-deep); }
+.lp-accent { color: var(--lp-acc-txt); }
 
 /* NAV */
 .lp-nav { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 20px; padding: 14px clamp(16px,4vw,40px); backdrop-filter: blur(12px); background: color-mix(in srgb, var(--surface-solid) 82%, transparent); border-bottom: 1px solid var(--hairline); }
 .lp-logo { font-size: 22px; text-decoration: none; color: var(--ink); }
 .lp-links { display: flex; gap: 22px; margin-left: 18px; }
-.lp-links a { font-size: 14px; text-decoration: none; color: var(--ink-dim); }
+.lp-links a { font-size: 14px; text-decoration: none; color: var(--ink-dim); white-space: nowrap; }
 .lp-links a:hover { color: var(--ink); }
 .lp-nav-cta { margin-left: 12px; display: flex; align-items: center; gap: 12px; }
-.lp-burger { display: none; margin-left: 10px; background: none; border: none; color: var(--ink); cursor: pointer; }
+.lp-burger { display: none; margin-left: 6px; width: 44px; height: 44px; align-items: center; justify-content: center; border-radius: 11px; background: none; border: none; color: var(--ink); cursor: pointer; }
 .lp-mobile { position: sticky; top: 56px; z-index: 29; display: flex; flex-direction: column; gap: 4px; padding: 10px 16px 16px; background: var(--surface-solid); border-bottom: 1px solid var(--hairline); }
-.lp-mobile a { padding: 10px; text-decoration: none; color: var(--ink); border-radius: 10px; }
+.lp-mobile a { padding: 12px 10px; text-decoration: none; color: var(--ink); border-radius: 10px; }
+.lp-mobile .lp-btn { justify-content: center; }
 
 /* Botones */
 .lp-btn { display: inline-flex; align-items: center; gap: 8px; background: var(--acc); color: var(--acc-ink); border: none; border-radius: 12px; padding: 10px 18px; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer; transition: transform .15s, filter .15s; }
 .lp-btn:hover { transform: translateY(-1px); filter: brightness(1.05); }
 .lp-btn-lg { padding: 14px 24px; font-size: 15.5px; border-radius: 14px; }
-.lp-btn-invert { background: var(--acc-ink); color: var(--acc-deep); }
+.lp-btn-invert { background: var(--acc-ink); color: var(--acc); }
 .lp-ghost { display: inline-flex; align-items: center; gap: 8px; text-decoration: none; color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 10px 18px; font-size: 14px; font-weight: 600; background: transparent; }
-.lp-ghost:hover { border-color: var(--acc); color: var(--acc-deep); }
+.lp-ghost:hover { border-color: var(--acc); color: var(--lp-acc-txt); }
 .lp-ghost-lg { padding: 13px 22px; font-size: 15px; border-radius: 14px; }
 .lp-full { width: 100%; justify-content: center; margin-top: auto; }
 
@@ -591,19 +814,20 @@ body::after {
    primero que alguien toca si la pagina le llega del color que no lee bien, y escondido
    detras de un menu no existe. */
 .lp-tema { display: inline-grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; border: 1px solid var(--line); background: transparent; color: var(--ink-dim); cursor: pointer; transition: color .15s, border-color .15s; }
-.lp-tema:hover { color: var(--acc-deep); border-color: var(--acc); }
+.lp-tema:hover { color: var(--lp-acc-txt); border-color: var(--acc); }
 .lp-tema-slot { margin-left: auto; display: inline-flex; align-items: center; }
 
 /* HERO */
 .lp-hero { position: relative; padding: clamp(40px,7vw,90px) clamp(16px,4vw,40px) clamp(30px,5vw,60px); max-width: var(--lp-max); margin: 0 auto; }
 .lp-hero-grid { display: grid; grid-template-columns: 1.1fr .9fr; gap: 40px; align-items: center; }
-.lp-hero-copy h1 { font-size: clamp(32px,5.2vw,54px); line-height: 1.05; margin: 16px 0 0; font-weight: 600; letter-spacing: -0.5px; }
-.lp-eyebrow { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; color: var(--acc-deep); background: var(--acc-dim); border-radius: 999px; padding: 6px 13px; }
+.lp-hero-copy h1 { font-size: clamp(32px,5.2vw,54px); line-height: 1.05; margin: 16px 0 0; font-weight: 600; letter-spacing: -0.5px; text-wrap: balance; }
+.lp-head h2, .lp-head h1 { text-wrap: balance; }
+.lp-eyebrow { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; color: var(--lp-acc-txt); background: var(--acc-dim); border-radius: 999px; padding: 6px 13px; }
 .lp-sub { font-size: clamp(15px,1.6vw,18px); color: var(--ink-dim); line-height: 1.6; margin: 18px 0 0; max-width: 46ch; }
 /* M0 — el mensaje de los anuncios, repetido tal cual al aterrizar. Se lee como una línea
    sola en desktop y envuelve en celular (de donde viene casi todo el tráfico de Meta). */
 .lp-claim { display: inline-block; font-size: clamp(14px,1.5vw,16.5px); color: var(--ink); line-height: 1.55; margin: 16px 0 0; padding: 10px 15px; border: 1px solid var(--acc-dim); border-radius: 12px; background: var(--acc-dim); max-width: 46ch; }
-.lp-claim strong { color: var(--acc-deep); font-weight: 650; }
+.lp-claim strong { color: var(--lp-acc-txt); font-weight: 650; }
 .lp-hero-ctas { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0 0; }
 .lp-trust { display: flex; flex-wrap: wrap; gap: 16px; list-style: none; padding: 0; margin: 22px 0 0; }
 .lp-trust li { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-dim); }
@@ -636,14 +860,17 @@ body::after {
 /* Tira */
 .lp-strip { max-width: var(--lp-max); margin: 10px auto 0; padding: 24px clamp(16px,4vw,40px); display: grid; grid-template-columns: repeat(4,1fr); gap: 18px; }
 .lp-strip-item { display: flex; gap: 12px; align-items: flex-start; }
-.lp-strip-ic { flex-shrink: 0; width: 40px; height: 40px; border-radius: 11px; background: var(--acc-dim); color: var(--acc-deep); display: grid; place-items: center; }
+.lp-strip-ic { flex-shrink: 0; width: 40px; height: 40px; border-radius: 11px; background: var(--acc-dim); color: var(--lp-acc-txt); display: grid; place-items: center; }
 .lp-strip-t { margin: 0; font-size: 14px; font-weight: 600; }
 .lp-strip-d { margin: 2px 0 0; font-size: 12.5px; color: var(--ink-dim); line-height: 1.4; }
 
 /* Secciones */
 .lp-section { max-width: var(--lp-max); margin: 0 auto; padding: clamp(50px,7vw,88px) clamp(16px,4vw,40px); }
 .lp-section-alt { max-width: none; background: color-mix(in srgb, var(--acc) 4%, transparent); }
-.lp-section-alt > * { max-width: var(--lp-max); margin-left: auto; margin-right: auto; }
+/* Los hijos de la sección alterna miden lo mismo que el CONTENIDO de una sección normal (su
+   máximo MENOS el relleno lateral). Con el máximo entero, cada sección alterna salía 40 px más
+   ancha por lado y los bordes de las tarjetas no alineaban de una sección a la siguiente. */
+.lp-section-alt > * { max-width: calc(var(--lp-max) - 2 * clamp(16px,4vw,40px)); margin-left: auto; margin-right: auto; }
 .lp-head { text-align: center; max-width: 640px; margin: 0 auto 44px; }
 .lp-head h1, .lp-head h2, .lp-split h2, .lp-cta h2 { font-size: clamp(26px,3.6vw,38px); margin: 12px 0 0; font-weight: 600; letter-spacing: -0.3px; }
 .lp-head .lp-sub { margin: 14px auto 0; }
@@ -658,7 +885,7 @@ body::after {
 .lp-steps { display: grid; grid-template-columns: repeat(3,1fr); gap: 20px; }
 .lp-step { padding: 26px 22px; position: relative; }
 .lp-step-n { position: absolute; top: 18px; right: 20px; font-size: 40px; font-weight: 700; color: var(--acc); opacity: .18; }
-.lp-step-ic { width: 46px; height: 46px; border-radius: 13px; background: var(--acc-dim); color: var(--acc-deep); display: grid; place-items: center; }
+.lp-step-ic { width: 46px; height: 46px; border-radius: 13px; background: var(--acc-dim); color: var(--lp-acc-txt); display: grid; place-items: center; }
 .lp-step h3 { font-size: 18px; margin: 16px 0 6px; } .lp-step p { margin: 0; font-size: 14px; color: var(--ink-dim); line-height: 1.55; }
 
 /* Funciones */
@@ -667,7 +894,7 @@ body::after {
    izquierda. Asi la fila incompleta queda CENTRADA y se ve intencional con cualquier numero. */
 .lp-feats { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; }
 .lp-feat { flex: 1 1 288px; max-width: calc(33.3333% - 12px); padding: 24px 22px; }
-.lp-feat-ic { width: 46px; height: 46px; border-radius: 13px; background: var(--acc-dim); color: var(--acc-deep); display: grid; place-items: center; }
+.lp-feat-ic { width: 46px; height: 46px; border-radius: 13px; background: var(--acc-dim); color: var(--lp-acc-txt); display: grid; place-items: center; }
 .lp-feat h3 { font-size: 17px; margin: 15px 0 6px; } .lp-feat p { margin: 0; font-size: 14px; color: var(--ink-dim); line-height: 1.55; }
 
 /* Split "se arma solo" */
@@ -677,15 +904,15 @@ body::after {
    un titular largo la desborda en vez de envolver. */
 .lp-split-copy, .lp-split-visual { min-width: 0; }
 .lp-check { list-style: none; padding: 0; margin: 20px 0; display: flex; flex-direction: column; gap: 10px; }
-.lp-check li { display: flex; align-items: center; gap: 9px; font-size: 14.5px; color: var(--ink-dim); } .lp-check svg { color: var(--ok); flex-shrink: 0; }
+.lp-check li { display: flex; align-items: flex-start; gap: 9px; font-size: 14.5px; color: var(--ink-dim); } .lp-check svg { color: var(--ok); flex-shrink: 0; margin-top: 3px; }
 .lp-builder { padding: 22px; }
 .lp-builder-row { display: flex; justify-content: space-between; align-items: center; padding: 11px 0; border-bottom: 1px solid var(--hairline); font-size: 14px; }
 .lp-builder-lb { color: var(--ink-dim); } .lp-builder-val { font-weight: 600; }
-.lp-chip { background: var(--acc-dim); color: var(--acc-deep); border-radius: 999px; padding: 4px 11px; font-size: 12.5px; font-weight: 600; }
+.lp-chip { background: var(--acc-dim); color: var(--lp-acc-txt); border-radius: 999px; padding: 4px 11px; font-size: 12.5px; font-weight: 600; }
 .lp-builder-steps { margin: 16px 0; display: flex; flex-direction: column; gap: 9px; }
 .lp-builder-steps p { margin: 0; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
 .lp-builder-steps .done { color: var(--ink-dim); } .lp-builder-steps .done svg { color: var(--ok); }
-.lp-builder-steps .live { color: var(--acc-deep); font-weight: 600; }
+.lp-builder-steps .live { color: var(--lp-acc-txt); font-weight: 600; }
 .lp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); animation: lppulse 1.6s infinite; }
 @keyframes lppulse { 0%{ box-shadow: 0 0 0 0 color-mix(in srgb,var(--ok) 60%,transparent) } 70%{ box-shadow: 0 0 0 8px transparent } 100%{ box-shadow: 0 0 0 0 transparent } }
 
@@ -693,12 +920,12 @@ body::after {
 .lp-price-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 20px; align-items: stretch; }
 .lp-price { padding: 26px 24px; display: flex; flex-direction: column; }
 .lp-price-feat { border-color: var(--acc); box-shadow: 0 20px 50px -28px color-mix(in srgb,var(--acc) 80%,transparent); position: relative; }
-.lp-price-tag { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; font-size: 11.5px; font-weight: 700; color: var(--acc-deep); background: var(--acc-dim); border-radius: 999px; padding: 4px 11px; }
-.lp-price-tag-free { color: var(--ok); background: color-mix(in srgb,var(--ok) 15%,transparent); }
+.lp-price-tag { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; font-size: 11.5px; font-weight: 700; color: var(--lp-acc-txt); background: var(--acc-dim); border-radius: 999px; padding: 4px 11px; }
+.lp-price-tag-free { color: var(--lp-ok-txt); background: color-mix(in srgb,var(--ok) 15%,transparent); }
 /* El bono de un pack ("+10% extra") y los carteles de pack destacado. Van dentro del <li>
    de la lista de recargas, así que se dimensionan en relación al texto de la línea. */
 .lp-bono { color: var(--ok); font-weight: 700; }
-.lp-pack-tag { display: inline-block; margin-left: 6px; font-size: 11px; font-style: normal; font-weight: 700; color: var(--acc-deep); background: var(--acc-dim); border-radius: 999px; padding: 2px 8px; vertical-align: 1px; }
+.lp-pack-tag { display: inline-block; margin-left: 6px; font-size: 11px; font-style: normal; font-weight: 700; color: var(--lp-acc-txt); background: var(--acc-dim); border-radius: 999px; padding: 2px 8px; vertical-align: 1px; }
 .lp-price h3 { font-size: 20px; margin: 14px 0 4px; }
 .lp-price-amount { font-size: 34px; margin: 0; font-weight: 600; } .lp-price-amount span { font-size: 15px; color: var(--ink-dim); font-weight: 400; }
 /* Cuando el catálogo no se pudo confirmar: texto, no una cifra, y al tamaño del texto. */
@@ -709,13 +936,13 @@ body::after {
 /* Un enlace DENTRO de un párrafo tiene que verse como un enlace: con `color: inherit` del
    reset, «Ver todos los planes y qué incluye cada uno» se servía del mismo gris que el texto
    que lo rodea, o sea invisible como enlace en la tarjeta que manda a `/precios`. */
-.lp-price-note a, .lp-fineprint a, .lp-cierre a, .lp-calc-tope a, .lp-qa a, .lp-sub a { color: var(--acc-deep); text-decoration: underline; text-underline-offset: 2px; }
+.lp-price-note a, .lp-fineprint a, .lp-cierre a, .lp-calc-tope a, .lp-qa a, .lp-sub a { color: var(--lp-acc-txt); text-decoration: underline; text-underline-offset: 2px; }
 
 /* FAQ */
 .lp-faq { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
 .lp-faq-item { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--surface-solid); }
 .lp-faq-item button { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 18px; background: none; border: none; color: var(--ink); font-size: 15px; font-weight: 600; text-align: left; cursor: pointer; }
-.lp-faq-item svg { transition: transform .2s; color: var(--acc-deep); flex-shrink: 0; }
+.lp-faq-item svg { transition: transform .2s; color: var(--lp-acc-txt); flex-shrink: 0; }
 .lp-faq-item.open svg { transform: rotate(180deg); }
 .lp-faq-a { max-height: 0; overflow: hidden; transition: max-height .25s ease; }
 .lp-faq-item.open .lp-faq-a { max-height: 240px; }
@@ -733,7 +960,7 @@ body::after {
 .lp-foot-tag { font-size: 13px; color: var(--ink-dim); margin: 8px 0 0; max-width: 30ch; line-height: 1.5; }
 .lp-foot-h { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-dim); margin: 0 0 12px; }
 .lp-footer-grid a { display: block; font-size: 14px; color: var(--ink-dim); text-decoration: none; padding: 4px 0; }
-.lp-footer-grid a:hover { color: var(--acc-deep); }
+.lp-footer-grid a:hover { color: var(--lp-acc-txt); }
 .lp-foot-bottom { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-top: 34px; padding-top: 20px; border-top: 1px solid var(--hairline); font-size: 12.5px; color: var(--ink-dim); }
 
 /* Animación de entrada */
@@ -743,15 +970,22 @@ body::after {
 /* Responsive */
 @media (max-width: 900px) {
   .lp-hero-grid, .lp-split { grid-template-columns: 1fr; }
-  .lp-hero-visual { order: -1; }
+  /* En el teléfono va PRIMERO lo que se vende: titular, oferta y botón. Con la maqueta del
+     teléfono arriba (`order:-1`), a 390×844 el titular empezaba en y=679, el botón en y=988
+     —bajo el pliegue— y el aviso de cookies tapaba lo poco que asomaba (medido 3-dic-2026). */
+  .lp-hero-visual { order: 1; }
   .lp-strip { grid-template-columns: repeat(2,1fr); }
   .lp-steps, .lp-price-grid { grid-template-columns: 1fr; }
   .lp-feat { max-width: none; flex-basis: 100%; }
   .lp-footer-grid { grid-template-columns: 1fr 1fr; }
 }
-@media (max-width: 680px) {
+/* El menú compacto entra en TABLET, no solo en el teléfono: entre 700 y 1000 px los enlaces se
+   partían en dos líneas y la cabecera saltaba de 67 a 91 px de alto. */
+@media (max-width: 960px) {
   .lp-links, .lp-nav-cta { display: none; }
   .lp-burger { display: inline-flex; }
+}
+@media (max-width: 680px) {
   .lp-strip { grid-template-columns: 1fr; }
   .lp-footer-grid { grid-template-columns: 1fr; }
 }
@@ -770,7 +1004,7 @@ body::after {
    distintas y la rejilla se veía desarmada. */
 .lp-price-grid { margin-top: 8px; }
 .lp-price-tag-plain { color: var(--ink-dim); background: color-mix(in srgb, var(--ink) 7%, transparent); }
-.lp-price-por-mes { margin: 2px 0 0; min-height: 18px; font-size: 13.5px; color: var(--acc-deep); font-weight: 650; }
+.lp-price-por-mes { margin: 2px 0 0; min-height: 18px; font-size: 13.5px; color: var(--lp-acc-txt); font-weight: 650; }
 .lp-price-foot { margin-top: auto; }
 .lp-price-foot .lp-btn, .lp-price-foot .lp-ghost { width: 100%; justify-content: center; }
 
@@ -793,9 +1027,9 @@ body::after {
 .lp-g-barra { display: block; height: 100%; border-radius: 999px; background: color-mix(in srgb, var(--ink) 26%, transparent); }
 .lp-g-mejor .lp-g-barra { background: linear-gradient(90deg, var(--acc-deep), var(--acc)); }
 .lp-g-valor { font-size: 14.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.lp-g-mejor .lp-g-valor { color: var(--acc-deep); }
+.lp-g-mejor .lp-g-valor { color: var(--lp-acc-txt); }
 .lp-g-pie { grid-column: 2 / -1; font-size: 12px; color: var(--ink-dim); }
-.lp-g-ahorro { color: var(--acc-deep); font-weight: 650; }
+.lp-g-ahorro { color: var(--lp-acc-txt); font-weight: 650; }
 .lp-grafica-nota { margin: 16px 0 0; font-size: 12.5px; color: var(--ink-dim); }
 
 /* ---- /precios: la barra proporcional dentro de la calculadora ---- */
@@ -807,7 +1041,7 @@ body::after {
 .lp-calc { max-width: 760px; margin: 0 auto; padding: 24px clamp(16px,3vw,26px); }
 .lp-calc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; }
 .lp-calc-head p { margin: 0; font-size: 14.5px; }
-.lp-calc-n { font-size: clamp(26px,4vw,34px); font-weight: 650; color: var(--acc-deep); font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap; }
+.lp-calc-n { font-size: clamp(26px,4vw,34px); font-weight: 650; color: var(--lp-acc-txt); font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap; }
 /* El deslizador se dibuja ENTERO con los tokens. Con el control nativo, Chromium pinta la
    pista por su cuenta y en la pagina clara salia casi NEGRA —ni `accent-color` ni
    `color-scheme` se la quitan—, que es lo que delataba que la seccion no estaba terminada.
@@ -836,7 +1070,7 @@ body::after {
 .lp-cierre { max-width: 64ch; margin: 30px auto 0; text-align: center; font-size: 13.5px; color: var(--ink-dim); line-height: 1.6; }
 
 /* ---- /precios: las recargas y las preguntas ---- */
-.lp-recargas { display: grid; grid-template-columns: repeat(3,1fr); gap: 14px; margin: 26px 0 0; }
+.lp-recargas { display: grid; grid-template-columns: repeat(3,1fr); gap: 14px; margin: 26px auto 0; }
 .lp-recarga { padding: 18px 20px; }
 .lp-recarga-plan { margin: 0; font-size: 12.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-dim); }
 .lp-recarga-precio { margin: 6px 0 0; font-size: 26px; font-weight: 600; }

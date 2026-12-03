@@ -59,14 +59,18 @@ test.describe("Jornada D — marca ajena en conversia-web", () => {
     await expect(pedirAyuda).toBeVisible({ timeout: 15_000 });
     await pedirAyuda.click();
 
-    // El botón de ayuda cayó a un enlace de soporte (wa.me o mailto:soporte) — nunca un botón
-    // muerto. Con el fix esto ocurre casi al instante; con el bug nunca ocurre (abría la burbuja).
+    // El botón de ayuda cae a SOPORTE — nunca un botón muerto: WhatsApp si la plataforma lo
+    // configuró, y si no, el formulario "Hablar con una persona del equipo" DENTRO del panel. Ya
+    // no un mailto: soporte@conversia.cl rebotaba (el dominio no recibe correo).
     await expect
-      .poll(async () => (await openedUrls(page)).some((u) => /wa\.me|mailto:soporte/i.test(u)), {
-        timeout: 6_000,
-        message: "Se esperaba que 'Pedir ayuda' abriera un enlace de soporte (fallback de elegibilidad)",
-      })
+      .poll(
+        async () =>
+          (await openedUrls(page)).some((u) => /wa\.me/i.test(u)) ||
+          (await page.getByRole("dialog", { name: /Hablar con una persona del equipo/i }).count()) > 0,
+        { timeout: 6_000, message: "Se esperaba que 'Pedir ayuda' llevara a soporte (WhatsApp o el formulario del panel)" },
+      )
       .toBe(true);
+    expect((await openedUrls(page)).some((u) => /^mailto:/i.test(u)), "un mailto a un dominio sin correo no es soporte").toBe(false);
 
     // Dejo correr cualquier apertura/respuesta asíncrona ERRÓNEA que el bug produciría…
     await page.waitForTimeout(1500);

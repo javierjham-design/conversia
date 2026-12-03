@@ -15,8 +15,15 @@
  * que ya costó una pantalla).
  */
 
-/** Rutas que nacen en CLARO. El resto —el panel, el super admin, el mini-sitio— en Nocturna. */
-export const RUTAS_EN_CLARO = ["/precios", "/crear", "/legal"] as const;
+/**
+ * Rutas que nacen en CLARO. El resto —el panel, el super admin, el mini-sitio— en Nocturna.
+ *
+ * Es TODO el embudo público, no solo la vitrina: con la lista corta, el recorrido de un
+ * visitante nuevo era portada (claro) → /crear (claro) → /registro (OSCURO), y el cambio de piel
+ * justo en el formulario de alta se lee como "me mandaron a otro sitio". El login y la
+ * recuperación de clave van igual: son la puerta, y el panel recién empieza al entrar.
+ */
+export const RUTAS_EN_CLARO = ["/precios", "/crear", "/legal", "/registro", "/login", "/recuperar", "/verify", "/baja"] as const;
 
 export type Tema = "light" | "dark";
 

@@ -5,7 +5,7 @@ import { padmin } from "@/lib/platform-api";
 // V2-8 — COLA DE EXCEPCIONES: el home operativo de la consola. Nadie revisa fichas sanas;
 // se opera por excepción (bot fallando, saldo 0 sin recarga, número enfermo, margen negativo…).
 
-type Exc = { id: string; organizationId: string; orgName: string | null; type: string; severity: string; title: string; detail: string | null; status: string; createdAt: string };
+type Exc = { id: string; organizationId: string; orgName: string | null; type: string; severity: string; title: string; detail: string | null; status: string; dedupeKey?: string | null; createdAt: string };
 
 const TYPE_LABEL: Record<string, string> = {
   qa_failed: "QA falló",
@@ -19,6 +19,8 @@ const TYPE_LABEL: Record<string, string> = {
   verificacion_negocio: "Verificación de negocio (Meta)",
   margen_negativo: "Margen negativo",
   abandono_alta: "Alta abandonada",
+  // A1 — un cliente escaló (Convi o el formulario de soporte) y espera a una persona.
+  soporte_espera: "Cliente espera respuesta",
 };
 const SEV_COLOR: Record<string, string> = { critical: "var(--danger)", warning: "var(--warn)", info: "var(--ink-dim)" };
 
@@ -77,6 +79,10 @@ export default function Excepciones() {
               </div>
               {e.status !== "resolved" ? (
                 <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                  {/* Un cliente esperando se responde desde Soporte, con el ticket ya abierto. */}
+                  {e.type === "soporte_espera" && e.dedupeKey ? (
+                    <a href={`/admin/soporte?t=${encodeURIComponent(e.dedupeKey)}`} className="text-accent" style={{ fontSize: 12, textDecoration: "none", alignSelf: "center", marginRight: 4 }}>Responder</a>
+                  ) : null}
                   <a href={`/admin/organizations/${e.organizationId}`} className="text-accent" style={{ fontSize: 12, textDecoration: "none", alignSelf: "center", marginRight: 4 }}>Ver ficha</a>
                   <button onClick={() => act(e.id, "assign")} style={{ fontSize: 12, padding: "5px 11px", borderRadius: 999, border: "1px solid var(--line)", background: "transparent", color: "var(--ink)", cursor: "pointer" }}>Tomar</button>
                   <button onClick={() => act(e.id, "resolve")} className="btn-accent" style={{ fontSize: 12, padding: "5px 12px" }}>Resolver</button>
