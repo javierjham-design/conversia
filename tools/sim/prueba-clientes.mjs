@@ -648,9 +648,10 @@ async function montarPorApi(neg, cuenta, informe) {
 
 /** Lo que Convi no dejó hecho se completa por API, y queda anotado como hallazgo. */
 async function completarLoQueFalte(neg, cuenta, informe) {
-  const pros = sql(`select name, meta from professionals where organization_id = ${lit(cuenta.orgId)} and active`);
+  // El "Recurso de ejemplo" del paquete del rubro NO cuenta: no atiende a clientes.
+  const pros = sql(`select name, meta from professionals where organization_id = ${lit(cuenta.orgId)} and active and coalesce(meta->>'isExample','false') <> 'true'`);
   if (!pros.length) {
-    informe.fallos.push("MONTAJE: no quedó ningún profesional cargado; se cargaron por API para poder seguir");
+    informe.fallos.push("MONTAJE: no quedó nadie que atienda (solo el recurso de ejemplo); se cargaron por API para poder seguir");
     await montarPorApi(neg, cuenta, informe);
   } else if (pros.every((p) => !(p.meta?.workingHours ?? []).length)) {
     informe.fallos.push("MONTAJE: los profesionales quedaron SIN horario (el bot no puede ofrecer horas)");

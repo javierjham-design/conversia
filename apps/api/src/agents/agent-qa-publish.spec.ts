@@ -26,6 +26,7 @@ function makePrisma() {
     // Marca TuBot: esta prueba es de la regla de publicar; lo de Conversia (completar las
     // herramientas, exigir las de agenda) está en test/herramientas-de-atencion.spec.ts.
     organization: { findUnique: async () => ({ brand: "tubot", settings: {} }) },
+    professional: { findMany: async () => [] },
     auditLog: { create: async ({ data }: any) => { audit.push(data); return data; } },
   };
   // V2-8: la cola de excepciones de la consola (raiseException escribe acá).

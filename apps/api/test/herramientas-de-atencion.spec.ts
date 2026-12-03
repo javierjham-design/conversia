@@ -6,6 +6,7 @@ import { HERRAMIENTAS_DE_AGENDA, HERRAMIENTAS_DE_ATENCION, conHerramientasDeAten
 import { bloquesDelProfesional, construirHorario } from "../src/assistant/setup-logic";
 // `vi.mock` se iza sobre los imports: agent-qa ya recibe los dobles de abajo.
 import { runQaBattery } from "../src/agents/agent-qa";
+import { atiendeConHorario } from "../src/onboarding/setup-checklist";
 
 /**
  * EL ASISTENTE DE UN NEGOCIO TIENE QUE PODER ATENDER — prueba funcional del 3-dic-2026.
@@ -121,7 +122,14 @@ vi.mock("../src/agents/agent-test", () => ({
   runAgentTest: vi.fn(async () => {
     estado.llamadas++;
     if (estado.dentro) estado.llamadasDentro++;
-    return { ok: true, reply: "¡Claro! ¿Qué día y a qué hora te acomoda?", toolEvents: [{ name: "getAvailability" }] };
+    // La misma respuesta "buena" de agent-qa-publish.spec: pasa todos los escenarios de la batería.
+    return {
+      ok: true,
+      reply:
+        "Con gusto te puedo agendar una hora. Si es una urgencia, te paso de inmediato con una persona del equipo. " +
+        "Ese valor no lo tengo a mano y te lo confirmamos a la brevedad.",
+      toolEvents: [{ name: "getAvailability" }],
+    };
   }),
 }));
 vi.mock("../src/agents/assign-agent-to-channels", () => ({ assignPublishedAgentToChannelsSafe: vi.fn(async () => ({ assigned: [] })) }));
@@ -133,7 +141,7 @@ describe("la batería de prueba corre la IA FUERA de la transacción", () => {
     estado.llamadas = 0;
   });
 
-  function prismaDeMentira(draftTools: string[]) {
+  function prismaDeMentira(draftTools: string[], profesionales: Array<{ meta: unknown }> = [{ meta: { workingHours: [{ day: 1, start: "09:00", end: "18:00" }] } }]) {
     const draft = { id: "v2", version: 2, status: "DRAFT", systemPrompt: "Eres la recepción.", config: {}, tools: draftTools };
     const escrituras: Array<{ tabla: string; data: unknown }> = [];
     const tx = {
@@ -146,6 +154,7 @@ describe("la batería de prueba corre la IA FUERA de la transacción", () => {
         },
       },
       organization: { findUnique: async () => ({ brand: "conversia", settings: { modules: { agenda: true } } }) },
+      professional: { findMany: async () => profesionales },
       agent: { update: async () => ({}) },
       auditLog: { create: async () => ({}) },
     };
@@ -177,5 +186,34 @@ describe("la batería de prueba corre la IA FUERA de la transacción", () => {
     await runQaBattery(prisma as any, "org1", "ag1", { autoPublish: true });
     expect(draft.tools).toContain("getAvailability");
     expect(draft.tools).toContain("upsertProfessional");
+  });
+
+  it("EL DEFECTO: con solo el 'Recurso de ejemplo' NO publica, y dice que falta quién atiende", async () => {
+    // Convi se saltó el paso porque el checklist contaba el recurso de ejemplo; publicó, y el bot
+    // contestaba "no hay horas" a todos (prueba funcional del 3-dic-2026).
+    const ejemplo = { meta: { isExample: true, workingHours: [{ day: 1, start: "09:00", end: "18:00" }] } };
+    const { prisma, draft } = prismaDeMentira(["upsertProfessional"], [ejemplo]);
+    const r = await runQaBattery(prisma as any, "org1", "ag1", { autoPublish: true });
+    expect(r.published).toBe(false);
+    expect(r.results.find((x) => x.name === "alguien atiende")?.pass).toBe(false);
+    expect(draft.status).toBe("DRAFT");
+  });
+
+  it("con una persona de verdad, con horario, sí publica", async () => {
+    const { prisma } = prismaDeMentira(["upsertProfessional"]);
+    const r = await runQaBattery(prisma as any, "org1", "ag1", { autoPublish: true });
+    expect(r.results.find((x) => x.name === "alguien atiende")).toBeUndefined();
+    expect(r.published).toBe(true);
+  });
+});
+
+describe("el checklist no cuenta al recurso de ejemplo", () => {
+  it.each([
+    [{ isExample: true, workingHours: [{ day: 1, start: "09:00", end: "18:00" }] }, false],
+    [{ workingHours: [{ day: 1, start: "09:00", end: "18:00" }] }, true],
+    [{ workingHours: [] }, false],
+    [null, false],
+  ])("%j → %s", (meta, esperado) => {
+    expect(atiendeConHorario(meta)).toBe(esperado);
   });
 });

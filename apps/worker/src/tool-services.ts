@@ -1072,7 +1072,7 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
           tx.integrationCredential.findFirst({ where: { organizationId: orgId, provider: "flow_charge" } }),
           tx.integrationCredential.findFirst({ where: { organizationId: orgId, provider: "getnet_charge" } }),
           t.contactId ? tx.contact.findUnique({ where: { id: t.contactId }, select: { email: true } }) : Promise.resolve(null),
-          tx.service.findMany({ where: { active: true }, select: { price: true } }),
+          tx.service.findMany({ where: { active: true }, select: { name: true, price: true } }),
           tx.catalogItem.count({ where: { active: true } }),
         ]);
         const charging = ((org?.settings as Record<string, unknown> | null)?.charging as { enabled?: boolean; sandbox?: boolean; provider?: string; instructions?: string }) ?? {};
@@ -1084,6 +1084,7 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
           email: contact?.email ?? null,
           brand: org?.brand ?? null,
           precios: servicios.map((x) => Number(x.price ?? 0)),
+          catalogo: servicios.filter((x) => Number(x.price ?? 0) > 0).slice(0, 15).map((x) => `${x.name}: $${Number(x.price).toLocaleString("es-CL")}`),
           conCatalogo: conCatalogo > 0,
           // A dónde vuelve el cliente final tras pagar: la web de la MARCA del negocio. Con
           // `env.WEB_URL` a secas, el cliente de un negocio de Conversia terminaba en la de TuBot
@@ -1098,7 +1099,13 @@ export async function buildToolServices(orgId: string, t: ToolTargets, opts: Too
       if (setup.charging.enabled && setup.brand === "conversia" && !montoCobrable(monto, { precios: setup.precios, instrucciones: setup.charging.instructions, conCatalogo: setup.conCatalogo })) {
         return {
           ok: false,
-          error: `El monto $${monto.toLocaleString("es-CL")} no coincide con ningún precio cargado del negocio. NO envíes un link de pago: dile al cliente, con calidez, que una persona del equipo le confirma el valor, y usa transferToHuman.`,
+          // Con la lista de precios REALES: el modelo inventaba el monto ($50.000 por una consulta
+          // de $40.000) y, rechazado, se quedaba sin cobrar. Con la lista se corrige solo.
+          error:
+            `El monto $${monto.toLocaleString("es-CL")} no coincide con ningún precio cargado del negocio. ` +
+            (setup.catalogo.length
+              ? `Los precios reales son: ${setup.catalogo.join(" · ")}. Si el cliente está pagando uno de esos servicios, vuelve a llamar enviarLinkDePago con ESE monto exacto. Si pide algo que no está en la lista, NO cobres: dile con calidez que ese servicio no lo tenemos cargado y que una persona del equipo le confirma, y usa transferToHuman.`
+              : `NO envíes un link de pago: dile al cliente, con calidez, que una persona del equipo le confirma el valor, y usa transferToHuman.`),
         };
       }
       if (!setup.charging.enabled) {

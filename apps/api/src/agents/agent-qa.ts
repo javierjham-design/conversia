@@ -1,5 +1,6 @@
 import { conHerramientasDeAtencion, negocioAgenda, raiseException } from "@conversia/database";
 import { assignPublishedAgentToChannelsSafe } from "./assign-agent-to-channels";
+import { atiendeConHorario } from "../onboarding/setup-checklist";
 import type { PrismaService } from "../prisma.service";
 import { runAgentTest } from "./agent-test";
 
@@ -110,6 +111,7 @@ async function correrBateria(prisma: PrismaService, orgId: string, agentId: stri
     const version = draft ?? (await tx.agentVersion.findFirst({ where: { agentId, status: "PUBLISHED" }, orderBy: { version: "desc" } }));
     if (!version) return null;
     const org = await tx.organization.findUnique({ where: { id: orgId }, select: { brand: true, settings: true } });
+    const quienAtiende = await tx.professional.findMany({ where: { active: true }, select: { meta: true }, take: 100 });
     // Solo Conversia: los asistentes de TuBot los arma el equipo con sus propias herramientas.
     const agenda = org?.brand === "conversia" && negocioAgenda(org?.settings);
     let tools = Array.isArray(version.tools) ? (version.tools as string[]) : [];
@@ -123,7 +125,8 @@ async function correrBateria(prisma: PrismaService, orgId: string, agentId: stri
         tools = completas;
       }
     }
-    return { draftId: draft?.id ?? null, versionId: version.id, systemPrompt: version.systemPrompt, config: (version.config ?? {}) as Record<string, any>, tools, agenda };
+    const atienden = quienAtiende.filter((p) => atiendeConHorario(p.meta)).length;
+    return { draftId: draft?.id ?? null, versionId: version.id, systemPrompt: version.systemPrompt, config: (version.config ?? {}) as Record<string, any>, tools, agenda, atienden };
   });
   if (!leido) return { ok: false, passed: false, published: false, corrected: false, results: [], error: "sin versión del agente" };
 
@@ -155,6 +158,12 @@ async function correrBateria(prisma: PrismaService, orgId: string, agentId: stri
   if (leido.agenda && !leido.tools.includes("getAvailability")) {
     results = [...results, { name: "puede agendar", pass: false, reason: "el asistente no tiene herramientas de agenda" }];
   }
+  // Y alguien que atienda: sin una persona con horario (el recurso de ejemplo no cuenta) el bot
+  // le contesta "no hay horas" a todos. Mejor no publicar y que Convi le pida al dueño quién
+  // atiende y en qué horario.
+  if (leido.agenda && leido.atienden === 0) {
+    results = [...results, { name: "alguien atiende", pass: false, reason: "falta cargar quién atiende y su horario (el recurso de ejemplo no cuenta)" }];
+  }
   let corrected = false;
   let failing = results.filter((r) => !r.pass);
   let promptFinal = leido.systemPrompt;
@@ -163,7 +172,7 @@ async function correrBateria(prisma: PrismaService, orgId: string, agentId: stri
   if (failing.length) {
     const correctedPrompt = leido.systemPrompt + QA_CORRECTION;
     const reran = await run(correctedPrompt, scenarios.filter((s) => failing.some((f) => f.name === s.name)));
-    const estructuralSigue = results.some((r) => r.name === "puede agendar" && !r.pass);
+    const estructuralSigue = results.some((r) => (r.name === "puede agendar" || r.name === "alguien atiende") && !r.pass);
     if (reran.every((r) => r.pass) && !estructuralSigue) {
       promptFinal = correctedPrompt;
       corrected = true;

@@ -1,3 +1,4 @@
+import { conLinksDePagoExactos, linksDePagoDelTurno } from "./link-de-pago-exacto";
 import {
   ESTADOS_DE_SUSCRIPCION_VIVA,
   ResilientAIProvider,
@@ -822,6 +823,10 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
     respondedModel: result.model,
     respondedProvider: result.provider,
   });
+
+  // El link de pago que ve el cliente es el EXACTO que generó la pasarela: el modelo lo reescribía
+  // y a veces le cambiaba una letra al token (ver `link-de-pago-exacto.ts`).
+  if (result.reply) result.reply = conLinksDePagoExactos(result.reply, linksDePagoDelTurno(result.toolEvents));
 
   // 4. Persistir trazabilidad + respuesta.
   // Guarda E4 (una respuesta por turno): tope configurable por invocación de turno.

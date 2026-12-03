@@ -746,17 +746,14 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
       async execute(ctx, input: any) {
         const s = services(ctx);
         const convId = cacheKey(ctx);
-        // GUARDIA: si ya se agendó una cita en esta conversación hace poco, NO crear otra
-        // (el modelo a veces reintenta/agenda dos slots) → se devuelve la ya creada.
-        const prior = bookedCache.get(convId);
-        if (prior && Date.now() - prior.at < BOOKING_LOCK_MS) {
-          return {
-            ok: true,
-            alreadyBooked: true,
-            appointment: prior.appt,
-            message: `Ya quedó agendada la cita para ${prior.cuando}. No se creó otra. Confírmasela al paciente; si pide una hora DISTINTA, avísale que ya tiene una reservada.`,
-          };
-        }
+        // GUARDIA: si ya se agendó una cita en esta conversación hace poco, un REINTENTO de la
+        // MISMA hora devuelve la ya creada (el modelo a veces reintenta). Una hora DISTINTA ya no se
+        // bloquea acá: es un reagendamiento, y lo resuelve la guardia persistente de más abajo
+        // MOVIENDO la cita que tiene (nunca creando una segunda). Antes esta guardia contestaba
+        // "ya tienes una reservada" a todo, y reagendar en la misma conversación era imposible: el
+        // bot terminaba diciendo "no se pudo crear otra" (prueba funcional del 3-dic-2026).
+        const priorEntry = bookedCache.get(convId);
+        const prior = priorEntry && Date.now() - priorEntry.at < BOOKING_LOCK_MS ? priorEntry : null;
         const contact = await s.contactInfo();
         let phone = contact.phone;
         // Canales SIN número propio (Instagram/Messenger): si el modelo trae el teléfono
@@ -837,6 +834,14 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
             }
           }
         }
+        if (prior && new Date(prior.appt.start).getTime() === new Date(slot.start).getTime() && (!prior.appt.professionalId || prior.appt.professionalId === slot.professionalId)) {
+          return {
+            ok: true,
+            alreadyBooked: true,
+            appointment: prior.appt,
+            message: `Ya quedó agendada la cita para ${prior.cuando}. No se creó otra. Confírmasela al paciente tal cual.`,
+          };
+        }
         // GUARDIA PERSISTENTE anti doble-agendamiento (sobrevive reinicios del worker y
         // ventanas largas, al revés que bookedCache que es memoria por 3 min). Consulta las
         // citas REALES del paciente en el proveedor y, si YA tiene una cita ACTIVA:
@@ -903,7 +908,11 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
           }
         } catch {
           // Si el proveedor no responde la consulta/cambio, seguimos al flujo de creación normal:
-          // preferimos agendar a bloquear por un bache de red (bookedCache cubre el mismo turno).
+          // preferimos agendar a bloquear por un bache de red. SALVO que en esta misma conversación
+          // ya se haya agendado otra hora: ahí crear sería dejarle DOS citas al paciente.
+          if (prior && !input.esCitaAdicional) {
+            return { error: "No pude mover la hora que el paciente ya tiene reservada. Discúlpate en una frase y deriva a una persona con transferToHuman para que haga el cambio." };
+          }
         }
         const end = slot.end ?? new Date(new Date(slot.start).getTime() + 30 * 60000).toISOString();
         // Firma de origen en el comentario de la cita: siempre se sabe qué agente agendó.

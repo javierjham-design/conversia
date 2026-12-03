@@ -398,9 +398,18 @@ function hasAnyInterval(hours: unknown): boolean {
   return Object.values(hours as Record<string, unknown>).some((v) => Array.isArray(v) && v.length > 0);
 }
 
-/** ¿El profesional tiene horario semanal? (`meta.workingHours = [{day,start,end}]`). */
-function hasWorkingHours(meta: unknown): boolean {
-  const wh = (meta as { workingHours?: unknown } | null)?.workingHours;
+/**
+ * ¿Es alguien que ATIENDE, con horario semanal? (`meta.workingHours = [{day,start,end}]`).
+ *
+ * El "Recurso de ejemplo" que siembra el paquete del rubro NO cuenta: la agenda del cliente lo
+ * excluye, y contarlo acá daba el paso "Agrega un profesional" por hecho desde el registro. En la
+ * prueba funcional del 3-dic-2026, Convi se saltó ese paso en dos negocios, publicó, y el bot
+ * contestaba "no hay horas" a todos porque nadie atendía.
+ */
+export function atiendeConHorario(meta: unknown): boolean {
+  const m = meta as { workingHours?: unknown; isExample?: unknown } | null;
+  if (m?.isExample === true) return false;
+  const wh = m?.workingHours;
   return Array.isArray(wh) && wh.length > 0;
 }
 
@@ -463,7 +472,7 @@ export async function readSetupFacts(
     // El horario vive en meta.workingHours (JSON): se filtra en memoria, no en SQL.
     admin.professional
       .findMany({ where: { organizationId, active: true }, select: { meta: true }, take: 100 })
-      .then((rows: { meta: unknown }[]) => rows.filter((p) => hasWorkingHours(p.meta)).length)
+      .then((rows: { meta: unknown }[]) => rows.filter((p) => atiendeConHorario(p.meta)).length)
       .catch(() => 0),
     // PUBLICADO: un borrador no atiende a nadie (hallazgo 1 de la auditoría).
     admin.agentVersion.count({ where: { organizationId, status: "PUBLISHED", agent: { deletedAt: null, active: true } } }).catch(() => 0),

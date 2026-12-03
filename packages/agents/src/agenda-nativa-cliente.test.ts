@@ -188,3 +188,30 @@ describe("cancelarCita", () => {
     expect(ctx.services.handoffs).toHaveLength(1);
   });
 });
+
+describe("reagendar en la MISMA conversación", () => {
+  it("EL DEFECTO: pedir otra hora después de reservar MUEVE la cita (antes: 'no se pudo crear otra')", async () => {
+    const sched = makeScheduling();
+    const reg = registro();
+    const ctx = makeCtx(sched, "c-misma-conv");
+    const horas = JSON.parse((await reg.execute("getAvailability", { fromDate: DAY, toDate: DAY }, ctx)).content).horas as { id: string }[];
+    const primera = JSON.parse((await reg.execute("createAppointment", { slotId: horas[0]!.id }, ctx)).content);
+    expect(primera.ok).toBe(true);
+    const segunda = JSON.parse((await reg.execute("createAppointment", { slotId: horas[1]!.id }, ctx)).content);
+    expect(segunda.alreadyBooked).toBeUndefined();
+    expect(segunda.rescheduled).toBe(true);
+    expect(sched.appts).toHaveLength(1);
+    expect(sched.appts[0]!.start).toBe(`${DAY}T14:00:00.000Z`);
+  });
+
+  it("y el reintento de la MISMA hora devuelve la ya creada, sin duplicar", async () => {
+    const sched = makeScheduling();
+    const reg = registro();
+    const ctx = makeCtx(sched, "c-reintento-misma");
+    const horas = JSON.parse((await reg.execute("getAvailability", { fromDate: DAY, toDate: DAY }, ctx)).content).horas as { id: string }[];
+    await reg.execute("createAppointment", { slotId: horas[0]!.id }, ctx);
+    const otra = JSON.parse((await reg.execute("createAppointment", { slotId: horas[0]!.id }, ctx)).content);
+    expect(otra.alreadyBooked).toBe(true);
+    expect(sched.appts).toHaveLength(1);
+  });
+});
