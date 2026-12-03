@@ -180,8 +180,8 @@ export function PwaManager() {
     <>
       {/* Versión nueva disponible */}
       {updateReg ? (
-        <div className="card pwa-barra" style={{ ...barBase, borderColor: "var(--acc)", background: "var(--card)" }}>
-          <RefreshCw size={18} style={{ color: "var(--acc-deep)", flexShrink: 0 }} />
+        <div className="card pwa-barra" style={{ ...barBase, borderColor: "var(--acc)", background: "var(--surface-solid)" }}>
+          <RefreshCw size={18} style={{ color: "var(--acc-txt)", flexShrink: 0 }} />
           <span style={{ flex: 1, fontSize: 13.5 }}>Hay una versión nueva de Conversia.</span>
           <button onClick={applyUpdate} className="btn-accent" style={{ border: "none", cursor: "pointer", fontSize: 13, padding: "7px 14px" }}>Recargar</button>
         </div>
@@ -189,22 +189,22 @@ export function PwaManager() {
 
       {/* Instalación (Android/escritorio) */}
       {!dismissed && !updateReg && installEvt ? (
-        <div className="card pwa-barra" style={{ ...barBase, background: "var(--card)" }}>
-          <Download size={18} style={{ color: "var(--acc-deep)", flexShrink: 0 }} />
+        <div className="card pwa-barra" style={{ ...barBase, background: "var(--surface-solid)" }}>
+          <Download size={18} style={{ color: "var(--acc-txt)", flexShrink: 0 }} />
           <span style={{ flex: 1, fontSize: 13.5 }}>Instala Conversia en tu {isMobile() ? "teléfono" : "equipo"} para abrirla como app y recibir avisos.</span>
           <button onClick={doInstall} className="btn-accent" style={{ border: "none", cursor: "pointer", fontSize: 13, padding: "7px 14px", whiteSpace: "nowrap" }}>Instalar</button>
-          <button onClick={dismiss} aria-label="Cerrar" className="card" style={{ cursor: "pointer", padding: 6, lineHeight: 0 }}><X size={15} /></button>
+          <button onClick={dismiss} aria-label="Cerrar" className="boton-icono"><X size={16} /></button>
         </div>
       ) : null}
 
       {/* Instrucciones iOS */}
       {!dismissed && !updateReg && !installEvt && showIosHint ? (
-        <div className="card pwa-barra" style={{ ...barBase, background: "var(--card)", alignItems: "flex-start" }}>
-          <Share size={18} style={{ color: "var(--acc-deep)", flexShrink: 0, marginTop: 2 }} />
+        <div className="card pwa-barra" style={{ ...barBase, background: "var(--surface-solid)", alignItems: "flex-start" }}>
+          <Share size={18} style={{ color: "var(--acc-txt)", flexShrink: 0, marginTop: 2 }} />
           <span style={{ flex: 1, fontSize: 13 }}>
             Instala Conversia: toca <strong>Compartir</strong> <Share size={12} style={{ verticalAlign: "middle" }} /> y luego <strong>“Añadir a pantalla de inicio”</strong>. Así recibes avisos aunque la cierres.
           </span>
-          <button onClick={dismiss} aria-label="Cerrar" className="card" style={{ cursor: "pointer", padding: 6, lineHeight: 0 }}><X size={15} /></button>
+          <button onClick={dismiss} aria-label="Cerrar" className="boton-icono"><X size={16} /></button>
         </div>
       ) : null}
     </>

@@ -134,7 +134,7 @@ export default function Recuperar() {
                 autoComplete="new-password"
               />
             </label>
-            {error ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{error}</p> : null}
+            {error ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 12 }}>{error}</p> : null}
             <button type="submit" disabled={cargando} style={boton}>
               {cargando ? "Guardando…" : "Guardar y entrar"}
             </button>
@@ -168,7 +168,7 @@ export default function Recuperar() {
                 autoComplete="email"
               />
             </label>
-            {error ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{error}</p> : null}
+            {error ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 12 }}>{error}</p> : null}
             <button type="submit" disabled={cargando} style={boton}>
               {cargando ? "Enviando…" : "Enviarme el enlace"}
             </button>

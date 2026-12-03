@@ -146,7 +146,7 @@ export default function CobrarAClientes() {
           <p style={{ margin: 0, fontSize: 14, lineHeight: 1.55 }}>
             Cuando un cliente confirma qué quiere y cuánto paga, tu asistente le manda por WhatsApp un link de pago con el monto exacto.
             La plata va directo a <b>tu</b> cuenta de Flow o Getnet (Conversia no la toca) y, cuando el cliente paga, el pago aparece en tu{" "}
-            <a href="/caja" style={{ color: "var(--acc-deep)", fontWeight: 600 }}>Caja del día</a>.
+            <a href="/caja" style={{ color: "var(--acc-txt)", fontWeight: 600 }}>Caja del día</a>.
           </p>
           <p className="text-dim" style={{ margin: "8px 0 0", fontSize: 12.5, lineHeight: 1.5 }}>
             También puedes mandar un link a mano desde una conversación, con el botón «Link de pago».
@@ -155,7 +155,7 @@ export default function CobrarAClientes() {
 
         {errorCarga ? (
           <div className="card" role="alert" style={{ padding: 18 }}>
-            <p style={{ margin: 0, color: "var(--danger)", fontSize: 14 }}>No pudimos cargar tu configuración de cobros: {errorCarga}</p>
+            <p style={{ margin: 0, color: "var(--danger-txt)", fontSize: 14 }}>No pudimos cargar tu configuración de cobros: {errorCarga}</p>
           </div>
         ) : !form || !cfg ? (
           <p className="text-dim" style={{ fontSize: 14, display: "flex", alignItems: "center", gap: 8 }}>
@@ -239,7 +239,7 @@ export default function CobrarAClientes() {
               <label style={ETIQUETA} htmlFor="cobro-llave">
                 {p.llave} de {p.nombre}
                 {guardadas && enmascarada ? (
-                  <span style={{ color: "var(--ok)", overflowWrap: "anywhere" }}> · guardada ({enmascarada})</span>
+                  <span style={{ color: "var(--ok-txt)", overflowWrap: "anywhere" }}> · guardada ({enmascarada})</span>
                 ) : null}
               </label>
               <input

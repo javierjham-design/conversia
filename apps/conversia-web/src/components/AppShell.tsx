@@ -9,6 +9,7 @@ import { PwaManager } from "@/components/PwaManager";
 import { SugerirPasskey } from "@/components/SugerirPasskey";
 import { openAssistant } from "@/lib/assistant";
 import { GRUPOS, PRIMARIOS, RESTO, esActiva } from "@/lib/nav";
+import { avisoQueToca, correoOcultoEnEstaSesion, estadoDelCorreo, ocultarCorreoEnEstaSesion, type EstadoCorreo } from "@/lib/avisos-superiores";
 
 /**
  * NAVEGACIÓN UNIFICADA de Conversia (misma en TODAS las pantallas):
@@ -24,19 +25,14 @@ import { GRUPOS, PRIMARIOS, RESTO, esActiva } from "@/lib/nav";
  * misma tabla de la que sale el título de cada pantalla.
  */
 
-/** Aviso de verificación de correo (D6): solo si el usuario aún no confirmó su correo. */
-function VerifyBanner() {
-  const [show, setShow] = useState(false);
+/**
+ * Aviso de verificación de correo (D6): solo si el usuario aún no confirmó su correo. El estado
+ * lo trae el AppShell (una sola llamada a `/auth/me`, la misma del acento) porque de él depende
+ * también si se ofrece Face ID: un aviso arriba a la vez (`lib/avisos-superiores.ts`).
+ */
+function VerifyBanner({ onCerrar }: { onCerrar: () => void }) {
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    api<{ user?: { emailVerified?: boolean } }>("/auth/me")
-      .then((me) => setShow(me.user?.emailVerified === false))
-      .catch(() => {});
-  }, []);
-
-  if (!show) return null;
 
   async function resend() {
     setBusy(true);
@@ -51,16 +47,33 @@ function VerifyBanner() {
   }
 
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 16px", margin: "12px 16px 0", borderRadius: 12, background: "var(--acc-dim)", color: "var(--acc-deep)", fontSize: 13 }}>
+    <div className="aviso-superior" role="status">
       <MailWarning size={16} style={{ flexShrink: 0 }} />
-      <span style={{ flex: 1 }}>
-        {sent ? "Te reenviamos el correo de verificación. Revisa tu bandeja." : "Confirma tu correo para asegurar tu cuenta. Te enviamos un enlace al registrarte."}
+      <span className="aviso-superior-texto">
+        {sent ? (
+          "Te reenviamos el correo. Revisa tu bandeja."
+        ) : (
+          <>
+            Confirma tu correo<span className="aviso-superior-extra"> para asegurar tu cuenta. Te enviamos un enlace al registrarte</span>.
+          </>
+        )}
       </span>
       {!sent ? (
-        <button onClick={resend} disabled={busy} style={{ border: "none", background: "var(--acc)", color: "var(--acc-ink)", borderRadius: 8, padding: "5px 12px", fontSize: 12, fontWeight: 600, cursor: "pointer", opacity: busy ? 0.6 : 1 }}>
+        <button onClick={resend} disabled={busy} className="aviso-superior-accion" style={{ opacity: busy ? 0.6 : 1 }}>
           {busy ? "Enviando…" : "Reenviar"}
         </button>
       ) : null}
+      <button
+        onClick={() => {
+          ocultarCorreoEnEstaSesion();
+          onCerrar();
+        }}
+        className="aviso-superior-cerrar"
+        aria-label="Cerrar aviso del correo"
+        title="Ahora no"
+      >
+        <X size={16} />
+      </button>
     </div>
   );
 }
@@ -94,19 +107,24 @@ export function AppShell({ children }: { children: ReactNode }) {
     router.replace("/login");
   }
 
+  // Un aviso arriba a la vez: mientras no se sabe si el correo está confirmado, ninguno.
+  const [correo, setCorreo] = useState<EstadoCorreo>("cargando");
+
   // Hidrata el ACENTO del usuario desde el servidor en TODA pantalla (no solo Ajustes) para
-  // que la personalización de color persista cross-dispositivo (CONVERSIA_DISENO.md §3).
+  // que la personalización de color persista cross-dispositivo (CONVERSIA_DISENO.md §3). La
+  // misma respuesta dice si el correo está confirmado (antes eran dos llamadas a /auth/me).
   useEffect(() => {
     if (!getToken()) return;
-    api<{ user?: { settings?: { accent?: string } | null } }>("/auth/me")
+    api<{ user?: { emailVerified?: boolean; settings?: { accent?: string } | null } }>("/auth/me")
       .then((me) => {
         const a = me.user?.settings?.accent;
         if (a && typeof a === "string") {
           document.documentElement.setAttribute("data-accent", a);
           try { localStorage.setItem("conversia_accent", a); } catch { /* ignore */ }
         }
+        setCorreo(estadoDelCorreo(me.user?.emailVerified, correoOcultoEnEstaSesion()));
       })
-      .catch(() => {});
+      .catch(() => setCorreo("confirmado"));
   }, []);
 
   // Cierra la hoja "Más" al navegar.
@@ -157,12 +175,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       </nav>
 
       <div className="shell-body">
-        <VerifyBanner />
+        {avisoQueToca(correo) === "correo" ? <VerifyBanner onCerrar={() => setCorreo("oculto")} /> : null}
         {/* En el flujo y arriba, como el aviso de verificar el correo: flotando abajo tapaba
             la barra de pestañas (el menú entero) en teléfono, y subido tapaba el contenido. */}
         <PwaManager />
-        {/* P4 — en el flujo y arriba, por la misma razón que los dos de encima. */}
-        <SugerirPasskey />
+        {/* P4 — en el flujo y arriba, por la misma razón que los dos de encima. Y solo cuando
+            no está el del correo: los dos juntos se comían ~210px del teléfono. */}
+        {avisoQueToca(correo) === "passkey" ? <SugerirPasskey /> : null}
         {children}
       </div>
 
@@ -186,7 +205,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="card hoja-mas" style={{ position: "fixed", left: 12, right: 12, bottom: 76, zIndex: 47, padding: 10, borderRadius: 16, background: "var(--surface-solid)", boxShadow: "0 18px 50px rgba(0,0,0,.45)" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 8px 8px" }}>
               <span className="text-dim" style={{ fontSize: 12, fontWeight: 600 }}>Más</span>
-              <button onClick={() => setMoreOpen(false)} aria-label="Cerrar" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink-dim)" }}><X size={18} /></button>
+              <button onClick={() => setMoreOpen(false)} aria-label="Cerrar" className="boton-icono"><X size={18} /></button>
             </div>
             {/* Los mismos grupos que el riel: con el título a la vista, "Caja" (el dinero del
                 negocio) no se confunde con "Cobros" (lo que Conversia te cobra). */}
@@ -207,14 +226,16 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             ))}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 6 }}>
-              {/* Asistente Conversia (B): abre la burbuja con el contexto actual. */}
+              {/* Convi (B): abre la burbuja con el contexto actual. Decía «Asistente», pero en
+                  todo el panel «tu asistente» es el bot que contesta el WhatsApp: tocar
+                  «Asistente» y que abriera a Convi era otra cosa con el mismo nombre. */}
               <button
                 onClick={() => { setMoreOpen(false); openAssistant({ topic: "menu" }); }}
                 className="nav-link"
                 style={{ width: "100%", height: 46, justifyContent: "flex-start", gap: 10, padding: "0 12px", fontSize: 14, border: "none", background: "transparent", cursor: "pointer" }}
               >
                 <Sparkles size={20} strokeWidth={2} />
-                <span>Asistente</span>
+                <span>Convi</span>
               </button>
               {/* Cerrar sesión (ocupa la fila completa, separado del resto). */}
               <button

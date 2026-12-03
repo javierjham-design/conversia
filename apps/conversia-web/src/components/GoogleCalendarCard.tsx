@@ -136,7 +136,7 @@ export function GoogleCalendarCard({ google, onSaved }: { google: GoogleStatus; 
           Conecta tu Google Calendar y las citas aparecerán ahí solas. Podrás manejar tu agenda desde el teléfono y el bot dejará de ofrecer las horas que ya tengas ocupadas.
         </p>
         <button className="btn-accent" onClick={conectar}>Conectar Google Calendar</button>
-        {err ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 10 }}>{err}</p> : null}
+        {err ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 10 }}>{err}</p> : null}
       </div>
     );
   }
@@ -164,7 +164,7 @@ export function GoogleCalendarCard({ google, onSaved }: { google: GoogleStatus; 
         </div>
       ) : null}
 
-      {google.lastError && !reconectar ? <p style={{ color: "var(--danger)", fontSize: 12, marginTop: 10 }}>Último error: {google.lastError}</p> : null}
+      {google.lastError && !reconectar ? <p style={{ color: "var(--danger-txt)", fontSize: 12, marginTop: 10 }}>Último error: {google.lastError}</p> : null}
 
       <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 16, fontSize: 14, cursor: "pointer" }}>
         <input type="checkbox" checked={cfg.calendarSync} onChange={(e) => setCfg({ ...cfg, calendarSync: e.target.checked })} />
@@ -237,8 +237,8 @@ export function GoogleCalendarCard({ google, onSaved }: { google: GoogleStatus; 
         <button onClick={probar} disabled={busy} className="text-accent" style={{ border: "1px solid var(--line)", background: "transparent", cursor: "pointer", borderRadius: 10, padding: "8px 12px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}>
           <CalendarCheck size={14} /> Probar
         </button>
-        {msg ? <span style={{ color: "var(--ok)", fontSize: 13 }}>{msg}</span> : null}
-        {err ? <span style={{ color: "var(--danger)", fontSize: 13 }}>{err}</span> : null}
+        {msg ? <span style={{ color: "var(--ok-txt)", fontSize: 13 }}>{msg}</span> : null}
+        {err ? <span style={{ color: "var(--danger-txt)", fontSize: 13 }}>{err}</span> : null}
       </div>
 
       {prueba ? (
@@ -251,7 +251,7 @@ export function GoogleCalendarCard({ google, onSaved }: { google: GoogleStatus; 
                   {r.eventos === 0 ? "sin eventos hoy" : `${r.eventos} evento(s) hoy${r.nuestros ? ` · ${r.nuestros} creado(s) desde acá` : ""}`}
                 </span>
               ) : (
-                <span style={{ color: "var(--danger)" }}>{r.detail}</span>
+                <span style={{ color: "var(--danger-txt)" }}>{r.detail}</span>
               )}
             </p>
           ))}

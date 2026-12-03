@@ -71,24 +71,15 @@ export function SugerirPasskey() {
 
   if (!mostrar) return null;
 
-  const base: React.CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    gap: 10,
-    padding: "10px 16px",
-    margin: "12px 16px 0",
-    borderRadius: 12,
-    background: "var(--acc-dim)",
-    color: "var(--acc-deep)",
-    fontSize: 13,
-  };
-
+  // Mismo molde que el aviso del correo (`.aviso-superior` en globals.css): en el teléfono va
+  // en UNA línea y la explicación larga queda para el escritorio. Y el AppShell nunca dibuja
+  // los dos a la vez (`lib/avisos-superiores.ts`).
   if (listo) {
     return (
-      <div style={base}>
+      <div className="aviso-superior" role="status">
         <Fingerprint size={16} style={{ flexShrink: 0 }} />
-        <span style={{ flex: 1 }}>Listo. La próxima vez que entres, este aparato te va a pedir la cara o el dedo.</span>
-        <button onClick={() => setMostrar(false)} aria-label="Cerrar" style={{ border: "none", background: "transparent", cursor: "pointer", color: "inherit", opacity: 0.7, display: "flex" }}>
+        <span className="aviso-superior-texto">Listo<span className="aviso-superior-extra">. La próxima vez que entres, este aparato te va a pedir la cara o el dedo</span>.</span>
+        <button onClick={() => setMostrar(false)} aria-label="Cerrar" className="aviso-superior-cerrar">
           <X size={16} />
         </button>
       </div>
@@ -96,19 +87,20 @@ export function SugerirPasskey() {
   }
 
   return (
-    <div style={{ ...base, flexWrap: "wrap" }}>
+    <div className="aviso-superior">
       <Fingerprint size={16} style={{ flexShrink: 0 }} />
-      <span style={{ flex: 1, minWidth: 180 }}>
-        {error ?? "Activa Face ID o huella en este aparato y entra sin escribir tu contraseña."}
+      <span className="aviso-superior-texto">
+        {error ?? (
+          <>
+            Entra con Face ID o huella<span className="aviso-superior-extra">, sin escribir tu contraseña</span>.
+          </>
+        )}
       </span>
-      <button
-        onClick={() => void activar()}
-        disabled={ocupado}
-        style={{ border: "none", background: "var(--acc)", color: "var(--acc-ink)", borderRadius: 8, padding: "5px 12px", fontSize: 12, fontWeight: 600, cursor: ocupado ? "default" : "pointer", opacity: ocupado ? 0.6 : 1 }}
-      >
+      <button onClick={() => void activar()} disabled={ocupado} className="aviso-superior-accion" style={{ cursor: ocupado ? "default" : "pointer", opacity: ocupado ? 0.6 : 1 }}>
         {ocupado ? "Activando…" : "Activar"}
       </button>
-      <button onClick={ahoraNo} style={{ border: "none", background: "transparent", color: "inherit", fontSize: 12, cursor: "pointer", opacity: 0.75, textDecoration: "underline" }}>
+      {/* Sin opacidad: a 75% el «Ahora no» quedaba en 2,8:1 — justo el botón para decir que no. */}
+      <button onClick={ahoraNo} className="aviso-superior-cerrar" style={{ textDecoration: "underline", padding: "0 6px" }}>
         Ahora no
       </button>
     </div>

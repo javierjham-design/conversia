@@ -4,6 +4,8 @@ import {
   esLaRecargaDelCliente,
   explicarRecargaInvalida,
   normalizarRecarga,
+  textoDeConsentimiento,
+  VERSION_TEXTO_CONSENTIMIENTO,
   type FilaDeRecarga,
 } from "./recarga-del-plan.js";
 
@@ -141,5 +143,34 @@ describe("¿es ésta la recarga de este cliente?", () => {
   it("y el de «monto distinto» aclara que NO se acreditó nada", () => {
     // Lo primero que piensa alguien al ver un error tras pagar es «¿me cobraron?».
     expect(explicarRecargaInvalida("monto_distinto", mia)).toContain("No se acreditó");
+  });
+});
+
+describe("el texto que el cliente acepta al activar la recarga automática", () => {
+  const base = { recarga: { credits: 400, priceClp: 34_990 }, topeClp: 69_980, umbralCreditos: 50 };
+
+  it("habla en castellano: «2 recargas», «1 recarga» — nunca «recarga(s)»", () => {
+    const casos: [number, string][] = [
+      [1, "Tope: 1 recarga al mes"],
+      [2, "Tope: 2 recargas al mes"],
+      [10, "Tope: 10 recargas al mes"],
+    ];
+    for (const [n, esperado] of casos) {
+      const t = textoDeConsentimiento({ ...base, recargasDelTope: n });
+      expect(t).toContain(esperado);
+      expect(t).not.toContain("(s)");
+    }
+  });
+
+  it("dice las cuatro cosas que hacen explícito el consentimiento: cuándo, cuánto, el tope y que se apaga", () => {
+    const t = textoDeConsentimiento({ ...base, recargasDelTope: 2 });
+    expect(t).toContain("bajan de 50");
+    expect(t).toContain("400 créditos por $34.990");
+    expect(t).toContain("($69.980)");
+    expect(t).toContain("desactivar");
+  });
+
+  it("la versión del texto cambió con la redacción (quien aceptó la anterior aceptó OTRO texto)", () => {
+    expect(VERSION_TEXTO_CONSENTIMIENTO).not.toBe("v3-2026-11");
   });
 });

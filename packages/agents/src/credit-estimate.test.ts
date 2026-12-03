@@ -157,4 +157,19 @@ describe("explicar de dónde sale el número", () => {
     const e = estimarAlcance({ restantes: 200, propio: { conversaciones: 0, creditos: 0, dias: 0 } });
     expect(explicarBase(e)).toMatch(/todavía no hay historial/);
   });
+
+  it("los decimales van con COMA: «4,5 créditos», nunca «4.5» (en Chile el punto es de miles)", () => {
+    // Las tres ramas, con un promedio no entero en cada una.
+    const casos = [
+      estimarAlcance({ restantes: 200, propio: { conversaciones: 0, creditos: 0, dias: 0 } }),
+      estimarAlcance({ restantes: 1000, propio: { conversaciones: 2, creditos: 20, dias: 3 }, promedioDelRubro: 4.5 }),
+      estimarAlcance({ restantes: 1000, propio: { conversaciones: 48, creditos: 216, dias: 30 } }),
+    ];
+    for (const e of casos) {
+      expect(Number.isInteger(e.creditosPorConversacion), "el caso no prueba nada con un promedio entero").toBe(false);
+      const t = explicarBase(e);
+      expect(t).not.toMatch(/\d\.\d/);
+      expect(t).toMatch(/\d,\d/);
+    }
+  });
 });

@@ -2,6 +2,8 @@
 import { useEffect, useState } from "react";
 import { CalendarClock, CreditCard, Hash, Phone, StickyNote, Tag, User, X } from "lucide-react";
 import { api } from "@/lib/api";
+import { iniciales } from "@/lib/iniciales";
+import { conMayusculaInicial } from "@/lib/reloj-negocio";
 
 // B3 — ficha del cliente bajo demanda ("Ver ficha"). Funde /context (identidad, etapa, tags)
 // con /ficha (próxima cita + historial, pagos, campos personalizados, notas persistentes).
@@ -30,7 +32,8 @@ function fullName(c: Ctx["contact"]): string {
   return [c.firstName, c.lastName].filter(Boolean).join(" ").trim() || c.profileName || c.phone || "Sin nombre";
 }
 function fmtDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("es-CL", { weekday: "short", day: "2-digit", month: "short" });
+  // «Jue, 03 dic» y no «Jue, 03 Dic»: `text-transform: capitalize` subía CADA palabra.
+  return conMayusculaInicial(new Date(iso).toLocaleDateString("es-CL", { weekday: "short", day: "2-digit", month: "short" }));
 }
 function fmtTime(iso: string): string {
   return new Date(iso).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" });
@@ -82,7 +85,7 @@ export function FichaPanel({ conversationId, narrow, onClose }: { conversationId
     <aside style={panel}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 16px", borderBottom: "1px solid var(--hairline)" }}>
         <b className="display" style={{ fontSize: 16 }}>Ficha del cliente</b>
-        <button onClick={onClose} style={{ marginLeft: "auto", border: "none", background: "transparent", cursor: "pointer", color: "var(--ink-dim)" }} aria-label="Cerrar ficha"><X size={20} /></button>
+        <button onClick={onClose} className="boton-icono" style={{ marginLeft: "auto" }} aria-label="Cerrar ficha"><X size={20} /></button>
       </div>
 
       <div style={{ flex: 1, overflowY: "auto", padding: 16, display: "flex", flexDirection: "column", gap: 16 }}>
@@ -95,8 +98,8 @@ export function FichaPanel({ conversationId, narrow, onClose }: { conversationId
             {/* Identidad */}
             <section>
               <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                <span style={{ width: 48, height: 48, borderRadius: "50%", background: "var(--acc-dim)", color: "var(--acc-deep)", display: "grid", placeItems: "center", fontWeight: 700, fontSize: 16, flexShrink: 0 }}>
-                  {fullName(ctx.contact).slice(0, 2).toUpperCase()}
+                <span style={{ width: 48, height: 48, borderRadius: "50%", background: "var(--acc-dim)", color: "var(--acc-txt)", display: "grid", placeItems: "center", fontWeight: 700, fontSize: 16, flexShrink: 0 }}>
+                  {iniciales(fullName(ctx.contact))}
                 </span>
                 <div style={{ minWidth: 0 }}>
                   <b style={{ fontSize: 15, display: "block" }}>{fullName(ctx.contact)}</b>
@@ -120,7 +123,7 @@ export function FichaPanel({ conversationId, narrow, onClose }: { conversationId
                   </span>
                 ) : null}
                 {ctx.tags.map((t) => (
-                  <span key={t} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, padding: "4px 10px", borderRadius: 999, background: "var(--acc-dim)", color: "var(--acc-deep)" }}>
+                  <span key={t} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, padding: "4px 10px", borderRadius: 999, background: "var(--acc-dim)", color: "var(--acc-txt)" }}>
                     <Tag size={11} /> {t}
                   </span>
                 ))}
@@ -131,7 +134,7 @@ export function FichaPanel({ conversationId, narrow, onClose }: { conversationId
             <Section title="Próxima cita" icon={<CalendarClock size={14} />}>
               {ficha?.next ? (
                 <div className="card" style={{ padding: "10px 12px" }}>
-                  <b style={{ fontSize: 13, textTransform: "capitalize" }}>{fmtDate(ficha.next.startsAt)} · {fmtTime(ficha.next.startsAt)}</b>
+                  <b style={{ fontSize: 13 }}>{fmtDate(ficha.next.startsAt)} · {fmtTime(ficha.next.startsAt)}</b>
                   <p className="text-dim" style={{ fontSize: 12, margin: "3px 0 0" }}>
                     {[ficha.next.serviceName, ficha.next.professionalName].filter(Boolean).join(" · ") || STATUS_ES[ficha.next.status] || ficha.next.status}
                   </p>
@@ -147,7 +150,7 @@ export function FichaPanel({ conversationId, narrow, onClose }: { conversationId
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   {ficha.recent.map((a) => (
                     <div key={a.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12.5 }}>
-                      <span style={{ textTransform: "capitalize" }}>{fmtDate(a.startsAt)} · {fmtTime(a.startsAt)}</span>
+                      <span>{fmtDate(a.startsAt)} · {fmtTime(a.startsAt)}</span>
                       <span className="text-dim" style={{ flexShrink: 0 }}>{STATUS_ES[a.status] ?? a.status}</span>
                     </div>
                   ))}
@@ -211,7 +214,7 @@ export function FichaPanel({ conversationId, narrow, onClose }: { conversationId
               )}
             </Section>
 
-            {err ? <p style={{ color: "var(--danger)", fontSize: 12 }}>{err}</p> : null}
+            {err ? <p style={{ color: "var(--danger-txt)", fontSize: 12 }}>{err}</p> : null}
           </>
         )}
       </div>

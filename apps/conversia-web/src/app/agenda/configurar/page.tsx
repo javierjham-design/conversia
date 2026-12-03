@@ -68,7 +68,7 @@ export default function ConfigurarAgenda() {
     <AppShell>
       <main style={{ maxWidth: 720, margin: "0 auto", padding: "28px 20px 40px" }}>
         <EncabezadoSeccion ruta="/agenda/configurar" bajada="Tus servicios, tu equipo y las reglas con las que el asistente puede reservar." />
-        {error ? <p style={{ color: "var(--danger)" }}>{error}</p> : null}
+        {error ? <p style={{ color: "var(--danger-txt)" }}>{error}</p> : null}
 
         {/* Reglas */}
         {cfg ? (
@@ -87,7 +87,7 @@ export default function ConfigurarAgenda() {
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 14 }}>
               <button className="btn-accent" type="submit">Guardar reglas</button>
-              {cfgMsg ? <span style={{ color: "var(--ok)", fontSize: 13 }}>{cfgMsg}</span> : null}
+              {cfgMsg ? <span style={{ color: "var(--ok-txt)", fontSize: 13 }}>{cfgMsg}</span> : null}
             </div>
           </form>
         ) : null}
@@ -120,8 +120,8 @@ export default function ConfigurarAgenda() {
                     </p>
                   ) : null}
                 </div>
-                <button onClick={() => setEditingPro(p)} className="text-accent" style={{ border: "none", background: "transparent", cursor: "pointer", fontSize: 13 }}>Editar</button>
-                <button onClick={() => deletePro(p.id)} style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink-dim)" }} aria-label="Desactivar"><Trash2 size={16} /></button>
+                <button onClick={() => setEditingPro(p)} className="text-accent" style={{ border: "none", background: "transparent", cursor: "pointer", fontSize: 13, minHeight: 40, padding: "0 10px", borderRadius: 10 }}>Editar</button>
+                <button onClick={() => deletePro(p.id)} className="boton-icono" aria-label="Desactivar" title="Desactivar"><Trash2 size={16} /></button>
               </div>
             ))}
           </div>
@@ -142,8 +142,8 @@ export default function ConfigurarAgenda() {
                   <p style={{ margin: 0, fontWeight: 600, fontSize: 15 }}>{sv.name}</p>
                   <p className="text-dim" style={{ margin: "2px 0 0", fontSize: 12 }}>{sv.durationMin} min{sv.price != null ? ` · $${sv.price.toLocaleString("es-CL")}` : ""}</p>
                 </div>
-                <button onClick={() => setEditingSvc(sv)} className="text-accent" style={{ border: "none", background: "transparent", cursor: "pointer", fontSize: 13 }}>Editar</button>
-                <button onClick={() => deleteSvc(sv.id)} style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink-dim)" }} aria-label="Desactivar"><Trash2 size={16} /></button>
+                <button onClick={() => setEditingSvc(sv)} className="text-accent" style={{ border: "none", background: "transparent", cursor: "pointer", fontSize: 13, minHeight: 40, padding: "0 10px", borderRadius: 10 }}>Editar</button>
+                <button onClick={() => deleteSvc(sv.id)} className="boton-icono" aria-label="Desactivar" title="Desactivar"><Trash2 size={16} /></button>
               </div>
             ))}
           </div>
@@ -242,12 +242,12 @@ function ProForm({ pro, onClose, onSaved }: { pro: Pro | null; onClose: () => vo
             <input type="time" value={b.start} onChange={(e) => setBlock(i, { start: e.target.value })} style={{ ...FIELD, marginTop: 0 }} />
             <span className="text-dim">–</span>
             <input type="time" value={b.end} onChange={(e) => setBlock(i, { end: e.target.value })} style={{ ...FIELD, marginTop: 0 }} />
-            <button type="button" onClick={() => removeBlock(i)} style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink-dim)" }} aria-label="Quitar"><Trash2 size={15} /></button>
+            <button type="button" onClick={() => removeBlock(i)} className="boton-icono" aria-label="Quitar" title="Quitar"><Trash2 size={15} /></button>
           </div>
         ))}
         <button type="button" onClick={addBlock} className="text-accent" style={{ border: "none", background: "transparent", cursor: "pointer", fontSize: 13, marginTop: 8, display: "inline-flex", alignItems: "center", gap: 4 }}><Plus size={14} /> Añadir bloque</button>
 
-        {err ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
+        {err ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
         <button className="btn-accent" type="submit" disabled={busy} style={{ width: "100%", marginTop: 16, opacity: busy ? 0.6 : 1 }}>{busy ? "Guardando…" : "Guardar"}</button>
       </form>
     </div>
@@ -298,7 +298,7 @@ function SvcForm({ svc, onClose, onSaved }: { svc: Svc | null; onClose: () => vo
             <input style={FIELD} type="number" min={0} value={price} onChange={(e) => setPrice(e.target.value)} placeholder="0" />
           </label>
         </div>
-        {err ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
+        {err ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
         <button className="btn-accent" type="submit" disabled={busy} style={{ width: "100%", marginTop: 16, opacity: busy ? 0.6 : 1 }}>{busy ? "Guardando…" : "Guardar"}</button>
       </form>
     </div>

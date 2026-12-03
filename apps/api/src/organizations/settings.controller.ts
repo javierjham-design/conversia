@@ -663,11 +663,18 @@ export class SettingsController {
     return this.saveImage(ctx.organizationId, ctx.userId, `${ctx.organizationId}/branding/logo`, "logo del negocio", body);
   }
 
-  /** Sirve el logo (única lectura de files.content junto al avatar). */
+  /**
+   * Sirve el logo (única lectura de files.content junto al avatar).
+   *
+   * `?siNoHay=vacio` → sin logo responde 204 en vez de 404. El panel pregunta por el logo en
+   * cada visita al mini-sitio, y una cuenta sin logo —la mayoría al empezar— dejaba un 404 rojo
+   * en la consola cada vez: ruido que tapa los errores de verdad. Sin el parámetro, igual que
+   * siempre (TuBot y quien más lo use siguen recibiendo su 404).
+   */
   @Get("logo")
-  async serveLogo(@Res() res: Response) {
+  async serveLogo(@Res() res: Response, @Query("siNoHay") siNoHay?: string) {
     const ctx = requireContext();
-    await this.serveImage(ctx.organizationId, `${ctx.organizationId}/branding/logo`, res);
+    await this.serveImage(ctx.organizationId, `${ctx.organizationId}/branding/logo`, res, siNoHay === "vacio");
   }
 
   @Delete("logo")
@@ -738,11 +745,15 @@ export class SettingsController {
     });
   }
 
-  private async serveImage(orgId: string, key: string, res: Response) {
+  private async serveImage(orgId: string, key: string, res: Response, vacioSinImagen = false) {
     const file = await this.prisma.withTenant(orgId, (tx) =>
       tx.file.findFirst({ where: { key }, select: { mime: true, content: true } }),
     );
     if (!file?.content) {
+      if (vacioSinImagen) {
+        res.status(204).end();
+        return;
+      }
       res.status(404).json({ message: "Sin imagen" });
       return;
     }

@@ -112,7 +112,9 @@ export function explicarRecargaInvalida(
  * cambia la redacción —o el tope por defecto— hay que poder saber qué aceptó cada uno, porque
  * eso es lo que autoriza el cobro. Un `consentAt` sin versión solo dice que dijo sí a algo.
  */
-export const VERSION_TEXTO_CONSENTIMIENTO = "v3-2026-11";
+// v3-2026-12: «2 recarga(s)» pasó a «2 recargas» (y «1 recarga»). El monto y el tope no
+// cambiaron, pero la REDACCIÓN sí, y quien aceptó la anterior aceptó ese texto: por eso sube.
+export const VERSION_TEXTO_CONSENTIMIENTO = "v3-2026-12";
 
 /**
  * EL TEXTO QUE EL CLIENTE ACEPTA al activar la recarga automática en el pago.
@@ -134,10 +136,12 @@ export function textoDeConsentimiento(input: {
   recargasDelTope: number;
 }): string {
   const clp = (n: number) => `$${Math.round(n).toLocaleString("es-CL")}`;
+  // «recarga(s)» se leía como un formulario: es la frase que el cliente FIRMA, va en castellano.
+  const recargas = `${input.recargasDelTope} ${input.recargasDelTope === 1 ? "recarga" : "recargas"}`;
   return (
     `Recarga automática: si mis créditos bajan de ${input.umbralCreditos} antes de terminar el período, ` +
     `Conversia cobra ${input.recarga.credits.toLocaleString("es-CL")} créditos por ${clp(input.recarga.priceClp)} ` +
-    `a mi medio de pago. Tope: ${input.recargasDelTope} recarga(s) al mes (${clp(input.topeClp)}), ` +
+    `a mi medio de pago. Tope: ${recargas} al mes (${clp(input.topeClp)}), ` +
     "lo puedo cambiar o desactivar en Cobros."
   );
 }

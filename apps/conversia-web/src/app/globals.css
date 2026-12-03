@@ -30,6 +30,14 @@
   --ok: #0ea371;
   --warn: #d97706;
   --danger: #dc2626;
+  /* TEXTO de estado. El semáforo de arriba es para el anillo, las barras y los puntos: como
+     letra chica sobre porcelana daba 2,9 (ok) y 2,87 (warn) — «Asistente en preparación» o
+     «Falta la dirección.» casi no se leían. Parten del texto del canon §2 (#13795b / #9a6c10),
+     un poco más oscuros: el del canon daba 4,1 sobre la porcelana y 3,6 sobre el fondo tenido
+     del propio aviso. `acc-txt.test.ts` mide los tres en los dos modos. */
+  --ok-txt: #127155;
+  --warn-txt: #835c0e;
+  --danger-txt: #b91c1c;
 }
 
 [data-theme="dark"] {
@@ -49,6 +57,9 @@
   --ok: #34d399;
   --warn: #fbbf24;
   --danger: #f87171;
+  --ok-txt: #9fe0c3;
+  --warn-txt: #e5b164;
+  --danger-txt: #f87171;
 }
 
 /* ---- Acentos de la paleta curada (ambos modos). Hex EXACTOS de CONVERSIA_DISENO.md §3. ---- */
@@ -94,6 +105,20 @@
   --acc-ink: #271103;
   --acc-dim: rgba(251, 146, 60, 0.16);
   --acc-glow: rgba(251, 146, 60, 0.36);
+}
+
+/* TEXTO EN EL COLOR DEL ACENTO (ítem activo del menú, pestañas, iniciales, enlaces).
+   El panel usaba `--acc-deep` como letra en los dos modos, y el canon §3 lo dice al revés:
+   `acc-deep` es el texto del modo CLARO; en Nocturna el texto va en `acc`. Medido el 3-dic-2026
+   con Menta: ítem activo del menú 3,5:1, pestaña 3,9, iniciales 2,8-3,9, «Ahora no» 2,82 —
+   todo bajo el 4,5 que pide la letra chica. Y en claro `#0d9488` tampoco llega (3,6 sobre la
+   porcelana), así que se oscurece un cuarto, igual que hizo la vitrina con `--lp-acc-txt` (que
+   vive acotado a `.lp` y no se toca). `acc-txt.test.ts` mide los seis acentos en los dos modos. */
+:root {
+  --acc-txt: color-mix(in srgb, var(--acc-deep) 74%, #000);
+}
+[data-theme="dark"] {
+  --acc-txt: var(--acc);
 }
 
 * {
@@ -183,14 +208,19 @@ body::after {
   font-style: italic;
 }
 
-/* Tarjeta de vidrio esmerilado (borde hairline + highlight superior). */
+/* Tarjeta de vidrio esmerilado (borde hairline + highlight superior).
+
+   `backdrop-filter` va SOLO, sin el `-webkit-` escrito a mano. Con los dos, el optimizador del
+   build (lightningcss, el de Tailwind) se quedaba con el ÚLTIMO y botaba el estándar: en Chrome,
+   Edge y Android el desenfoque calculado era `none` y el vidrio era un 4% de blanco que dejaba
+   leer todo lo de atrás. El prefijo lo agrega el optimizador solo (como en `.lp-nav`). Lo
+   vigila `vidrio.test.ts` compilando este archivo con ese mismo optimizador. */
 .card {
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: 18px;
   box-shadow: var(--shadow);
   backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
 }
 
 .btn-accent {
@@ -210,11 +240,136 @@ body::after {
   box-shadow: 0 0 0 3px var(--acc-dim);
 }
 .text-accent {
-  color: var(--acc-deep);
+  color: var(--acc-txt);
 }
 .text-dim {
   color: var(--ink-dim);
 }
+
+/* ---- Piezas de formulario del panel ----
+   `MedicionSettings` usaba `className="input"`, `"btn"` y `"spin"`, y Cobros `"btn-ghost"`:
+   ninguna existía, así que los campos se veían como texto gris suelto y «Pasarme al…» como un
+   enlace de 20px de alto. Lo vigila `clases-del-panel.test.ts` (toda clase usada, definida). */
+.input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+.input:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 1px;
+}
+.btn,
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 8px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-ghost {
+  background: transparent;
+}
+.btn:hover,
+.btn-ghost:hover {
+  border-color: var(--acc);
+  color: var(--acc-txt);
+}
+.btn:disabled,
+.btn-ghost:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.spin {
+  animation: lpspin 1s linear infinite;
+}
+/* Botón de solo icono (papelera, ×, +): el dibujo puede medir 16px, el DEDO no. 40px es el
+   mínimo que se toca sin errarle en un teléfono (§6: targets ≥44px en móvil; 40 en filas
+   densas donde 44 rompe la línea). */
+.boton-icono {
+  display: inline-grid;
+  place-items: center;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+.boton-icono:hover {
+  background: var(--acc-dim);
+  color: var(--acc-txt);
+}
+/* Las casillas nativas salían en el azul del navegador, fuera de la paleta. */
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--acc-txt);
+}
+
+/* ---- Aviso superior del panel (correo sin confirmar, Face ID) ----
+   Va en el flujo, nunca flotando (ver `nada-tapa-la-barra.test.ts`). Hubo DOS apilados que en
+   un teléfono de 844px se comían ~210px en cada pantalla y empujaban la bandeja fuera: ahora
+   se muestra uno a la vez (`lib/avisos-superiores.ts`) y en el teléfono va en una línea. */
+.aviso-superior {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  margin: 12px 16px 0;
+  border-radius: 12px;
+  background: var(--acc-dim);
+  color: var(--acc-txt);
+  font-size: 13px;
+}
+.aviso-superior-texto {
+  flex: 1;
+  min-width: 0;
+}
+.aviso-superior-accion {
+  border: none;
+  border-radius: 8px;
+  padding: 5px 12px;
+  min-height: 32px;
+  background: var(--acc);
+  color: var(--acc-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.aviso-superior-cerrar {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  min-height: 32px;
+  min-width: 32px;
+  display: inline-grid;
+  place-items: center;
+}
+/* (La versión compacta para el teléfono va en el bloque de media de menos de 768px del panel,
+   más abajo: los guardianes leen ESE bloque como «el CSS del teléfono», buscándolo por su
+   texto, así que no se abre otro antes ni se lo nombra literal en un comentario.) */
 
 /* ---- Navegación unificada (F3 Tramo 2): riel CON NOMBRE ≥768px · tabs <768px ----
    El riel era de solo-iconos con tooltip. Con nueve destinos eso no se entiende (reporte
@@ -240,7 +395,6 @@ body::after {
   background: var(--surface);
   border-right: 1px solid var(--hairline);
   backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   z-index: 20;
 }
 .shell-brand {
@@ -307,13 +461,13 @@ body::after {
 }
 .nav-link:hover {
   background: var(--acc-dim);
-  color: var(--acc-deep);
+  color: var(--acc-txt);
 }
 /* Activo: fondo + color + PESO + barra a la izquierda. Antes era solo un fondo tenue, que a
    un metro de distancia no se ve. El color nunca es el único indicador (§4 del diseño). */
 .nav-link.activa {
   background: var(--acc-dim);
-  color: var(--acc-deep);
+  color: var(--acc-txt);
   font-weight: 700;
   box-shadow: inset 2px 0 0 var(--acc);
 }
@@ -331,11 +485,11 @@ body::after {
 }
 .nav-item:hover {
   background: var(--acc-dim);
-  color: var(--acc-deep);
+  color: var(--acc-txt);
 }
 .nav-item.active {
   background: var(--acc-dim);
-  color: var(--acc-deep);
+  color: var(--acc-txt);
   box-shadow: inset 2px 0 0 var(--acc);
 }
 .shell-body {
@@ -357,6 +511,15 @@ body::after {
 }
 @media (prefers-reduced-motion: reduce) {
   .shell-body { transition: none; }
+}
+/* La bandeja (Conversaciones) son paneles de altura completa: el cuerpo del panel pasa a ser
+   una columna del alto de la ventana y la bandeja se queda con lo que dejan los avisos de
+   arriba. Con `height: 100dvh` fijo, un aviso arriba empujaba el redactor fuera de la pantalla.
+   En el teléfono la reserva de abajo (barra + Convi) ya va dentro del alto: `box-sizing`. */
+:root[data-bandeja="1"] .shell-body {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
 }
 .shell-tabs {
   display: none;
@@ -421,18 +584,38 @@ body::after {
   white-space: nowrap;
 }
 .pestana:hover {
-  color: var(--acc-deep);
+  color: var(--acc-txt);
   border-color: var(--acc);
 }
 .pestana.activa {
   background: var(--acc-dim);
   border-color: var(--acc);
-  color: var(--acc-deep);
+  color: var(--acc-txt);
   font-weight: 700;
 }
 .topbar-fecha {
   flex: 1 1 auto;
   min-width: 0;
+}
+/* Hoy: agenda a la izquierda, «Te esperan» + Créditos a la derecha — solo con espacio para
+   dos columnas. Era una rejilla fija de dos columnas: en un teléfono de 390px la derecha medía
+   128px («Créditos» con una palabra por línea y el anillo de 10px). 1100 es el mismo quiebre
+   con el que se compacta la bandeja (§5): con el riel de 214px, menos que eso ya va apretado. */
+.hoy-columnas {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 1099px) {
+  .hoy-columnas {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* En una columna, si hay clientes esperando respuesta, eso va antes que la agenda: es lo
+     único de la pantalla que pide hacer algo YA. */
+  .hoy-columnas[data-urgente="1"] > :last-child {
+    order: -1;
+  }
 }
 /* Aviso de instalar / actualizar la PWA: va EN EL FLUJO, arriba del contenido. No flota,
    así que no puede taparle nada a nadie (flotando abajo se comía la barra de pestañas, que
@@ -454,7 +637,7 @@ body::after {
   padding-bottom: 1px;
 }
 .indice a:hover {
-  color: var(--acc-deep);
+  color: var(--acc-txt);
   border-bottom-color: var(--acc);
 }
 /* Que el ancla no deje el título pegado al borde de la ventana. Acotado al panel: fuera de
@@ -489,10 +672,13 @@ body::after {
     display: flex;
     justify-content: space-around;
     align-items: center;
-    background: var(--surface);
+    /* SÓLIDA, no vidrio. Es el menú ENTERO del teléfono y el contenido pasa por detrás al
+       hacer scroll: con el 4% de blanco de `--surface` (y el desenfoque perdido en el build,
+       ver `.card`) los nombres de las pestañas se pisaban con lo de atrás — «Hoy» encima de
+       «$149.900». Con desenfoque disponible se deja ver un poco de color, nunca letras. */
+    background: var(--surface-solid);
     border-top: 1px solid var(--hairline);
     backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
     /* 45 y no 20: en teléfono esta barra es la ÚNICA navegación, así que gana el toque por
        APILADO y no por aritmética. Con 20 quedaba debajo de todo lo que flota (acceso de
        Convi 40, burbuja 41, menús 50, modales 60) y bastaba que uno la rozara un píxel
@@ -520,7 +706,36 @@ body::after {
     padding: 6px 8px;
   }
   .tab-item.active {
-    color: var(--acc-deep);
+    color: var(--acc-txt);
+  }
+  /* CHAT ABIERTO EN EL TELÉFONO (canon §5: «en chat abierto a pantalla completa, la tab bar se
+     oculta»). Lo marca la pantalla de Conversaciones en <html> mientras hay un chat abierto en
+     teléfono, igual que `data-convi`. Sin esto la barra quedaba debajo del redactor, la página
+     medía 140px de reserva más que la ventana y abrir un chat corría la ventana 287px: el
+     encabezado del chat (con «Volver») quedaba fuera de la pantalla. */
+  :root[data-chat-abierto="1"] .shell-tabs {
+    display: none;
+  }
+  :root[data-chat-abierto="1"] .shell-body {
+    padding-bottom: 0;
+  }
+  /* Aviso superior compacto: una línea, la explicación larga solo en escritorio. */
+  .aviso-superior {
+    margin: 8px 12px 0;
+    padding: 4px 4px 4px 12px;
+    gap: 6px;
+    font-size: 12.5px;
+    line-height: 1.3;
+  }
+  .aviso-superior-extra {
+    display: none;
+  }
+  .aviso-superior-accion,
+  .aviso-superior-cerrar {
+    min-height: 40px;
+  }
+  .aviso-superior-cerrar {
+    min-width: 40px;
   }
   /* El título ocupa menos en una pantalla de teléfono, pero sigue siendo el título. */
   .encabezado-titulo {

@@ -4,6 +4,7 @@ import { AppShell } from "@/components/AppShell";
 import { EncabezadoSeccion } from "@/components/EncabezadoSeccion";
 import { api } from "@/lib/api";
 import { leerRetorno, type Retorno } from "@/lib/cobros-retorno";
+import { estaEnPrueba, planesParaCambiar, planesQueSeMuestran, textoDePrueba } from "@/lib/cobros-planes";
 
 /**
  * COBROS — la pantalla de dinero del cliente de Conversia (su plan, sus créditos y su
@@ -55,6 +56,8 @@ type Recomendacion = { que: "cambiar_plan" | "subir_tope"; porque: string; planC
 type Summary = { unit?: string; balance: number; included: number; consumed: number; byCategory: Record<string, number>; projected: number; pctUsed: number; over80: boolean; medidor?: Medidor; periodo?: Periodo | null; recomendacion?: Recomendacion | null };
 type Me = {
   organization: { currency: string };
+  /** La prueba gratis: cuándo termina y cuántos días le quedan (la manda /billing/me). */
+  billing?: { trial?: { state?: string | null; endsAt?: string | null; daysLeft?: number | null } | null } | null;
   plan: { code: string; name: string; interval: string } | null;
   subscription: {
     status: string;
@@ -69,7 +72,7 @@ type Me = {
   paymentProvider: string;
 };
 type Pkg = { code: string; name: string; credits: number; priceClp: number; priceUsd: number; bonoPct?: number };
-type Plan = { code: string; name: string; priceClp: number; priceUsd: number; priceClpYearly: number | null; priceUsdYearly: number | null; custom: boolean; periodDays?: number | null; highlight?: boolean; recarga?: { code: string; name: string; credits: number; priceClp: number } | null; topeRecargaClp?: number | null; consentTexto?: string | null; consentTextVersion?: string };
+type Plan = { code: string; name: string; priceClp: number; priceUsd: number; priceClpYearly: number | null; priceUsdYearly: number | null; custom: boolean; periodDays?: number | null; highlight?: boolean; isPublic?: boolean; recarga?: { code: string; name: string; credits: number; priceClp: number } | null; topeRecargaClp?: number | null; consentTexto?: string | null; consentTextVersion?: string };
 
 const CAT_LABEL: Record<string, string> = { utility: "Utilidad", authentication: "Autenticación", marketing: "Marketing", service: "Servicio", otro: "Otro" };
 
@@ -105,7 +108,7 @@ function barColor(pct: number): string {
 
 /** Aviso único de la pantalla (retorno de la pasarela, tarjeta, errores). */
 type Aviso = { kind: "ok" | "info" | "warn" | "error"; text: string };
-const AVISO_COLOR: Record<Aviso["kind"], string> = { ok: "var(--ok)", info: "var(--acc-deep)", warn: "var(--warn)", error: "var(--danger)" };
+const AVISO_COLOR: Record<Aviso["kind"], string> = { ok: "var(--ok)", info: "var(--acc-txt)", warn: "var(--warn)", error: "var(--danger)" };
 
 /**
  * El retorno de la pasarela se captura al CARGAR EL MÓDULO, no dentro de un efecto.
@@ -190,6 +193,18 @@ export default function Cobros() {
   /** Plan de pago vigente (el de prueba/gratis no está en el catálogo → no sirve para la tarjeta). */
   const planContratado = me?.plan && plans.some((p) => p.code === me.plan!.code && !p.custom) ? me.plan.code : null;
   const conFlow = me?.paymentProvider === "flow" || !!me?.paymentMethod;
+  /** En la prueba gratis no hay nada que «renovar»: lo que corresponde es elegir un plan. */
+  const enPrueba = estaEnPrueba(me, plans);
+  /** Solo el catálogo vigente (más el plan que ya tiene, aunque esté retirado). */
+  const planesVisibles = planesQueSeMuestran(plans, me?.plan?.code);
+  /**
+   * EL PLAN ELEGIDO. Las tarjetas son para ELEGIR; el texto de la recarga automática y el botón
+   * de pago van UNA vez, debajo, con las cifras de ESE plan. Antes cada tarjeta traía su propio
+   * párrafo legal con su casilla (tres veces casi el mismo texto, y cinco con los retirados), y
+   * no se sabía cuál casilla iba con qué botón.
+   */
+  const [elegidoCode, setElegidoCode] = useState<string | null>(null);
+  const elegido = planesVisibles.find((p) => p.code === elegidoCode && p.code !== me?.plan?.code && !p.custom) ?? null;
   /** Hay una operación de tarjeta en vuelo (abriendo Flow o confirmando el retorno). */
   const tarjetaEnCurso = busy === "card" || !!busy?.startsWith("card:");
 
@@ -404,9 +419,11 @@ export default function Cobros() {
           indice={[
             ...(s ? [{ id: "saldo", label: "Saldo" }] : []),
             ...(pkgs.length ? [{ id: "comprar", label: "Comprar" }] : []),
-            ...(plans.length ? [{ id: "plan", label: "Mi plan" }] : []),
-            ...(me?.subscription?.periodEnd ? [{ id: "renovacion", label: "Renovación" }] : []),
-            ...(conFlow ? [{ id: "recarga", label: "Recarga automática" }, { id: "pago", label: "Método de pago" }] : []),
+            ...(plans.length ? [{ id: "plan", label: enPrueba ? "Elegir plan" : "Mi plan" }] : []),
+            ...(!enPrueba && me?.subscription?.periodEnd ? [{ id: "renovacion", label: "Renovación" }] : []),
+            // En la prueba la recarga automática se elige al contratar (junto al botón de pago).
+            ...(conFlow && !enPrueba ? [{ id: "recarga", label: "Recarga automática" }] : []),
+            ...(conFlow ? [{ id: "pago", label: "Método de pago" }] : []),
           ]}
         />
 
@@ -429,7 +446,7 @@ export default function Cobros() {
             </div>
           ) : null}
         </div>
-        {error ? <p style={{ color: "var(--danger)" }}>{error}</p> : null}
+        {error ? <p style={{ color: "var(--danger-txt)" }}>{error}</p> : null}
 
         {/* Créditos */}
         {s ? (
@@ -470,9 +487,9 @@ export default function Cobros() {
                       <>
                         {" · "}
                         {s.periodo.llegaAlFin ? (
-                          <span style={{ color: "var(--ok)" }}>a este ritmo te alcanza hasta el final</span>
+                          <span style={{ color: "var(--ok-txt)" }}>a este ritmo te alcanza hasta el final</span>
                         ) : (
-                          <span style={{ color: "var(--danger)" }}>
+                          <span style={{ color: "var(--danger-txt)" }}>
                             a este ritmo te alcanza hasta el día <b>{s.periodo.alcanzaHastaDia}</b>
                           </span>
                         )}
@@ -518,7 +535,7 @@ export default function Cobros() {
                       créditos. Es la misma cifra que la página pública, porque sale del mismo
                       cálculo y no de un número escrito en cada pantalla. */}
                   {(p.bonoPct ?? 0) > 0 ? (
-                    <p style={{ fontSize: 12, fontWeight: 700, color: "var(--ok)", margin: "2px 0 0" }}>+{p.bonoPct}% de créditos extra</p>
+                    <p style={{ fontSize: 12, fontWeight: 700, color: "var(--ok-txt)", margin: "2px 0 0" }}>+{p.bonoPct}% de créditos extra</p>
                   ) : null}
                   <p className="text-dim" style={{ fontSize: 12, margin: "0 0 12px" }}>créditos · {money(p.priceClp, p.priceUsd)} · IVA incluido</p>
                   <button className="btn-accent" onClick={() => buyPackage(p.code)} disabled={busy === "pkg:" + p.code} style={{ marginTop: "auto", opacity: busy === "pkg:" + p.code ? 0.6 : 1 }}>
@@ -533,53 +550,104 @@ export default function Cobros() {
         {/* Plan */}
         {plans.length ? (
           <>
-            <div id="plan" data-copilot="plan" style={{ display: "flex", alignItems: "center", gap: 12, margin: "28px 0 12px" }}>
-              <h2 className="display" style={{ fontSize: 18, margin: 0 }}>Plan</h2>
+            <div id="plan" data-copilot="plan" style={{ margin: "28px 0 12px" }}>
+              <h2 className="display" style={{ fontSize: 18, margin: 0 }}>{enPrueba ? "Elige tu plan" : "Plan"}</h2>
+              {/* En la prueba ESTO es lo que hay que hacer: no hay nada que «renovar» (antes se
+                  le prometía volver a cobrarle la «Prueba», un plan de $0). */}
+              {enPrueba ? (
+                <p data-cobros-prueba style={{ margin: "6px 0 0", fontSize: 14, lineHeight: 1.5 }}>{textoDePrueba(me)}</p>
+              ) : null}
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
-              {plans.map((p) => {
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12 }}>
+              {planesVisibles.map((p) => {
                 const current = me?.plan?.code === p.code;
                 const price = planPrice(p);
                 const unavailable = !p.custom && (price == null || price <= 0);
-                const working = busy === "plan:" + p.code || busy === "card:" + p.code;
+                const esElegido = elegido?.code === p.code;
+                // El destacado del catálogo (`highlight`, hoy el Trimestral) se ve: la API lo
+                // marcaba y la pantalla lo ignoraba.
+                const destacado = Boolean(p.highlight) && !current;
                 return (
-                  <div key={p.code} className="card" style={{ padding: 18, border: current ? "none" : undefined, boxShadow: current ? "inset 0 0 0 2px var(--acc)" : undefined }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div
+                    key={p.code}
+                    className="card"
+                    data-copilot={`cobros-plan-${p.code}`}
+                    data-plan-destacado={destacado ? "1" : undefined}
+                    style={{
+                      padding: 18,
+                      display: "flex",
+                      flexDirection: "column",
+                      border: current || esElegido || destacado ? "none" : undefined,
+                      boxShadow: current || esElegido ? "inset 0 0 0 2px var(--acc)" : destacado ? "inset 0 0 0 1.5px var(--acc)" : undefined,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                       <p style={{ margin: 0, fontWeight: 700, fontSize: 16 }}>{p.name}</p>
-                      {current ? <span style={{ fontSize: 11, fontWeight: 700, color: "var(--acc-deep)", background: "var(--acc-dim)", borderRadius: 999, padding: "2px 8px" }}>Actual</span> : null}
+                      {current ? <span style={{ fontSize: 11, fontWeight: 700, color: "var(--acc-txt)", background: "var(--acc-dim)", borderRadius: 999, padding: "2px 8px" }}>Actual</span> : null}
+                      {destacado ? <span style={{ fontSize: 11, fontWeight: 700, color: "var(--acc-ink)", background: "var(--acc)", borderRadius: 999, padding: "2px 8px" }}>Más conveniente</span> : null}
                     </div>
                     <p className="display" style={{ margin: "8px 0 0", fontSize: 24 }}>{p.custom ? "A medida" : price != null && price > 0 ? money(p.priceClp === 0 ? 0 : price, price) : "—"}</p>
                     <p className="text-dim" style={{ fontSize: 12, margin: "2px 0 14px" }}>{p.custom ? "según tu caso" : duracionDelPlan(p)}</p>
-                    {/* v3 — el texto lo redacta el SERVIDOR (`consentTexto`) y acá solo se
-                        muestra: es el que se guarda al aceptar, con el monto y el tope de ESTE
-                        plan. Escribirlo en la pantalla es como lo mostrado y lo guardado
-                        terminan diciendo cifras distintas. */}
-                    {!current && !p.custom && p.consentTexto ? (
-                      <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12, cursor: "pointer", margin: "0 0 12px" }}>
-                        <input
-                          type="checkbox"
-                          checked={quiereRecarga(p.code)}
-                          onChange={(e) => setRecargaAuto((prev) => ({ ...prev, [p.code]: e.target.checked }))}
-                          data-copilot={`cobros-consent-recarga-${p.code}`}
-                          style={{ marginTop: 2 }}
-                        />
-                        <span className="text-dim">{p.consentTexto}</span>
-                      </label>
-                    ) : null}
-                    {current ? (
-                      <button disabled className="btn-accent" style={{ width: "100%", opacity: 0.5, cursor: "default" }}>Tu plan</button>
-                    ) : p.custom ? (
-                      <a href="/conversaciones" className="btn-accent" style={{ display: "block", textAlign: "center", textDecoration: "none" }}>Hablar con nosotros</a>
-                    ) : (
-                      <button className="btn-accent" data-copilot={`cobros-contratar-${p.code}`} onClick={() => contratar(p.code)} disabled={unavailable || working} style={{ width: "100%", opacity: unavailable || working ? 0.5 : 1 }}>
-                        {unavailable ? "Sin precio" : working ? "Abriendo pago…" : "Contratar"}
-                      </button>
-                    )}
+                    <div style={{ marginTop: "auto" }}>
+                      {current ? (
+                        <button disabled className="btn-accent" style={{ width: "100%", opacity: 0.5, cursor: "default" }}>Tu plan</button>
+                      ) : p.custom ? (
+                        <a href="/conversaciones" className="btn-accent" style={{ display: "block", textAlign: "center", textDecoration: "none" }}>Hablar con nosotros</a>
+                      ) : (
+                        <button
+                          className={esElegido ? "btn-accent" : "btn"}
+                          data-copilot={`cobros-elegir-${p.code}`}
+                          aria-pressed={esElegido}
+                          onClick={() => {
+                            setElegidoCode(p.code);
+                            // En el teléfono el bloque de pago queda abajo de las tres tarjetas.
+                            setTimeout(() => document.getElementById("contratar")?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 30);
+                          }}
+                          disabled={unavailable}
+                          style={{ width: "100%", opacity: unavailable ? 0.5 : 1 }}
+                        >
+                          {unavailable ? "Sin precio" : esElegido ? "Elegido ✓" : `Elegir ${p.name}`}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
             </div>
-            {me?.subscription ? (
+
+            {/* EL PAGO, UNA SOLA VEZ, con las cifras del plan elegido. El texto de la recarga lo
+                redacta el SERVIDOR (`consentTexto`) y acá solo se muestra: es el que se guarda al
+                aceptar, con el monto y el tope de ESTE plan. */}
+            {elegido ? (
+              <div className="card" id="contratar" data-copilot="cobros-contratar" style={{ padding: 18, marginTop: 12, borderLeft: "4px solid var(--acc)" }}>
+                <p style={{ margin: "0 0 12px", fontSize: 14.5 }}>
+                  Vas a contratar el plan <b>{elegido.name}</b>: <b>{money(elegido.priceClp, elegido.priceUsd)}</b> {duracionDelPlan(elegido)}.
+                </p>
+                {elegido.consentTexto ? (
+                  <label style={{ display: "flex", gap: 10, alignItems: "flex-start", fontSize: 13, cursor: "pointer", margin: "0 0 14px", minHeight: 40 }}>
+                    <input
+                      type="checkbox"
+                      checked={quiereRecarga(elegido.code)}
+                      onChange={(e) => setRecargaAuto((prev) => ({ ...prev, [elegido.code]: e.target.checked }))}
+                      data-copilot={`cobros-consent-recarga-${elegido.code}`}
+                      style={{ marginTop: 2, width: 18, height: 18, flexShrink: 0 }}
+                    />
+                    <span className="text-dim">{elegido.consentTexto}</span>
+                  </label>
+                ) : null}
+                <button
+                  className="btn-accent"
+                  data-copilot={`cobros-contratar-${elegido.code}`}
+                  onClick={() => contratar(elegido.code)}
+                  disabled={busy === "plan:" + elegido.code || busy === "card:" + elegido.code}
+                  style={{ minHeight: 44, opacity: busy === "plan:" + elegido.code || busy === "card:" + elegido.code ? 0.5 : 1 }}
+                >
+                  {busy === "plan:" + elegido.code || busy === "card:" + elegido.code ? "Abriendo pago…" : `Pagar ${money(elegido.priceClp, elegido.priceUsd)}`}
+                </button>
+              </div>
+            ) : null}
+
+            {me?.subscription && !enPrueba ? (
               <p className="text-dim" style={{ fontSize: 12, margin: "12px 0 0" }}>
                 Suscripción: {subEstado(me.subscription.status)}{me.subscription.periodEnd ? ` · próximo período ${new Date(me.subscription.periodEnd).toLocaleDateString("es-CL")}` : ""}
               </p>
@@ -590,7 +658,7 @@ export default function Cobros() {
                 pantalla y nombre parecido: una vuelve a cobrar el PLAN al terminar el período;
                 la otra compra CRÉDITOS si se agotan antes. Mezcladas, desactivar una por miedo
                 a la otra deja al cliente sin lo que sí quería. */}
-            {me?.subscription && me.subscription.periodEnd ? (
+            {!enPrueba && me?.subscription && me.subscription.periodEnd ? (
               <div className="card" id="renovacion" data-copilot="cobros-renovacion-automatica" style={{ padding: 22, marginTop: 24 }}>
                 <h2 className="display" style={{ fontSize: 18, margin: "0 0 6px" }}>Renovación automática</h2>
                 <p className="text-dim" style={{ fontSize: 13, margin: "0 0 12px" }}>
@@ -605,15 +673,17 @@ export default function Cobros() {
                     <button
                       onClick={() => cambiarProximoPlan(me.plan?.code ?? "")}
                       disabled={busy === "next" || !me.plan?.code}
-                      style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "var(--acc-deep)", font: "inherit", fontWeight: 600 }}
+                      style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "var(--acc-txt)", font: "inherit", fontWeight: 600 }}
                     >
                       Cancelar el cambio
                     </button>
                   </p>
                 ) : null}
+                {/* Solo planes del catálogo VIGENTE: ofrecía también los retirados («Pasarme al
+                    Funcionando»). Y son botones de verdad (`.btn-ghost` no existía: se veían como
+                    texto de 20px de alto). */}
                 <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                  {plans
-                    .filter((x) => !x.custom && x.code !== me.plan?.code && x.code !== me.subscription?.nextPlanCode)
+                  {planesParaCambiar(plans, me.plan?.code, me.subscription?.nextPlanCode)
                     .map((x) => (
                       <button
                         key={x.code}
@@ -659,8 +729,10 @@ export default function Cobros() {
           </>
         ) : null}
 
-        {/* CRE 2 (§6) — recarga automática: solo con Flow (tarjeta guardada) */}
-        {conFlow ? <RecargaAutomatica tieneTarjeta={Boolean(me?.paymentMethod)} /> : null}
+        {/* CRE 2 (§6) — recarga automática: solo con Flow (tarjeta guardada). En la prueba no:
+            ahí se elige al contratar, junto al botón de pago, y la tarjeta decía «Todavía no hay
+            packs disponibles» al lado de tres planes que prometían su recarga de 400. */}
+        {conFlow && !enPrueba ? <RecargaAutomatica tieneTarjeta={Boolean(me?.paymentMethod)} /> : null}
 
         {/* CRE 3 — lo que cobra Meta, informativo (Conversia no lo cobra). */}
         <CostosDeMeta />
@@ -864,7 +936,7 @@ function RecargaAutomatica({ tieneTarjeta }: { tieneTarjeta: boolean }) {
       <p className="text-dim" style={{ fontSize: 13, margin: "0 0 14px" }}>
         {pack
           ? `Cuando te queden menos de ${cfg.thresholdRemaining} ${unidad}, cobramos ${pack.name.toLowerCase()} (${clpRec(pack.priceClp)}) a tu tarjeta para que tu asistente no se corte. Se dispara antes de llegar a cero, mientras el pago se procesa.`
-          : "Todavía no hay packs disponibles para recargar."}
+          : "Tu plan no trae una recarga automática. Puedes comprar créditos cuando quieras desde «Comprar»."}
       </p>
 
       {!tieneTarjeta ? (
@@ -943,7 +1015,7 @@ function RecargaAutomatica({ tieneTarjeta }: { tieneTarjeta: boolean }) {
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             {cfg.enabled ? (
               <>
-                <span style={{ fontSize: 13, color: "var(--ok)", fontWeight: 600 }}>● Activada</span>
+                <span style={{ fontSize: 13, color: "var(--ok-txt)", fontWeight: 600 }}>● Activada</span>
                 <button onClick={() => void guardar(true)} disabled={busy || !puedeGuardar} className="card" style={{ cursor: "pointer", fontSize: 13, padding: "8px 14px" }}>
                   Guardar cambios
                 </button>

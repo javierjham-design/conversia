@@ -227,7 +227,7 @@ export function TarjetaTikTok() {
       ) : null}
 
       {estado?.lastError ? (
-        <p style={{ margin: "9px 0 0", fontSize: 12.5, color: "var(--warn)", display: "flex", alignItems: "center", gap: 6 }}>
+        <p style={{ margin: "9px 0 0", fontSize: 12.5, color: "var(--warn-txt)", display: "flex", alignItems: "center", gap: 6 }}>
           <AlertTriangle size={14} /> {estado.lastError}
         </p>
       ) : null}
