@@ -21,6 +21,11 @@ export interface NotifEventDef {
   channels: NotifChannel[];
   /** Canales ENCENDIDOS por defecto (subconjunto de channels). */
   defaultChannels: NotifChannel[];
+  /**
+   * Canales por defecto de UNA marca, cuando no son los mismos de siempre. Reemplaza a
+   * `defaultChannels` solo para esa marca; las demás (TuBot) quedan exactamente igual.
+   */
+  defaultChannelsPorMarca?: Partial<Record<"tubot" | "conversia", NotifChannel[]>>;
   /** Canales que el usuario NO puede apagar (p. ej. facturación al dueño). */
   lockedChannels?: NotifChannel[];
   /** Deep-link al tocar la notificación (con variables {var}). */

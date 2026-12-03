@@ -104,6 +104,20 @@ const confirmSchema = z.object({
 });
 const refreshSchema = z.object({ type: z.literal("checklist_refresh") });
 const celebrateSchema = z.object({ type: z.literal("celebrate"), step: z.string().trim().min(1).max(40) });
+/**
+ * La TARJETA del caso de soporte. Existe para que el código del ticket llegue a la pantalla
+ * aunque el modelo no lo repita, o aunque la ronda que tenía que contarlo falle: antes el código
+ * viajaba SOLO al modelo, y si la llamada siguiente se caía el dueño se quedaba sin él.
+ *
+ * Ojo con esta lista: un tipo que no esté acá se DESCARTA EN SILENCIO. Agregar la acción en
+ * quien la produce y olvidarla acá deja la tarjeta fuera sin un solo error en ningún lado.
+ */
+const ticketSchema = z.object({
+  type: z.literal("ticket"),
+  codigo: z.string().regex(/^CV-\d{4,12}$/),
+  estado: z.enum(["abierto", "respondido"]),
+  titulo: z.string().trim().min(1).max(120).optional(),
+});
 
 export const assistantActionSchema = z.discriminatedUnion("type", [
   navigateSchema,
@@ -112,6 +126,7 @@ export const assistantActionSchema = z.discriminatedUnion("type", [
   confirmSchema,
   refreshSchema,
   celebrateSchema,
+  ticketSchema,
 ]);
 
 /** Clave de identidad de una acción (para no repetir la misma dos veces en un turno). */
@@ -127,6 +142,8 @@ function actionKey(a: AssistantAction): string {
       return `button:${a.kind}:${a.payload ?? ""}`;
     case "celebrate":
       return `celebrate:${a.step}`;
+    case "ticket":
+      return `ticket:${a.codigo}`;
     default:
       return a.type;
   }
@@ -141,8 +158,21 @@ const ORDER: Record<AssistantAction["type"], number> = {
   // La confirmación va DESPUÉS de los botones: es lo último que se le pide al dueño y tiene
   // que quedar al pie del mensaje, no entremedio.
   confirm: 4,
-  checklist_refresh: 5,
+  ticket: 5,
+  checklist_refresh: 6,
 };
+
+/**
+ * Lo que NO entra en el tope por turno. El tope existe para no marear con movimientos de
+ * pantalla y botones; una confirmación o la tarjeta de un caso son otra cosa: son la respuesta.
+ *
+ * Antes la confirmación iba ÚLTIMA en el orden y el corte era un `slice(0, 4)`: con cuatro
+ * acciones antes que ella, el dueño leía «¿confirmas?» en el texto y no tenía con qué
+ * confirmar. Igual con el código de un ticket.
+ */
+const FUERA_DEL_TOPE = new Set<AssistantAction["type"]>(["confirm", "ticket"]);
+/** Pero tampoco sin techo: tres confirmaciones en un turno ya es pedirle firmas a ciegas. */
+export const MAX_CONFIRMACIONES_POR_TURNO = 3;
 
 /**
  * Deja pasar solo lo válido: descarta lo que no cumple el esquema (incluida una ruta o un
@@ -179,7 +209,11 @@ export function sanitizeActions(raw: unknown): AssistantAction[] {
     seen.add(key);
     out.push(action);
   }
-  return out.sort((a, b) => ORDER[a.type] - ORDER[b.type]).slice(0, MAX_ACTIONS_PER_TURN);
+  const ordenadas = out.sort((a, b) => ORDER[a.type] - ORDER[b.type]);
+  const conTope = ordenadas.filter((a) => !FUERA_DEL_TOPE.has(a.type)).slice(0, MAX_ACTIONS_PER_TURN);
+  const confirmaciones = ordenadas.filter((a) => a.type === "confirm").slice(0, MAX_CONFIRMACIONES_POR_TURNO);
+  const tickets = ordenadas.filter((a) => a.type === "ticket");
+  return [...conTope, ...confirmaciones, ...tickets].sort((a, b) => ORDER[a.type] - ORDER[b.type]);
 }
 
 /** ¿Esta ruta es una pantalla a la que el copiloto puede mandar? */

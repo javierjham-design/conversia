@@ -82,7 +82,9 @@ export async function processNotificationJob(job: NotifJob): Promise<void> {
 
   for (const user of users) {
     const prefs = allPrefs[user.id] ?? {};
-    let channels = applyQuietHours(resolveEnabledChannels(event, prefs), event, prefs, now, tz);
+    // A5 — los canales por defecto pueden ser otros según la MARCA (`defaultChannelsPorMarca`):
+    // en Conversia, saldo y escalamientos salen también por correo. TuBot no cambia.
+    let channels = applyQuietHours(resolveEnabledChannels(event, prefs, brand.key), event, prefs, now, tz);
 
     // Dedup: si ya está mirando esa conversación, nada de push (in_app/email sí).
     const viewing = await isViewing(user.id, job.conversationId);

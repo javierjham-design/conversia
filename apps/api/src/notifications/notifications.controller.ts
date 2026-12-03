@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get,
 import { z } from "zod";
 import { getEnv } from "@conversia/config";
 import { CLP_PER_USD_REF, computeWhatsappCostUsd } from "@conversia/agents";
-import { listEvents } from "@conversia/notifications";
+import { defaultChannelsFor, listEvents } from "@conversia/notifications";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
 import { requireContext } from "../tenancy/context";
@@ -67,10 +67,18 @@ export class NotificationsController {
     });
   }
 
-  /** Catálogo de eventos para pintar la matriz de preferencias. */
+  /**
+   * Catálogo de eventos para pintar la matriz de preferencias. Los canales por defecto son los
+   * de la MARCA de la organización: el despachador decide con esos, y la pantalla tiene que
+   * mostrar lo mismo que va a pasar (A5).
+   */
   @Get("catalog")
-  catalog() {
-    requireContext();
+  async catalog() {
+    const ctx = requireContext();
+    const org = await this.prisma.admin.organization
+      .findUnique({ where: { id: ctx.organizationId }, select: { brand: true } })
+      .catch(() => null);
+    const marca = (org?.brand ?? "tubot").toLowerCase();
     return {
       events: listEvents()
         .filter((e) => !e.hidden)
@@ -79,7 +87,7 @@ export class NotificationsController {
           title: e.title,
           urgency: e.urgency,
           channels: e.channels,
-          defaultChannels: e.defaultChannels,
+          defaultChannels: defaultChannelsFor(e, marca),
           lockedChannels: e.lockedChannels ?? [],
         })),
     };

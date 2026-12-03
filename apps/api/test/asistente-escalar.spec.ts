@@ -75,7 +75,8 @@ describe("El asistente escala cuando le piden una persona", () => {
     expect(decidirEscalamiento({ motivo: "pidio_una_persona", consultado: [] })).toMatchObject({ escala: true, motivo: "pidio_una_persona" });
     // Y los demás motivos siguen exigiendo diagnóstico, que es lo que evita que el asistente
     // se rinda con otro nombre.
-    for (const m of MOTIVOS_DE_ESCALAMIENTO.filter((x) => x !== "pidio_una_persona")) {
+    // `baja_del_plan` también está exento: el dueño pidió algo concreto, no hay nada que revisar.
+    for (const m of MOTIVOS_DE_ESCALAMIENTO.filter((x) => x !== "pidio_una_persona" && x !== "baja_del_plan")) {
       expect(decidirEscalamiento({ motivo: m, consultado: [] }).escala, `${m} no debería escalar sin diagnóstico`).toBe(false);
       expect(decidirEscalamiento({ motivo: m, consultado: ["estadoDeCuenta"] }).escala, `${m} debería escalar tras diagnosticar`).toBe(true);
     }

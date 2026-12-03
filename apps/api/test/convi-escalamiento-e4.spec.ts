@@ -20,9 +20,11 @@ import {
  */
 
 describe("la lista es CERRADA", () => {
-  it("tiene exactamente los cinco motivos acordados", () => {
+  it("tiene exactamente los seis motivos acordados", () => {
+    // `baja_del_plan` (3-dic-2026): la promesa pública es «nos escribes y damos de baja tu plan»,
+    // y la baja la confirma una persona del equipo.
     expect([...MOTIVOS_DE_ESCALAMIENTO].sort()).toEqual(
-      ["disputa_de_cobro", "inconsistencia_interna", "pidio_una_persona", "restriccion_whatsapp", "verificacion_meta"].sort(),
+      ["baja_del_plan", "disputa_de_cobro", "inconsistencia_interna", "pidio_una_persona", "restriccion_whatsapp", "verificacion_meta"].sort(),
     );
   });
 

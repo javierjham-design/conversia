@@ -1,8 +1,9 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { Bell, CalendarPlus, ChevronRight, Moon, Sun, Sparkles, Zap, ArrowRight } from "lucide-react";
+import { CalendarPlus, ChevronRight, Moon, Sun, Sparkles, Zap, ArrowRight } from "lucide-react";
 import { api, getToken } from "@/lib/api";
 import { AppShell } from "@/components/AppShell";
+import { CampanaDeAvisos } from "@/components/CampanaDeAvisos";
 import { EncabezadoSeccion } from "@/components/EncabezadoSeccion";
 import { ConviCartel } from "@/components/ConviCartel";
 import { BASE_RESPALDO } from "@/lib/precios-respaldo";
@@ -199,19 +200,11 @@ export default function Home() {
           <button onClick={toggleTheme} aria-label="Modo claro/oscuro" className="card" style={{ width: 38, height: 38, display: "grid", placeItems: "center", cursor: "pointer", borderRadius: 11 }}>
             {isDark ? <Sun size={17} /> : <Moon size={17} />}
           </button>
-          {/* La campana era un botón MUERTO: no tenía onClick, así que el punto de aviso
-              invitaba a apretar algo que no hacía nada. Lo que el punto anuncia son
-              conversaciones esperando respuesta, así que ahora lleva ahí. */}
-          <a
-            href="/conversaciones"
-            aria-label={pending.length ? `${pending.length} conversaciones te esperan` : "Conversaciones que te esperan"}
-            title={pending.length ? `${pending.length} conversaciones te esperan` : "No tienes nada pendiente"}
-            className="card"
-            style={{ width: 38, height: 38, display: "grid", placeItems: "center", cursor: "pointer", borderRadius: 11, position: "relative", color: "var(--ink)" }}
-          >
-            <Bell size={17} />
-            {pending.length ? <span style={{ position: "absolute", top: 8, right: 8, width: 7, height: 7, borderRadius: "50%", background: "var(--warn)" }} /> : null}
-          </a>
+          {/* A5 — LA CAMPANA DE AVISOS. Primero fue un botón muerto, después un enlace a
+              Conversaciones; y los avisos del panel (saldo, un cliente esperando a una
+              persona, la respuesta del equipo a un caso) se guardaban sin dónde verlos. Ahora
+              los lista, y las conversaciones que esperan siguen arriba de la lista. */}
+          <CampanaDeAvisos pendientes={pending.length} />
           <div className="shell-brand" style={{ width: 38, height: 38, fontSize: 15, marginBottom: 0 }}>{(firstName || "C").charAt(0).toUpperCase()}</div>
         </header>
 
