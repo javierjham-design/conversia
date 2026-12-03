@@ -33,5 +33,9 @@ describe("núcleo de límites de alcance (inmutable)", () => {
     expect(CORE_SCOPE_PREAMBLE).toContain("TODO EN ESTE TURNO");
     expect(CORE_SCOPE_PREAMBLE).toContain("URGENCIAS DE SALUD");
     expect(CORE_SCOPE_PREAMBLE).toContain("por este mismo chat");
+    // Ronda 4: un estudio de abogados dio «entre $300.000 y $800.000» por un divorcio al insistir el
+    // cliente. La guarda del worker quita la cifra; esta regla evita que el modelo la escriba.
+    expect(CORE_SCOPE_PREAMBLE).toContain("SOLO LAS CIFRAS DEL NEGOCIO");
+    expect(CORE_SCOPE_PREAMBLE).toMatch(/aunque insista, no estimes/);
   });
 });

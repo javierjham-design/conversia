@@ -234,6 +234,14 @@ describe("la hora EXACTA que pide el paciente", () => {
     expect(horaExactaDelTexto("antes de las 12")).toBeNull();
     expect(horaExactaDelTexto("hola, tienen hora esta semana?")).toBeNull();
   });
+
+  it("un RUT, un precio o un teléfono no son una hora (ronda 4: el RUT 12.345.678-5 se leyó como las 12:34)", () => {
+    expect(horaExactaDelTexto("soy Ana Pérez, RUT 12.345.678-5, cualquier día me sirve")).toBeNull();
+    expect(horaExactaDelTexto("la consulta de $12.000 me sirve")).toBeNull();
+    expect(horaExactaDelTexto("a las 12.30 puedo")).toBe("12:30");
+    expect(horaExactaDelTexto("a las 10, me sirve")).toBe("10:00");
+    expect(horaExactaDelTexto("puedo a las 10.")).toBe("10:00");
+  });
 });
 
 describe("getAvailability no esconde la hora exacta pedida", () => {
@@ -342,5 +350,50 @@ describe("reagendar: el bot sabe que agendar la hora nueva MUEVE la cita", () =>
     const r = JSON.parse((await reg.execute("getPatientAppointments", {}, ctx2)).content);
     expect(r.citas).toHaveLength(1);
     expect(r.message).toMatch(/createAppointment: eso MUEVE la cita que ya tiene/);
+  });
+});
+
+describe("la hora que el paciente ya pidió no se pierde al preguntarle el servicio", () => {
+  // Ronda 4 (barbería): «sábado a las 16:00» → «¿qué servicio?» → «Corte + barba» → el bot dijo
+  // «las 16:00 no están disponibles» estando libres, porque el mensaje ya no traía la hora.
+  function agendaDelDia() {
+    const sched = makeScheduling();
+    // Un día con 10 horas: la muestra de 6 deja afuera las 16:00.
+    sched.getAvailableSlots = async (q: any) =>
+      ["12:00", "12:30", "13:00", "13:30", "14:00", "17:00", "17:30", "18:00", "18:30", "19:00"].map((h) => {
+        const ini = new Date(`${DAY}T${h}:00.000Z`);
+        return { start: ini.toISOString(), end: new Date(ini.getTime() + 30 * 60000).toISOString(), professionalId: q.professionalId ?? "p1", clinicId: "c", serviceId: q.serviceId };
+      });
+    return sched;
+  }
+  const catalogo = [
+    { code: "corte-barba", name: "Corte + barba", durationMin: 45 },
+    { code: "corte", name: "Corte de pelo", durationMin: 30 },
+  ];
+  const ctxDe = (sched: ReturnType<typeof makeScheduling>, conv: string, texto: string) => {
+    const ctx = { ...makeCtx(sched, conv), lastUserText: texto };
+    ctx.services.listServices = async () => catalogo.map((c) => ({ ...c, price: 10_000, currency: "CLP", category: null }));
+    return ctx;
+  };
+
+  it("EL DEFECTO: tras preguntar el servicio, la consulta siguiente trae la hora pedida y dice que está libre", async () => {
+    const sched = agendaDelDia();
+    const reg = registro();
+    // 16:00 de Chile en diciembre = 19:00 UTC.
+    const t1 = JSON.parse((await reg.execute("getAvailability", { fromDate: DAY, toDate: DAY }, ctxDe(sched, "c-memo", "me das hora el 21 a las 16:00?"))).content);
+    const id1 = (t1.horas as { id: string }[]).find((h) => /1600$/.test(h.id))!.id;
+    const pregunta = JSON.parse((await reg.execute("createAppointment", { slotId: id1 }, ctxDe(sched, "c-memo", "me das hora el 21 a las 16:00?"))).content);
+    expect(pregunta.preguntarServicio).toBe(true);
+    const t2 = JSON.parse((await reg.execute("getAvailability", { fromDate: DAY, toDate: DAY, serviceCode: "corte-barba" }, ctxDe(sched, "c-memo", "Corte + barba, por favor"))).content);
+    expect((t2.horas as { id: string }[]).some((h) => /1600$/.test(h.id))).toBe(true);
+    expect(JSON.stringify(t2.nota)).toMatch(/hora EXACTA que pidió el paciente .* ESTÁ LIBRE/);
+  });
+
+  it("otra conversación no hereda la hora", async () => {
+    const sched = agendaDelDia();
+    const reg = registro();
+    await reg.execute("getAvailability", { fromDate: DAY, toDate: DAY }, ctxDe(sched, "c-uno", "a las 16:00 porfa"));
+    const otra = JSON.parse((await reg.execute("getAvailability", { fromDate: DAY, toDate: DAY }, ctxDe(sched, "c-dos", "hola, hay hora?"))).content);
+    expect(JSON.stringify(otra.nota ?? "")).not.toMatch(/hora EXACTA/);
   });
 });

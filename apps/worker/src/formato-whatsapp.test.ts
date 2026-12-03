@@ -7,12 +7,26 @@ import { formatoWhatsapp } from "./formato-whatsapp";
 describe("formatoWhatsapp", () => {
   it.each([
     ["Tu cita quedó para el **martes 8 a las 10:30**.", "Tu cita quedó para el *martes 8 a las 10:30*."],
-    ["Aquí tienes el link: [Pagar Membresía](https://sandbox.flow.cl/app/web/pay.php?token=abc).", "Aquí tienes el link: Pagar Membresía: https://sandbox.flow.cl/app/web/pay.php?token=abc."],
+    ["Aquí tienes el link: [Pagar Membresía](https://sandbox.flow.cl/app/web/pay.php?token=abc).", "Aquí tienes el link: Pagar Membresía: https://sandbox.flow.cl/app/web/pay.php?token=abc"],
     ["[https://conversia.cl](https://conversia.cl)", "https://conversia.cl"],
     ["### Horarios\n- 09:00", "*Horarios*\n- 09:00"],
     ["__importante__", "_importante_"],
   ])("%j", (entra, sale) => {
     expect(formatoWhatsapp(entra)).toBe(sale);
+  });
+
+  it.each([
+    ["Paga aquí: https://www.flow.cl/app/web/pay.php?token=A1B2.", "Paga aquí: https://www.flow.cl/app/web/pay.php?token=A1B2"],
+    ["Link: https://www.flow.cl/x?token=A1B2, y me avisas", "Link: https://www.flow.cl/x?token=A1B2 y me avisas"],
+    ["Link: https://www.flow.cl/x?token=A1B2!\nGracias", "Link: https://www.flow.cl/x?token=A1B2\nGracias"],
+  ])("el link de pago nunca queda con puntuación pegada: %j", (entra, sale) => {
+    expect(formatoWhatsapp(entra)).toBe(sale);
+  });
+
+  it("la puntuación DENTRO de la URL no se toca", () => {
+    for (const t of ["https://www.flow.cl/app/web/pay.php?token=a.b-c", "ver https://conversia.cl/precios?plan=x&y=1 hoy"]) {
+      expect(formatoWhatsapp(t)).toBe(t);
+    }
   });
 
   it("lo que ya es de WhatsApp o no es Markdown queda igual", () => {

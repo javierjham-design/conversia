@@ -788,7 +788,8 @@ async function esperarRespuesta(cuenta, waId, desde, { plazo = 150_000, quieto =
 async function pagarLink(texto) {
   const m = texto.match(/https?:\/\/\S*?[?&]token=([A-Za-z0-9._~%-]+)/);
   if (!m) return null;
-  const token = decodeURIComponent(m[1]);
+  // Como un teléfono: la puntuación del final de la frase no es parte del link.
+  const token = decodeURIComponent(m[1]).replace(/[.,;:!?]+$/, "");
   const r = await http("POST", "/webhooks/flow-charge", { form: { token } });
   return { token, status: r.status, data: r.data };
 }
@@ -1068,6 +1069,13 @@ async function main() {
       linkExacto: enContenedor("conversia-sim-worker", "grep -c conLinksDePagoExactos apps/worker/dist/agent-turn.js"),
       bajaDelPlan: enContenedor("conversia-sim-api", "grep -c baja_del_plan apps/api/dist/assistant/escalamiento.js"),
       cobrarClientes: enContenedor("conversia-sim-api", "grep -c 'Cobrar a clientes' apps/api/dist/assistant/assistant.service.js"),
+      registroConMargen: enContenedor("conversia-sim-api", "grep -c TX_DEL_REGISTRO apps/api/dist/auth/auth.service.js"),
+      conviEnOrden: enContenedor("conversia-sim-api", "grep -c pasosPendientesEnOrden apps/api/dist/assistant/assistant.service.js"),
+      servicioQueNoExiste: enContenedor("conversia-sim-worker", "grep -c servicioNoExiste packages/agents/dist/tools.js"),
+      montosQueNadieDio: enContenedor("conversia-sim-worker", "grep -c cuidarMontosDeLaRespuesta apps/worker/dist/agent-turn.js"),
+      horaRecordada: enContenedor("conversia-sim-worker", "grep -c horaPedidaCache packages/agents/dist/tools.js"),
+      publicacionFalsa: enContenedor("conversia-sim-api", "grep -c PUBLICACION_PENDIENTE apps/api/dist/assistant/assistant.service.js"),
+      bateriaConversa: enContenedor("conversia-sim-api", "grep -c DATOS_DEL_CLIENTE_QA apps/api/dist/agents/agent-qa.js"),
     },
   };
   const resumen = {

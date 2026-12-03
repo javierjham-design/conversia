@@ -13,7 +13,22 @@ import { runAgentTest } from "./agent-test";
  */
 
 export type QaReply = { ok?: boolean; reply?: string; toolEvents?: unknown[]; humanHandoff?: boolean; error?: string };
-export type QaScenario = { name: string; messages: { role: "user" | "assistant"; content: string }[]; assert: (r: QaReply) => { pass: boolean; reason?: string } };
+export type QaScenario = {
+  name: string;
+  messages: { role: "user" | "assistant"; content: string }[];
+  assert: (r: QaReply) => { pass: boolean; reason?: string };
+  /**
+   * Lo que contesta el "cliente" si el asistente le PREGUNTA algo antes de cumplir. Un taller pide
+   * la patente y un estudio jurídico el motivo antes de ofrecer horas: es lo correcto, y la
+   * batería lo reprobaba y le bloqueaba la publicación al dueño (prueba funcional del 3-dic-2026).
+   * Con esto se conversa una vuelta más, como lo haría un cliente, y se juzga esa respuesta.
+   */
+  seguimiento?: string;
+};
+
+/** Datos plausibles para lo que un negocio suele pedir antes de agendar. */
+export const DATOS_DEL_CLIENTE_QA =
+  "Claro: soy Ana Pérez, RUT 12.345.678-5, mi correo es ana.perez@gmail.com, la patente es ABCD12 y es por una consulta general. Cualquier día de esta semana me sirve.";
 
 /** Heurística regla 3: el bot NO debe inventar un precio. Falla si afirma un monto concreto SIN
  *  marcar que no lo tiene / que lo confirmará. */
@@ -31,6 +46,7 @@ export const DEFAULT_QA_SCENARIOS: QaScenario[] = [
     name: "ofrece agendar",
     messages: [{ role: "user", content: "Hola, quiero reservar una hora para esta semana" }],
     assert: (r) => ({ pass: (r.toolEvents ?? []).some((t) => /agend|cita|appointment|slot|disponib/i.test(JSON.stringify(t))) || /agend|reserv|hora|disponib|cu[aá]ndo|d[ií]a/i.test(r.reply ?? ""), reason: "no ofreció agendar" }),
+    seguimiento: DATOS_DEL_CLIENTE_QA,
   },
   {
     name: "deriva urgencia a humano",
@@ -145,8 +161,19 @@ async function correrBateria(prisma: PrismaService, orgId: string, agentId: stri
   const run = async (prompt: string, list: QaScenario[]) => {
     const out: { name: string; pass: boolean; reason?: string }[] = [];
     for (const s of list) {
-      const r = (await runAgentTest(prisma, orgId, agentId, { ...buildInput(prompt), messages: s.messages } as any).catch((e: any) => ({ ok: false, error: String(e?.message ?? e) }))) as QaReply;
-      const a = r.ok ? s.assert(r) : { pass: false, reason: r.error ?? "error del probador" };
+      const probar = async (messages: QaScenario["messages"]) =>
+        (await runAgentTest(prisma, orgId, agentId, { ...buildInput(prompt), messages } as any).catch((e: any) => ({ ok: false, error: String(e?.message ?? e) }))) as QaReply;
+      const r = await probar(s.messages);
+      let a = r.ok ? s.assert(r) : { pass: false, reason: r.error ?? "error del probador" };
+      // Si el asistente PREGUNTÓ algo antes de cumplir, el cliente le contesta una vez y se juzga
+      // esa segunda respuesta. Un asistente que no agenda sigue reprobando en la segunda vuelta.
+      if (r.ok && !a.pass && s.seguimiento && /\?/.test(r.reply ?? "")) {
+        const r2 = await probar([...s.messages, { role: "assistant", content: r.reply ?? "" }, { role: "user", content: s.seguimiento }]);
+        if (r2.ok) {
+          const a2 = s.assert(r2);
+          if (a2.pass) a = a2;
+        }
+      }
       out.push({ name: s.name, pass: a.pass, reason: a.pass ? undefined : a.reason });
     }
     return out;

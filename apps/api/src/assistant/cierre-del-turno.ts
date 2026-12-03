@@ -120,3 +120,52 @@ export function respuestaDeCierre(input: {
   }
   return { texto: input.reply || RESPUESTA_VACIA, ofrecerPersona: false };
 }
+
+/**
+ * «¡LISTO! TU ASISTENTE YA ESTÁ PUBLICADO» SIN HABERLO PUBLICADO.
+ *
+ * Ronda 4 de la prueba funcional (3-dic-2026), peluquería: la dueña dijo «sí, publiquémoslo» y
+ * Convi contestó «Voy a publicar el asistente… Solo un momento. ¡Listo! Tu asistente ya está
+ * publicado y atendiendo» SIN llamar a ninguna herramienta. La dueña se queda creyendo que su
+ * bot atiende, y no atiende a nadie. Es la peor mentira posible para un copiloto de montaje.
+ *
+ * `afirmaQuePublico` detecta la afirmación; el servicio la contrasta con la BASE y, si no hay
+ * ningún asistente publicado, reemplaza la respuesta entera por la verdad.
+ */
+export function afirmaQuePublico(texto: string): boolean {
+  const t = (texto ?? "").toLowerCase();
+  return /\b(ya (est[aá]|qued[oó]) publicad[oa]|qued[oó] publicad[oa]|est[aá] publicad[oa] y atendiendo|(lo|la|te lo) publiqu[eé]|publiqu[eé] (tu|el) asistente|ya est[aá] atendiendo|ya atiende a tus clientes)/.test(t);
+}
+
+export const PUBLICACION_PENDIENTE =
+  "Me adelanté: todavía NO publiqué tu asistente, así que aún no atiende a nadie. Dime «publícalo» y lo publico ahora mismo.";
+
+/**
+ * UNA HERRAMIENTA ESCRITA COMO TEXTO, EN VEZ DE LLAMADA.
+ *
+ * Ronda 4 de la prueba funcional (3-dic-2026): «Te acompañaré al paso: acompanarPaso("cobrar_clientes").»
+ * El dueño ve un nombre interno y no le aparece ningún botón. Se quita del texto y se devuelve
+ * qué se quiso llamar: el servicio ejecuta las que solo NAVEGAN (`acompanarPaso`), nunca una
+ * escritura.
+ */
+export function sinLlamadasEscritas(texto: string, herramientas: readonly string[]): { texto: string; llamadas: { nombre: string; argumento: string }[] } {
+  if (!texto || !herramientas.length) return { texto, llamadas: [] };
+  const nombres = new Set(herramientas);
+  const llamadas: { nombre: string; argumento: string }[] = [];
+  const limpio = texto
+    .replace(/`?\b([A-Za-z][A-Za-z0-9_]{3,})\(\s*(?:["'“”]([^"'“”)]*)["'“”])?\s*\)`?/g, (todo, nombre: string, arg?: string) => {
+      if (!nombres.has(nombre)) return todo;
+      llamadas.push({ nombre, argumento: (arg ?? "").trim() });
+      return "";
+    });
+  if (!llamadas.length) return { texto, llamadas };
+  return {
+    texto: limpio
+      .replace(/\s*:\s*([.!?])/g, "$1")
+      .replace(/\s*:\s*$/gm, ".")
+      .replace(/[ \t]{2,}/g, " ")
+      .replace(/\s+([.,!?])/g, "$1")
+      .trim(),
+    llamadas,
+  };
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { montoCobrable, montosEnTexto } from "./montos.js";
+import { FRASE_SIN_CIFRA, montoCobrable, montosDeDinero, montosEnTexto, sinMontosInventados } from "./montos.js";
 
 /**
  * Plata que nadie dijo. Los dos casos vistos con IA real el 3-dic-2026:
@@ -53,5 +53,44 @@ describe("montoCobrable", () => {
     expect(montoCobrable(0, { precios: [0] })).toBe(false);
     expect(montoCobrable(-5, { precios: [5] })).toBe(false);
     expect(montoCobrable(Number.NaN, { precios: [5] })).toBe(false);
+  });
+});
+
+describe("montosDeDinero", () => {
+  it.each([
+    ["cuesta $40.000 CLP", [40000]],
+    ["entre $300.000 y $800.000", [300000, 800000]],
+    ["unos 800 mil pesos", [800000]],
+    ["40 lucas", [40000]],
+    ["$1,5 millones", [1500000]],
+    ["el lunes 7 a las 10:00, unos 3 meses", []],
+  ])("%j", (texto, esperado) => {
+    expect(montosDeDinero(texto)).toEqual(esperado);
+  });
+});
+
+describe("sinMontosInventados (la respuesta no lleva cifras que nadie dio)", () => {
+  const abogados = { precios: [60000, 30000, 40000], textos: ["Primera consulta (pagada) $40.000"] };
+  const respuesta =
+    "Entiendo su interés. Sin embargo, cada caso es único.\n\nNormalmente, el costo total puede oscilar entre $300.000 y $800.000 CLP, dependiendo de la complejidad del caso. En cuanto al tiempo, depende del caso.\n\n¿Le gustaría agendar una primera consulta de $40.000?";
+
+  it("EL DEFECTO (abogados, ronda 4): el rango inventado sale; el precio real de la consulta queda", () => {
+    const r = sinMontosInventados(respuesta, abogados);
+    expect(r.quitados).toEqual([300000, 800000]);
+    expect(r.texto).not.toMatch(/300\.000|800\.000/);
+    expect(r.texto).toContain(FRASE_SIN_CIFRA);
+    expect(r.texto).toContain("$40.000");
+    expect(r.texto).toContain("En cuanto al tiempo");
+  });
+
+  it("los montos de las fuentes, las sumas y las multiplicaciones de un precio valen", () => {
+    for (const texto of ["La consulta vale $40.000.", "Las dos te salen $70.000.", "Tres sesiones son $120.000.", "El abono es de $10.000."]) {
+      expect(sinMontosInventados(texto, { precios: [40000, 30000], textos: ["Cobra un abono de $10.000 al agendar"] }).quitados).toEqual([]);
+    }
+  });
+
+  it("sin montos de dinero, no toca nada (horas y fechas no son plata)", () => {
+    const t = "Tengo el lunes 7 a las 10:00 o a las 15:30.";
+    expect(sinMontosInventados(t, { precios: [], textos: [] })).toEqual({ texto: t, quitados: [] });
   });
 });

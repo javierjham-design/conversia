@@ -197,8 +197,9 @@ export function horaExactaDelTexto(texto: string | undefined | null): string | n
   const t = (texto ?? "").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
   if (/(despues|mas tarde|a partir|desde|antes|hasta)\s+(de\s+)?las?\s+\d/.test(t)) return null;
   const m =
-    t.match(/\ba\s+las?\s+(\d{1,2})(?:[:.](\d{2}))?\s*(hrs?\b|horas\b|de la (?:tarde|noche|manana)|pm|am)?/) ??
-    t.match(/\b(\d{1,2})[:.](\d{2})\s*(hrs?\b|horas\b|de la (?:tarde|noche|manana)|pm|am)?/) ??
+    t.match(/\ba\s+las?\s+(\d{1,2})(?:[:.](\d{2})(?!\d))?(?!\d|[.,]\d)\s*(hrs?\b|horas\b|de la (?:tarde|noche|manana)|pm|am)?/) ??
+    // Los minutos no van seguidos de otro dígito: «12.345.678-5» es un RUT, no las 12:34 (ronda 4).
+    t.match(/\b(\d{1,2})[:.](\d{2})(?!\d)\s*(hrs?\b|horas\b|de la (?:tarde|noche|manana)|pm|am)?/) ??
     t.match(/\b(\d{1,2})\s*(hrs?)\b/);
   if (!m) return null;
   let h = parseInt(m[1]!, 10);
@@ -310,6 +311,15 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
   // conversación, no se crea otra dentro de la ventana; se devuelve la ya creada.
   const BOOKING_LOCK_MS = 3 * 60000;
   const bookedCache = new Map<string, { appt: SchedAppointment; cuando: string; at: number }>();
+  // LA HORA QUE EL PACIENTE YA PIDIÓ, por conversación. Ronda 4 de la prueba funcional
+  // (3-dic-2026): pidió «el sábado a las 16:00», el bot le preguntó el servicio, y en el turno
+  // siguiente («Corte + barba») el mensaje ya no traía la hora: la muestra dejó afuera las 16:00
+  // y el bot le dijo «las 16:00 no están disponibles» estando libres. Al minuto se las dieron a
+  // otro cliente. Se recuerda 30 min y se borra al agendar.
+  const HORA_PEDIDA_MS = 30 * 60000;
+  const horaPedidaCache = new Map<string, { hhmm: string; dia: string | null; at: number }>();
+  const horaChile = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "America/Santiago", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
+  const diaChile = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
 
   return [
     {
@@ -732,11 +742,19 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
         // afuera estando libre, y el modelo concluía "no tengo a las 16:00" — al segundo cliente se
         // la dieron minutos después (prueba funcional del 3-dic-2026). Si está libre, entra SIEMPRE
         // en la lista y la nota le dice al modelo que la agende sin volver a preguntar.
-        const exacta = !hasHora ? horaExactaDelTexto(ctx.lastUserText) : null;
+        const exactaDelTexto = !hasHora ? horaExactaDelTexto(ctx.lastUserText) : null;
+        const llaveHora = cacheKey(ctx);
+        if (exactaDelTexto) horaPedidaCache.set(llaveHora, { hhmm: exactaDelTexto, dia: diaPedido ?? null, at: Date.now() });
+        const recordada = horaPedidaCache.get(llaveHora);
+        const vigente =
+          !exactaDelTexto && !hasHora && recordada && Date.now() - recordada.at < HORA_PEDIDA_MS && (!diaPedido || !recordada.dia || recordada.dia === diaPedido)
+            ? recordada
+            : null;
+        const exacta = exactaDelTexto ?? vigente?.hhmm ?? null;
+        const diaDeLaHora = diaPedido ?? vigente?.dia ?? null;
         let slotExacto: (typeof slots)[number] | null = null;
         if (exacta) {
-          const hhmm = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "America/Santiago", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
-          slotExacto = slots.find((x) => hhmm(x.start) === exacta && (!diaPedido || dayOf(x.start) === diaPedido)) ?? null;
+          slotExacto = slots.find((x) => horaChile(x.start) === exacta && (!diaDeLaHora || dayOf(x.start) === diaDeLaHora)) ?? null;
           if (slotExacto && !chosen.some((x) => x.start === slotExacto!.start && x.professionalId === slotExacto!.professionalId)) {
             chosen = [...chosen.slice(0, Math.max(0, Math.min(chosen.length, 7))), slotExacto].sort((a, b) => a.start.localeCompare(b.start));
           }
@@ -1007,6 +1025,8 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
             const unico = conDuracion[0]!;
             Object.assign(slot, { serviceId: unico.code, end: new Date(new Date(slot.start).getTime() + unico.durationMin * 60000).toISOString() });
           } else if (new Set(conDuracion.map((c) => c.durationMin)).size > 1) {
+            // La hora que eligió queda recordada: al volver a consultar con el servicio, entra en la lista.
+            horaPedidaCache.set(convId, { hhmm: horaChile(slot.start), dia: diaChile(slot.start), at: Date.now() });
             return {
               preguntarServicio: true,
               servicios: conDuracion.slice(0, 12).map((c) => ({ code: c.code, nombre: c.name, duracionMin: c.durationMin })),
@@ -1059,6 +1079,8 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
           throw e;
         }
         bookedCache.set(convId, { appt, cuando, at: Date.now() });
+        horaPedidaCache.delete(convId);
+        if (horaPedidaCache.size > 1000) for (const [k, v] of horaPedidaCache) if (Date.now() - v.at > HORA_PEDIDA_MS) horaPedidaCache.delete(k);
         if (bookedCache.size > 1000) for (const [k, v] of bookedCache) if (Date.now() - v.at > BOOKING_LOCK_MS) bookedCache.delete(k);
         // `cuando` legible de la cita REAL: el modelo debe confirmar ESTA fecha/hora
         // textual (hubo casos donde anunciaba una fecha distinta a la agendada).

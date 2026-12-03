@@ -9,7 +9,7 @@ vi.mock("@conversia/agents", async (importOriginal) => ({
 }));
 
 import { AssistantService } from "../src/assistant/assistant.service";
-import { mensajeDeErrorParaElDueno, nombreLegible, pareceTextoParaPersonas, RESPUESTA_VACIA, respuestaDeCierre } from "../src/assistant/cierre-del-turno";
+import { afirmaQuePublico, mensajeDeErrorParaElDueno, nombreLegible, pareceTextoParaPersonas, PUBLICACION_PENDIENTE, RESPUESTA_VACIA, respuestaDeCierre, sinLlamadasEscritas } from "../src/assistant/cierre-del-turno";
 
 /**
  * M1 — cuando la misma herramienta fallaba dos veces, o se acababan las 12 rondas, Convi
@@ -140,5 +140,67 @@ describe("M8 — el error de una acción confirmada, dicho para el dueño", () =
     expect(r.ok).toBe(false);
     expect(r.reply).not.toMatch(/prisma|invocation|Record to update/i);
     expect(r.reply).toMatch(/ya no existe/);
+  });
+});
+
+describe("Convi no dice que publicó si no publicó (ronda 4, peluquería)", () => {
+  it.each([
+    ["Perfecto. Voy a publicar el asistente. Solo un momento. ¡Listo! Tu asistente ya está publicado y atendiendo.", true],
+    ["Listo, lo publiqué y quedó publicado.", true],
+    ["¡Tu asistente ya atiende a tus clientes!", true],
+    ["Antes de publicarlo, ¿lo probamos con un mensaje?", false],
+    ["Para publicarlo necesito que confirmes los precios.", false],
+  ])("%j → %s", (texto, esperado) => {
+    expect(afirmaQuePublico(texto)).toBe(esperado);
+  });
+
+  // Base con el contexto caído (como las de arriba) pero que SÍ contesta cuántos publicados hay.
+  const conPublicados = (n: number) =>
+    ({ admin: { organization: { findUnique: vi.fn(async () => { throw new Error("db down"); }) }, agentVersion: { count: vi.fn(async () => n) } } }) as never;
+  const MENTIRA = "Perfecto. Voy a publicar el asistente. Solo un momento. ¡Listo! Tu asistente ya está publicado y atendiendo.";
+
+  it("EL DEFECTO, con el turno real: dice que publicó, no llamó a nada y no hay publicados → se dice la verdad", async () => {
+    chatMock.mockResolvedValue({ stopReason: "end", text: MENTIRA, toolCalls: [] });
+    const out = await new AssistantService(conPublicados(0), estadoStub()).run({ organizationId: "org1", userId: "u1", role: "owner" }, "sí, publiquémoslo", []);
+    expect(out.reply).toBe(PUBLICACION_PENDIENTE);
+  });
+
+  it("si ya estaba publicado de antes, la frase es cierta y no se toca", async () => {
+    chatMock.mockResolvedValue({ stopReason: "end", text: MENTIRA, toolCalls: [] });
+    const out = await new AssistantService(conPublicados(1), estadoStub()).run({ organizationId: "org1", userId: "u1", role: "owner" }, "¿quedó publicado?", []);
+    expect(out.reply).toBe(MENTIRA);
+  });
+
+  it("con la base caída no se desmiente nada (y el turno no se cae)", async () => {
+    chatMock.mockResolvedValue({ stopReason: "end", text: MENTIRA, toolCalls: [] });
+    const out = await new AssistantService(prismaCaido(), estadoStub()).run({ organizationId: "org1", userId: "u1", role: "owner" }, "publícalo", []);
+    expect(out.reply).toBe(MENTIRA);
+  });
+
+  it("la corrección dice la verdad y ofrece hacerlo", () => {
+    expect(PUBLICACION_PENDIENTE).toMatch(/todavía NO publiqué/);
+    expect(PUBLICACION_PENDIENTE).toMatch(/publícalo/);
+  });
+});
+
+describe("una herramienta escrita como texto no le llega al dueño (ronda 4, barbería)", () => {
+  const NOMBRES = ["acompanarPaso", "publicarAsistente", "eliminarServicio"];
+
+  it(`EL DEFECTO: «Te acompañaré al paso: acompanarPaso("cobrar_clientes").» → sin el nombre interno, y se sabe qué quiso llamar`, () => {
+    const r = sinLlamadasEscritas('Ahí podrás activar el Link de pago. Te acompañaré al paso: acompanarPaso("cobrar_clientes").', NOMBRES);
+    expect(r.texto).toBe("Ahí podrás activar el Link de pago. Te acompañaré al paso.");
+    expect(r.llamadas).toEqual([{ nombre: "acompanarPaso", argumento: "cobrar_clientes" }]);
+  });
+
+  it("lo que no es una herramienta no se toca", () => {
+    const t = "El total (con IVA) es $10.000. Revisa Caja → Cobrar a clientes.";
+    expect(sinLlamadasEscritas(t, NOMBRES)).toEqual({ texto: t, llamadas: [] });
+  });
+
+  it("con el turno real: se quita del texto y el botón del paso aparece", async () => {
+    chatMock.mockResolvedValue({ stopReason: "end", text: 'Para activarlo ve a Caja. Te acompaño: acompanarPaso("cobrar_clientes").', toolCalls: [] });
+    const out = await new AssistantService(prismaCaido(), estadoStub()).run({ organizationId: "org1", userId: "u1", role: "owner" }, "quiero cobrar con link", [], "/inicio");
+    expect(out.reply).not.toMatch(/acompanarPaso/);
+    expect(out.actions.length).toBeGreaterThan(0);
   });
 });

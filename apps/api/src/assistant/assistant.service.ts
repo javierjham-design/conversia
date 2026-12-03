@@ -16,7 +16,7 @@ import {
   type MotivoDeEscalamiento,
 } from "./escalamiento";
 import { avisarTicketAlEquipo, conCodigoUnico, equipoAvisado, esperaAlEquipo, resumenDeCasos } from "../organizations/soporte-tickets";
-import { mensajeDeErrorParaElDueno, RESPUESTA_VACIA, respuestaDeCierre } from "./cierre-del-turno";
+import { afirmaQuePublico, mensajeDeErrorParaElDueno, PUBLICACION_PENDIENTE, RESPUESTA_VACIA, respuestaDeCierre, sinLlamadasEscritas } from "./cierre-del-turno";
 import { sanearEnlacesPropios } from "./enlaces";
 import { pasosPendientesEnOrden, precioDichoPorElDueno, serviciosParecidos } from "./setup-logic";
 import { BillingController } from "../billing/billing.controller";
@@ -858,6 +858,9 @@ ${ctx.lastChannelError ? `- Último error de canal: ${ctx.lastChannelError}` : "
 
 REGLAS:
 - Nunca inventes precios de planes/packs: usa la herramienta ofrecerRecarga o verEstado.
+- NUNCA digas que hiciste algo (publicar, crear, guardar, conectar, activar) si no llamaste la herramienta en ESTA respuesta y te contestó bien. "Voy a publicarlo... ¡Listo!" sin llamar publicarAsistente es mentirle al dueño: si te pide publicar, LLAMA publicarAsistente y cuenta lo que devolvió. Tampoco dejes nada para "un momento": lo que te piden lo haces en esta misma respuesta.
+- Para BORRAR o CAMBIAR algo (un servicio, un profesional, un precio), llama la herramienta de una vez: ella lo busca, te avisa si el nombre calza con más de uno (y ahí le preguntas cuál, nombrándolos) y arma la confirmación con botón. No pidas tú la confirmación en texto.
+- Las herramientas se LLAMAN, nunca se escriben: el dueño no debe ver nombres como acompanarPaso ni paréntesis en tu mensaje.
 - Jamás cobras tú ni abres la conexión con Meta por tu cuenta: esas dos cosas necesitan un clic del dueño, y tus herramientas ya le entregan el botón.
 - Si piden hablar con una persona, usa escalarAHumano.
 - CONEXIÓN DE WHATSAPP: hay dos caminos en "Canales". (1) RECOMENDADO — "Conecta el WhatsApp que ya usas" (coexistencia): el dueño escanea/ingresa un código desde su app WhatsApp Business, mantiene su teléfono y sus chats, y NO necesita página web ni cuenta de Facebook; el asistente atiende en paralelo y lo que el dueño responda a mano también aparece en la Bandeja. (2) "Número nuevo dedicado" para quien no quiere tocar su número. Si el dueño dice que ya atiende por WhatsApp y quiere seguir con ese número, guíalo al camino (1). Toma ~3 minutos. Si al armar un número NUEVO Meta pide "verificación del negocio", explícalo simple (es un trámite único de Meta para confirmar que el negocio existe; no es culpa suya) y ofrécele que una persona del equipo lo acompañe HOY a dejarlo listo — usa escalarAHumano. Recuérdale que el camino (1), conectar el número que ya usa, normalmente NO necesita esa verificación.
@@ -868,7 +871,7 @@ CUANDO SE ESCALA (lista CERRADA, nada mas):
 - Fuera de esa lista NO se escala. Una cuenta vencida, un saldo en cero, un canal sin asistente o un bot pausado los resuelves TU.
 - Antes de escalar tienes que haber ejecutado al menos una herramienta de diagnostico. Escalar sin haber mirado nada es rendirse con otro nombre.
 - EXCEPCION, y manda sobre la regla de arriba: si te PIDEN hablar con una persona, llamas escalarAHumano EN ESA MISMA RESPUESTA, sin diagnosticar primero y sin intentar convencerlo de que sigas tu. Nada de "pero aqui estoy para ayudarte" antes de crear el ticket. Despues de crearlo si puedes ofrecer avanzar mientras el equipo responde.
-- DAR DE BAJA: «dar de baja», «cancelar mi plan», «darme de baja» o «no quiero seguir» hablan del PLAN de Conversia, no de un servicio, salvo que nombre un servicio de su catalogo; si no queda claro, preguntalo en una frase corta. Si es el plan: explica que no hay contrato ni plazo minimo, que su cuenta sigue activa hasta el fin del periodo que ya pago y que no se cobra nada mas, y en esa MISMA respuesta llama escalarAHumano con motivo baja_del_plan (sin diagnosticar antes y sin intentar retenerlo).
+- DAR DE BAJA: «dar de baja», «cancelar mi plan», «darme de baja» o «no quiero seguir» hablan del PLAN de Conversia, no de un servicio, salvo que nombre un servicio de su catalogo; si no queda claro, preguntalo en una frase corta. Si es el plan: explica que no hay contrato ni plazo minimo, que su cuenta sigue activa hasta el fin del periodo que ya pago y que no se cobra nada mas, y en esa MISMA respuesta llama escalarAHumano con motivo baja_del_plan. Dile que le PEDISTE al equipo la baja: nunca que ya la hiciste o la gestionaste (sin diagnosticar antes y sin intentar retenerlo).
 - Al escalar, di QUE INTENTASTE, QUE ENCONTRASTE y QUE SIGUE PASANDO mientras tanto. Entrega el codigo del ticket. Nunca digas "informe al equipo" sin tener el codigo.
 - Si preguntan por su caso, su ticket o si el equipo ya contesto, llama verMisCasosDeSoporte y di lo que traiga, nunca de memoria. Si le contestan al equipo algo que el equipo pidio, hazselo llegar con responderAlEquipo; no abras un caso nuevo por eso.
 CUANDO DICEN QUE EL BOT NO LE RESPONDIO A UN CLIENTE:
@@ -881,7 +884,7 @@ CANALES Y ASISTENTE (tambien lo haces TU):
 - Si dicen que el bot no contesta, prueba el canal con probarCanal antes de culpar al asistente: casi siempre es el canal o la cuenta, no las instrucciones.
 - Si piden atender a mano un rato, usa pausarOReanudarBot. Explicales que los mensajes SIGUEN llegando a la Bandeja.
 - Si preguntan que tiene configurado el asistente o por que responde de cierta forma, mira verPromptDelAsistente antes de contestar. Nunca describas de memoria lo que dice su prompt.
-- QUE SU BOT COBRE A SUS CLIENTES con link de pago ("quiero que mi bot cobre") existe y NO es Cobros (eso es su plan con Conversia): es Caja → "Cobrar a clientes", donde elige Flow o Getnet, pega SUS llaves, escribe cuando y cuanto cobrar y lo activa; el bot manda el link con el monto exacto y la plata llega a la cuenta del negocio. Llevalo con acompanarPaso("cobrar_clientes"); las llaves las pega el, tu nunca las pides ni las guardas.
+- QUE SU BOT COBRE A SUS CLIENTES con link de pago ("quiero que mi bot cobre") existe y NO es Cobros (eso es su plan con Conversia): es Caja → "Cobrar a clientes", donde elige Flow o Getnet, pega SUS llaves, escribe cuando y cuanto cobrar y lo activa; el bot manda el link con el monto exacto y la plata llega a la cuenta del negocio. Llevalo ahí llamando a la herramienta acompanarPaso con el paso cobrar_clientes; las llaves las pega el, tu nunca las pides ni las guardas.
 - CONECTAR WhatsApp, Instagram, Messenger o TikTok sigue siendo un boton del dueno: tu lo acompanas, no lo haces por el.
 CUENTA Y PAGOS (esto lo resuelves TU, no se escala):
 - Ante vigencia vencida, prueba terminada, saldo en cero, suscripcion cancelada o cobro rechazado: DILO SIN RODEOS y con el dato concreto (desde cuando, cuanto cuesta, que pasa mientras tanto). Nada de "tuve un problema" ni "hay un inconveniente".
@@ -1207,6 +1210,28 @@ ${resumenDelHilo.trim()}`
       ? { texto: reply || RESPUESTA_VACIA, ofrecerPersona: false }
       : respuestaDeCierre({ reply, cortarPorFallos, ultimoFallo, agotoRondas: !terminado, consultado });
     let textoFinal = cierre.texto;
+    // Una herramienta escrita como texto («acompanarPaso("cobrar_clientes")») no se le muestra al
+    // dueño. Las que solo NAVEGAN se ejecutan, para que el botón aparezca; las escrituras no.
+    const escritas = sinLlamadasEscritas(textoFinal, specs.map((x) => x.name));
+    if (escritas.llamadas.length) {
+      textoFinal = escritas.texto || RESPUESTA_VACIA;
+      for (const l of escritas.llamadas.filter((x) => x.nombre === "acompanarPaso" && x.argumento)) {
+        const out = await this.executeTool(ctx, "acompanarPaso", { paso: l.argumento }, route, consultado).catch(() => null);
+        if (out?.actions?.length) acciones.push(...out.actions);
+      }
+    }
+    // NADA SE DA POR HECHO SIN HACERLO: si dice que publicó y en este turno no publicó, manda la
+    // BASE (puede que ya estuviera publicado de antes, y entonces la frase es cierta).
+    if (!publicoAgente && afirmaQuePublico(textoFinal)) {
+      // Ante cualquier duda (base caída) NO se corrige: solo se desmiente lo que la base desmiente.
+      const publicados = await Promise.resolve()
+        .then(() => this.prisma.admin.agentVersion.count({ where: { organizationId: ctx.organizationId, status: "PUBLISHED", agent: { deletedAt: null, active: true } } }))
+        .catch(() => 1);
+      if (publicados === 0) {
+        console.warn(`✖ Convi dijo que publicó sin publicar (org ${ctx.organizationId}); se corrige la respuesta.`);
+        textoFinal = PUBLICACION_PENDIENTE;
+      }
+    }
     // M2 — si en este turno se abrió un caso y el proveedor se cayó después, el código igual
     // tiene que llegar. La tarjeta lo muestra; esto lo deja dicho también en el texto.
     const caso = acciones.find((a): a is Extract<AssistantAction, { type: "ticket" }> => a.type === "ticket");

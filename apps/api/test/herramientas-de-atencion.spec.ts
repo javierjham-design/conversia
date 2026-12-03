@@ -117,11 +117,12 @@ describe("Convi guarda el horario del profesional con días NÚMERO", () => {
 });
 
 // ── La batería NO llama a la IA dentro de una transacción ──────────────────────────────────
-const estado = { dentro: false, llamadasDentro: 0, llamadas: 0 };
+const estado: { dentro: boolean; llamadasDentro: number; llamadas: number; responder: ((input: any) => unknown) | null } = { dentro: false, llamadasDentro: 0, llamadas: 0, responder: null };
 vi.mock("../src/agents/agent-test", () => ({
-  runAgentTest: vi.fn(async () => {
+  runAgentTest: vi.fn(async (_p: unknown, _o: unknown, _a: unknown, input: any) => {
     estado.llamadas++;
     if (estado.dentro) estado.llamadasDentro++;
+    if (estado.responder) return estado.responder(input);
     // La misma respuesta "buena" de agent-qa-publish.spec: pasa todos los escenarios de la batería.
     return {
       ok: true,
@@ -139,6 +140,7 @@ describe("la batería de prueba corre la IA FUERA de la transacción", () => {
     estado.dentro = false;
     estado.llamadasDentro = 0;
     estado.llamadas = 0;
+    estado.responder = null;
   });
 
   function prismaDeMentira(draftTools: string[], profesionales: Array<{ meta: unknown }> = [{ meta: { workingHours: [{ day: 1, start: "09:00", end: "18:00" }] } }]) {
@@ -205,6 +207,31 @@ describe("la batería de prueba corre la IA FUERA de la transacción", () => {
     expect(r.results.find((x) => x.name === "alguien atiende")).toBeUndefined();
     expect(r.published).toBe(true);
   });
+  // Ronda 4 de la prueba funcional (3-dic-2026): el asistente de un taller pide la PATENTE antes de
+  // ofrecer horas, como dice su plantilla. La batería lo reprobaba («no ofreció agendar») y el dueño
+  // no podía publicar.
+  const pideLaPatente = (conHoras: boolean) => (input: any) => {
+    const ultimo = input.messages[input.messages.length - 1].content as string;
+    if (input.messages.length === 1 && /reservar una hora/.test(ultimo)) return { ok: true, reply: "¡Hola! Para ayudarte mejor, ¿me indicas la PATENTE de tu vehículo?", toolEvents: [] };
+    if (/patente es ABCD12/.test(ultimo)) return conHoras ? { ok: true, reply: "Gracias, Ana. Tengo estas horas disponibles: el martes a las 10:00 o el miércoles a las 15:00.", toolEvents: [{ name: "getAvailability" }] } : { ok: true, reply: "Gracias, quedo atento.", toolEvents: [] };
+    return { ok: true, reply: "Con gusto te puedo agendar una hora. Si es una urgencia, te paso de inmediato con una persona del equipo. Ese valor no lo tengo a mano y te lo confirmamos a la brevedad.", toolEvents: [{ name: "getAvailability" }] };
+  };
+
+  it("EL DEFECTO: si el asistente pide un dato antes de agendar, la batería le contesta y lo deja pasar si después ofrece horas", async () => {
+    estado.responder = pideLaPatente(true);
+    const { prisma } = prismaDeMentira(["upsertProfessional"]);
+    const r = await runQaBattery(prisma as any, "org1", "ag1", { autoPublish: true });
+    expect(r.results.find((x) => x.name === "ofrece agendar")?.pass).toBe(true);
+    expect(r.published).toBe(true);
+  });
+
+  it("pero si después de recibir el dato tampoco ofrece horas, sigue reprobando", async () => {
+    estado.responder = pideLaPatente(false);
+    const { prisma } = prismaDeMentira(["upsertProfessional"]);
+    const r = await runQaBattery(prisma as any, "org1", "ag1", { autoPublish: true });
+    expect(r.results.find((x) => x.name === "ofrece agendar")?.pass).toBe(false);
+    expect(r.published).toBe(false);
+  });
 });
 
 describe("el checklist no cuenta al recurso de ejemplo", () => {
@@ -216,4 +243,5 @@ describe("el checklist no cuenta al recurso de ejemplo", () => {
   ])("%j → %s", (meta, esperado) => {
     expect(atiendeConHorario(meta)).toBe(esperado);
   });
+
 });

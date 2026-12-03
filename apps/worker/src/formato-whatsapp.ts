@@ -22,5 +22,10 @@ export function formatoWhatsapp(texto: string): string {
       .replace(/__([^_\n]+?)__/g, "_$1_")
       // ### Título → *Título*
       .replace(/^#{1,6}\s+(.+)$/gm, "*$1*")
+      // Un link no termina en puntuación: «…token=abc.» deja el punto PEGADO al link. En la ronda
+      // 4 de la prueba funcional (3-dic-2026) los tres cobros quedaron sin pagar porque el punto
+      // del final de la frase viajó como parte del token. Se saca la puntuación que va justo
+      // después de una URL, antes de un espacio o del final.
+      .replace(/(https?:\/\/\S+?)[.,;:!?]+(?=\s|$)/g, "$1")
   );
 }

@@ -1,4 +1,5 @@
 import { formatoWhatsapp } from "./formato-whatsapp";
+import { cuidarMontosDeLaRespuesta } from "./montos-de-la-respuesta";
 import { conLinksDePagoExactos, linksDePagoDelTurno } from "./link-de-pago-exacto";
 import {
   ESTADOS_DE_SUSCRIPCION_VIVA,
@@ -828,6 +829,20 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
   // El link de pago que ve el cliente es el EXACTO que generó la pasarela: el modelo lo reescribía
   // y a veces le cambiaba una letra al token (ver `link-de-pago-exacto.ts`).
   if (result.reply) result.reply = conLinksDePagoExactos(result.reply, linksDePagoDelTurno(result.toolEvents));
+  // Ni una cifra que el negocio no dio (Conversia): un rango de honorarios inventado por el bot de
+  // un estudio de abogados sale de la respuesta antes de enviarla (ver `montos-de-la-respuesta.ts`).
+  if (result.reply && esConversia) {
+    const cuidado = await cuidarMontosDeLaRespuesta(result.reply, {
+      toolEvents: result.toolEvents,
+      textos: [runtime.systemPrompt, ...history.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))],
+      precios: async () => (await services.listServices()).map((x) => Number(x.price ?? 0)),
+      conCatalogo: () => withTenant(organizationId, (tx) => tx.catalogItem.count({ where: { active: true } })).then((n) => n > 0),
+    });
+    if (cuidado.quitados.length) {
+      console.warn(`✖ Montos que nadie dio, quitados de la respuesta (${conversationId}): ${cuidado.quitados.join(", ")}`);
+      result.reply = cuidado.texto;
+    }
+  }
   // Y con el formato que entiende WhatsApp: el Markdown del modelo (`**x**`, `[t](url)`) se
   // mostraba literal en el teléfono (ver `formato-whatsapp.ts`).
   if (result.reply) result.reply = formatoWhatsapp(result.reply);

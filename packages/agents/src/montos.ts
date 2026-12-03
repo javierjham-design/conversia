@@ -49,3 +49,79 @@ export function montoCobrable(monto: number, d: { precios: number[]; instruccion
   for (const n of montosEnTexto(d.instrucciones ?? "")) validos.add(n);
   return validos.has(m);
 }
+
+/**
+ * Los montos de DINERO de un texto: los que llevan signo peso o moneda ("$40.000", "40.000 CLP",
+ * "800 mil", "40 lucas", "1,5 millones"). Una hora ("a las 10:00"), una fecha o "3 meses" no son
+ * plata, y por eso no se usa `montosEnTexto`, que toma cualquier número.
+ */
+export function montosDeDinero(texto: string): number[] {
+  const t = (texto ?? "").toLowerCase();
+  const out: number[] = [];
+  const re = /(\$|us\$)?\s?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(millones|millón|millon|mil|k\b|lucas?|clp|pesos|usd|d[oó]lares)?/g;
+  for (const m of t.matchAll(re)) {
+    const signo = m[1];
+    const sufijo = m[3];
+    if (!signo && !sufijo) continue;
+    const crudo = m[2]!;
+    const base = /^\d{1,3}(?:[.,]\d{3})+$/.test(crudo) ? Number(crudo.replace(/[.,]/g, "")) : Number(crudo.replace(",", "."));
+    if (!Number.isFinite(base)) continue;
+    const por = sufijo && /^mill/.test(sufijo) ? 1_000_000 : sufijo && /^(mil|k|luca)/.test(sufijo) ? 1000 : 1;
+    const n = Math.round(base * por);
+    if (n > 0) out.push(n);
+  }
+  return out;
+}
+
+/** Lo que se le dice al cliente en lugar de una cifra que nadie del negocio dio. */
+export const FRASE_SIN_CIFRA = "Ese valor no lo tengo publicado, así que prefiero no darte una cifra al aire.";
+
+/**
+ * LA RESPUESTA DEL BOT NO LLEVA MONTOS INVENTADOS.
+ *
+ * Prueba funcional del 3-dic-2026, ronda 4: a un estudio de abogados le preguntaron cuánto cuesta
+ * un divorcio y, ante la insistencia, el bot contestó «normalmente el costo total puede oscilar
+ * entre $300.000 y $800.000». El negocio solo tiene cargadas sus consultas ($30.000 a $60.000).
+ * Para un abogado (o un médico) una cifra así es una promesa que no hizo.
+ *
+ * Vale un monto que aparezca en las FUENTES del turno (los precios cargados, las instrucciones del
+ * negocio, lo que devolvieron las herramientas, lo que se habló en la conversación), la suma de dos
+ * o tres precios, o hasta 4 veces un precio («tres sesiones»). Más que eso ya
+ * deja pasar rangos inventados: $300.000 es 10 veces una consulta de $30.000. La FRASE que trae un monto que no está en ninguna se
+ * reemplaza por `FRASE_SIN_CIFRA` (una sola vez); el resto de la respuesta queda igual.
+ */
+export function sinMontosInventados(respuesta: string, fuentes: { textos: string[]; precios: number[] }): { texto: string; quitados: number[] } {
+  const dichos = montosDeDinero(respuesta);
+  if (!dichos.length) return { texto: respuesta, quitados: [] };
+  const validos = new Set<number>();
+  const precios = [...new Set(fuentes.precios.filter((p) => Number.isFinite(p) && p > 0).map((p) => Math.round(p)))];
+  for (const p of precios) for (let k = 1; k <= 4; k++) validos.add(p * k);
+  for (const a of precios) for (const b of precios) validos.add(a + b);
+  if (precios.length <= 15) for (const a of precios) for (const b of precios) for (const c of precios) validos.add(a + b + c);
+  for (const t of fuentes.textos) {
+    for (const n of montosEnTexto(t ?? "")) validos.add(n);
+    for (const n of montosDeDinero(t ?? "")) validos.add(n);
+  }
+  if (dichos.every((n) => validos.has(n))) return { texto: respuesta, quitados: [] };
+
+  const quitados: number[] = [];
+  let yaDicho = false;
+  const lineas = respuesta.split("\n").map((linea) => {
+    const frases = linea.split(/(?<=[.!?])\s+/);
+    const quedan: string[] = [];
+    for (const f of frases) {
+      const malos = montosDeDinero(f).filter((n) => !validos.has(n));
+      if (!malos.length) {
+        quedan.push(f);
+        continue;
+      }
+      quitados.push(...malos);
+      if (!yaDicho) {
+        quedan.push(FRASE_SIN_CIFRA);
+        yaDicho = true;
+      }
+    }
+    return quedan.join(" ");
+  });
+  return { texto: lineas.join("\n").replace(/\n{3,}/g, "\n\n").trim(), quitados };
+}
