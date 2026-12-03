@@ -5,6 +5,8 @@ import { AppShell } from "@/components/AppShell";
 import { EncabezadoSeccion } from "@/components/EncabezadoSeccion";
 import { FichaPanel } from "@/components/FichaPanel";
 import { api } from "@/lib/api";
+import { iniciales } from "@/lib/iniciales";
+import { etapasParaFiltrar, nombreDeEtapa } from "@/lib/etapas";
 
 type Contact = {
   id: string;
@@ -27,7 +29,7 @@ function displayName(c: Contact): string {
   return full || c.profileName || c.phone || "Sin nombre";
 }
 function initials(c: Contact): string {
-  return displayName(c).slice(0, 2).toUpperCase();
+  return iniciales(displayName(c));
 }
 
 export default function Clientes() {
@@ -81,11 +83,12 @@ export default function Clientes() {
     gap: 6,
     fontSize: 13,
     padding: "5px 12px",
+    minHeight: 36,
     borderRadius: 999,
     cursor: "pointer",
     border: active ? "none" : "1px solid var(--line)",
     background: active ? "var(--acc-dim)" : "transparent",
-    color: active ? "var(--acc-deep)" : "var(--ink-dim)",
+    color: active ? "var(--acc-txt)" : "var(--ink-dim)",
     fontWeight: active ? 600 : 400,
   });
 
@@ -106,20 +109,22 @@ export default function Clientes() {
               />
             </div>
 
-            {/* B5 — filtro por etapa del ciclo de vida */}
-            {stages.length ? (
+            {/* B5 — filtro por etapa del ciclo de vida. Solo las etapas que TIENEN clientes (y la
+                elegida): seis chips con un cero cada uno no filtran nada. Los nombres de fábrica
+                van en castellano de mostrador («Interesado», no «Lead caliente»). */}
+            {etapasParaFiltrar(stages, stage).length ? (
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 18 }}>
                 <button onClick={() => setStage("")} style={chip(stage === "")}>Todos</button>
-                {stages.map((s) => (
+                {etapasParaFiltrar(stages, stage).map((s) => (
                   <button key={s.code} onClick={() => setStage(stage === s.code ? "" : s.code)} style={chip(stage === s.code)}>
                     {s.color ? <span style={{ width: 8, height: 8, borderRadius: "50%", background: s.color }} /> : null}
-                    {s.name} <span className="text-dim" style={{ fontSize: 11 }}>{s.count}</span>
+                    {nombreDeEtapa(s)} <span className="text-dim" style={{ fontSize: 11 }}>{s.count}</span>
                   </button>
                 ))}
               </div>
             ) : null}
 
-            {error ? <p style={{ color: "var(--danger)" }}>{error}</p> : null}
+            {error ? <p style={{ color: "var(--danger-txt)" }}>{error}</p> : null}
             {loading ? (
               <p className="text-dim">Cargando…</p>
             ) : items.length === 0 ? (
@@ -128,7 +133,7 @@ export default function Clientes() {
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {items.map((c) => (
                   <div key={c.id} className="card" style={{ padding: 14, display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
-                    <span style={{ width: 40, height: 40, flexShrink: 0, borderRadius: "50%", background: "var(--acc-dim)", color: "var(--acc-deep)", display: "grid", placeItems: "center", fontWeight: 700, fontSize: 14 }}>{initials(c)}</span>
+                    <span style={{ width: 40, height: 40, flexShrink: 0, borderRadius: "50%", background: "var(--acc-dim)", color: "var(--acc-txt)", display: "grid", placeItems: "center", fontWeight: 700, fontSize: 14 }}>{initials(c)}</span>
                     <div style={{ flex: "1 1 180px", minWidth: 0 }}>
                       <p style={{ margin: 0, fontWeight: 600, fontSize: 15 }}>{displayName(c)}</p>
                       <p className="text-dim" style={{ margin: "2px 0 0", fontSize: 12 }}>{c.phone ?? c.email ?? "—"}{c.country ? ` · ${c.country}` : ""}</p>
@@ -136,7 +141,7 @@ export default function Clientes() {
                     {c.stage ? (
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, padding: "3px 10px", borderRadius: 999, border: "1px solid var(--line)" }}>
                         <span style={{ width: 8, height: 8, borderRadius: "50%", background: c.stage.color ?? "var(--acc)" }} />
-                        {c.stage.name}
+                        {nombreDeEtapa(c.stage)}
                       </span>
                     ) : null}
                     {c.tags.slice(0, 3).map((t) => (
@@ -144,12 +149,12 @@ export default function Clientes() {
                     ))}
                     <div style={{ display: "inline-flex", alignItems: "center", gap: 10, marginLeft: "auto" }}>
                       {c.conversation ? (
-                        <button onClick={() => setFichaConvId(c.conversation!.id)} className="text-accent" style={{ fontSize: 13, display: "inline-flex", alignItems: "center", gap: 5, border: "none", background: "transparent", cursor: "pointer" }}>
+                        <button onClick={() => setFichaConvId(c.conversation!.id)} className="text-accent" style={{ fontSize: 13, display: "inline-flex", alignItems: "center", gap: 5, border: "none", background: "transparent", cursor: "pointer", minHeight: 40, padding: "0 6px" }}>
                           <UserRound size={15} /> Ver ficha
                         </button>
                       ) : null}
                       {c.conversation ? (
-                        <a href={`/conversaciones?c=${c.conversation.id}`} className="text-accent" style={{ fontSize: 13, display: "inline-flex", alignItems: "center", gap: 5, textDecoration: "none" }}>
+                        <a href={`/conversaciones?c=${c.conversation.id}`} className="text-accent" style={{ fontSize: 13, display: "inline-flex", alignItems: "center", gap: 5, textDecoration: "none", minHeight: 40, padding: "0 6px" }}>
                           <MessageCircle size={15} /> Abrir chat
                         </a>
                       ) : null}

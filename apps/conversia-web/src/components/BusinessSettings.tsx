@@ -171,10 +171,10 @@ export function BusinessSettings() {
         Con esto tu asistente responde bien desde el primer mensaje: sabe cómo se llama tu negocio, a qué se dedica, dónde está y cuándo atiende.
       </p>
       {faltan.length ? (
-        <p style={{ fontSize: 13, color: "var(--warn, var(--ink-dim))", margin: "0 0 12px" }}>Falta {faltan.join(", ")}.</p>
+        <p style={{ fontSize: 13, color: "var(--warn-txt)", margin: "0 0 12px" }}>Falta {faltan.join(", ")}.</p>
       ) : null}
-      {msg ? <p style={{ color: "var(--ok)", fontSize: 13, margin: "0 0 10px" }}>{msg}</p> : null}
-      {error ? <p style={{ color: "var(--danger)", fontSize: 13, margin: "0 0 10px" }}>{error}</p> : null}
+      {msg ? <p style={{ color: "var(--ok-txt)", fontSize: 13, margin: "0 0 10px" }}>{msg}</p> : null}
+      {error ? <p style={{ color: "var(--danger-txt)", fontSize: 13, margin: "0 0 10px" }}>{error}</p> : null}
 
       <label style={labelStyle}>
         Nombre del negocio
@@ -218,8 +218,8 @@ export function BusinessSettings() {
           const abierto = lista.length > 0;
           return (
             <div key={d.key} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "7px 0", borderTop: "1px solid var(--hairline)" }}>
-              <label style={{ display: "flex", alignItems: "center", gap: 7, width: 118, flexShrink: 0, fontSize: 13, paddingTop: 7, cursor: "pointer" }}>
-                <input type="checkbox" checked={abierto} onChange={(e) => (e.target.checked ? abrir(d.key) : cerrar(d.key))} aria-label={`${d.label}: abre`} />
+              <label style={{ display: "flex", alignItems: "center", gap: 8, width: 118, flexShrink: 0, fontSize: 13, minHeight: 40, cursor: "pointer" }}>
+                <input type="checkbox" checked={abierto} onChange={(e) => (e.target.checked ? abrir(d.key) : cerrar(d.key))} aria-label={`${d.label}: abre`} style={{ width: 20, height: 20, margin: 0 }} />
                 {d.label}
               </label>
               {abierto ? (
@@ -229,15 +229,15 @@ export function BusinessSettings() {
                       <input type="time" value={t.from} onChange={(e) => cambiarTramo(d.key, i, "from", e.target.value)} aria-label={`${d.label}: abre a las`} style={{ ...inputStyle, marginTop: 0, width: 116, padding: "7px 9px" }} />
                       <span className="text-dim" style={{ fontSize: 13 }}>a</span>
                       <input type="time" value={t.to} onChange={(e) => cambiarTramo(d.key, i, "to", e.target.value)} aria-label={`${d.label}: cierra a las`} style={{ ...inputStyle, marginTop: 0, width: 116, padding: "7px 9px" }} />
-                      <button type="button" onClick={() => quitarTramo(d.key, i)} aria-label={`Quitar tramo de ${d.label}`} className="card" style={{ cursor: "pointer", padding: 5, lineHeight: 0 }}><X size={13} /></button>
+                      <button type="button" onClick={() => quitarTramo(d.key, i)} aria-label={`Quitar tramo de ${d.label}`} className="boton-icono" style={{ border: "1px solid var(--line)" }}><X size={15} /></button>
                       {i === lista.length - 1 && lista.length < 4 ? (
-                        <button type="button" onClick={() => agregarTramo(d.key)} aria-label={`Agregar tramo a ${d.label}`} className="card" style={{ cursor: "pointer", padding: 5, lineHeight: 0 }}><Plus size={13} /></button>
+                        <button type="button" onClick={() => agregarTramo(d.key)} aria-label={`Agregar tramo a ${d.label}`} className="boton-icono" style={{ border: "1px solid var(--line)" }}><Plus size={15} /></button>
                       ) : null}
                     </div>
                   ))}
                 </div>
               ) : (
-                <span className="text-dim" style={{ fontSize: 13, paddingTop: 7 }}>Cerrado</span>
+                <span className="text-dim" style={{ fontSize: 13, lineHeight: "40px" }}>Cerrado</span>
               )}
             </div>
           );

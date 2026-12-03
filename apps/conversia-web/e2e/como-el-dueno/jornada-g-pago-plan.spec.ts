@@ -43,8 +43,11 @@ test.describe("Jornada G — pago mi plan", () => {
     await expect(metodo).toBeVisible({ timeout: 20_000 });
     await expect(metodo.getByText(/Registra tu tarjeta una sola vez/i)).toBeVisible();
 
-    // Contrato el plan. Con Flow sin configurar en el sim, la UI cae al checkout único:
-    // mock → se confirma sin cobro real y queda dicho en pantalla.
+    // Contrato el plan: primero lo ELIJO en su tarjeta (el texto de la recarga y el botón de
+    // pago van una sola vez, debajo, con las cifras de ese plan) y después pago. Con Flow sin
+    // configurar en el sim, la UI cae al checkout único: mock → se confirma sin cobro real y
+    // queda dicho en pantalla.
+    await page.locator(`[data-copilot="cobros-elegir-${plan!.code}"]`).click();
     await page.locator(`[data-copilot="cobros-contratar-${plan!.code}"]`).click();
     await expect(page.getByRole("status")).toContainText(/Pago de PRUEBA confirmado/i, { timeout: 30_000 });
     // Nunca salimos de /cobros (no hay redirección a un /billing inexistente).

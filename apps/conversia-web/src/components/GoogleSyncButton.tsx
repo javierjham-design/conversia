@@ -175,7 +175,7 @@ export function GoogleSyncButton({ onChanged }: { onChanged?: () => void }) {
         <button style={{ ...BTN, borderColor: "var(--warn, #c90)", color: "var(--warn, #c90)" }} onClick={() => autorizar(() => setMsg("Listo, volvió a quedar conectado."))}>
           <GoogleLogo /> Reconectar Google Calendar
         </button>
-        {err ? <span style={{ color: "var(--danger)", fontSize: 11 }}>{err}</span> : null}
+        {err ? <span style={{ color: "var(--danger-txt)", fontSize: 11 }}>{err}</span> : null}
       </div>
     );
   }
@@ -188,7 +188,7 @@ export function GoogleSyncButton({ onChanged }: { onChanged?: () => void }) {
           <button style={BTN} onClick={() => autorizar(() => setAsistente(true))} data-copilot="conectar-google">
             <GoogleLogo /> Sincronizar con Google Calendar
           </button>
-          {err ? <span style={{ color: "var(--danger)", fontSize: 11 }}>{err}</span> : null}
+          {err ? <span style={{ color: "var(--danger-txt)", fontSize: 11 }}>{err}</span> : null}
         </div>
         {asistente ? <Asistente st={st} onClose={() => setAsistente(false)} onListo={(m) => { setAsistente(false); setMsg(m); void cargar(); onChanged?.(); }} /> : null}
       </>
@@ -212,8 +212,8 @@ export function GoogleSyncButton({ onChanged }: { onChanged?: () => void }) {
           </div>
         ) : null}
       </div>
-      {msg ? <span style={{ color: "var(--ok)", fontSize: 12, marginLeft: 8 }}>{msg}</span> : null}
-      {err ? <span style={{ color: "var(--danger)", fontSize: 12, marginLeft: 8 }}>{err}</span> : null}
+      {msg ? <span style={{ color: "var(--ok-txt)", fontSize: 12, marginLeft: 8 }}>{msg}</span> : null}
+      {err ? <span style={{ color: "var(--danger-txt)", fontSize: 12, marginLeft: 8 }}>{err}</span> : null}
       {asistente ? <Asistente st={st} onClose={() => setAsistente(false)} onListo={(m) => { setAsistente(false); setMsg(m); void cargar(); onChanged?.(); }} /> : null}
     </>
   );
@@ -323,7 +323,7 @@ function Asistente({ st, onClose, onListo }: { st: GoogleStatus; onClose: () => 
           </div>
         ) : null}
 
-        {err ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
+        {err ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
         <button className="btn-accent" onClick={activar} disabled={ocupado || st.professionals.length === 0} style={{ width: "100%", marginTop: 18, opacity: ocupado ? 0.6 : 1 }}>
           {ocupado ? "Activando…" : "Activar sincronización"}
         </button>

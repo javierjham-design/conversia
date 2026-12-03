@@ -235,7 +235,7 @@ export default function Login() {
           Entra a tu <span className="display-italic">negocio</span>
         </h1>
         {expired ? (
-          <p style={{ fontSize: 13, margin: "0 0 16px", padding: "10px 12px", borderRadius: 10, background: "var(--acc-dim)", color: "var(--acc-deep)", lineHeight: 1.45 }}>
+          <p style={{ fontSize: 13, margin: "0 0 16px", padding: "10px 12px", borderRadius: 10, background: "var(--acc-dim)", color: "var(--acc-txt)", lineHeight: 1.45 }}>
             Tu sesión expiró por seguridad. Entra de nuevo y seguimos donde estabas.
           </p>
         ) : null}
@@ -273,7 +273,7 @@ export default function Login() {
           Contraseña
           <input style={field} type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
         </label>
-        {error ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{error}</p> : null}
+        {error ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 12 }}>{error}</p> : null}
         <button className="btn-accent" type="submit" disabled={loading} style={{ width: "100%", marginTop: 20, opacity: loading ? 0.6 : 1 }}>
           {loading ? "Entrando…" : "Entrar"}
         </button>

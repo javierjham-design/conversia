@@ -11,6 +11,10 @@ import { MessageList } from "@/components/chat/MessageList";
 import { IconoDeRed } from "@/components/brand-icons";
 import { indiceDeConexiones, redesConectadas, type Red } from "@/lib/redes";
 import { PROVEEDORES, RUTA_COBRAR_CLIENTES, esCobroNoListo, estadoDelCobro, type ConfigCobro } from "@/lib/cobrar-clientes";
+import { iniciales as inicialesDe } from "@/lib/iniciales";
+import { estadoIADelChat, type AgenteResumen } from "@/lib/estado-asistente";
+import { seccionActiva } from "@/lib/nav";
+import { conMayusculaInicial } from "@/lib/reloj-negocio";
 
 type Contact = { id: string; firstName: string | null; lastName: string | null; profileName: string | null; phone: string | null; avatarUrl: string | null };
 type ConvItem = {
@@ -61,7 +65,7 @@ function displayName(c: Contact): string {
   return full || c.profileName || c.phone || "Sin nombre";
 }
 function initials(c: Contact): string {
-  return displayName(c).slice(0, 2).toUpperCase();
+  return inicialesDe(displayName(c));
 }
 function shortTime(iso: string | null): string {
   if (!iso) return "";
@@ -80,11 +84,13 @@ function composerChip(active: boolean): React.CSSProperties {
     gap: 5,
     fontSize: 12,
     padding: "5px 10px",
+    // ≥36px de alto: en el teléfono son botones que se tocan con el dedo, no enlaces.
+    minHeight: 36,
     borderRadius: 999,
     cursor: "pointer",
     border: active ? "none" : "1px solid var(--line)",
     background: active ? "var(--acc-dim)" : "transparent",
-    color: active ? "var(--acc-deep)" : "var(--ink-dim)",
+    color: active ? "var(--acc-txt)" : "var(--ink-dim)",
   };
 }
 
@@ -162,13 +168,47 @@ export default function Conversaciones() {
   // Las redes conectadas del negocio: deciden si vale la pena ofrecer el separador y qué
   // logo lleva cada conversación. Se piden una vez; si falla, la bandeja sigue funcionando
   // igual (sin separador), porque esto es ayuda visual, no un requisito para atender.
+  // Del mismo pedido sale el agente por defecto de cada canal: es el que contesta una
+  // conversación que no tiene agente propio (así lo resuelve el worker).
   useEffect(() => {
-    api<{ id: string; type: string }[]>("/channels")
+    api<{ id: string; type: string; defaultAgentId?: string | null }[]>("/channels")
       .then((cs) => {
         setRedes(redesConectadas(cs));
         setRedPorConexion(indiceDeConexiones(cs));
+        setAgenteDelCanal(new Map(cs.map((c) => [c.id, c.defaultAgentId ?? null])));
       })
       .catch(() => undefined);
+  }, []);
+
+  // ¿Quién contesta solo? Los agentes ACTIVOS y PUBLICADOS. Sin esto el encabezado decía
+  // «IA activa» al lado de «Agente: Sin agente» en una cuenta sin ningún asistente publicado.
+  const [agentes, setAgentes] = useState<AgenteResumen[] | null>(null);
+  const [agenteDelCanal, setAgenteDelCanal] = useState<Map<string, string | null>>(new Map());
+  useEffect(() => {
+    api<AgenteResumen[]>("/agents")
+      .then((a) => setAgentes(Array.isArray(a) ? a : []))
+      .catch(() => setAgentes([]));
+  }, []);
+
+  // CHAT ABIERTO EN EL TELÉFONO = PANTALLA COMPLETA (canon §5). Se marca en <html> para que el
+  // CSS esconda la barra de pestañas y deje de reservar su alto (`data-chat-abierto` en
+  // globals.css), igual que `data-convi`. Se limpia al volver a la lista y al salir.
+  useEffect(() => {
+    const raiz = document.documentElement;
+    if (narrow && sel) raiz.setAttribute("data-chat-abierto", "1");
+    else raiz.removeAttribute("data-chat-abierto");
+    return () => raiz.removeAttribute("data-chat-abierto");
+  }, [narrow, sel]);
+
+  // LA BANDEJA OCUPA LO QUE QUEDA DE LA VENTANA, no `100dvh` a ciegas: arriba puede haber un
+  // aviso (correo, Face ID, instalar la app) y con `100dvh` la página medía la ventana MÁS el
+  // aviso — el redactor quedaba bajo el borde y había que correr la página. Con esta marca el
+  // cuerpo del panel pasa a ser una columna de la altura de la ventana y la bandeja toma el
+  // resto (`data-bandeja` en globals.css).
+  useEffect(() => {
+    const raiz = document.documentElement;
+    raiz.setAttribute("data-bandeja", "1");
+    return () => raiz.removeAttribute("data-bandeja");
   }, []);
 
   useEffect(() => {
@@ -188,7 +228,12 @@ export default function Conversaciones() {
       const t = await api<Thread>(`/conversations/${id}/messages`);
       setThread(t);
       setItems((prev) => prev.map((c) => (c.id === id ? { ...c, unreadCount: 0 } : c)));
-      setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "auto" }), 50);
+      // Baja el HILO, no la ventana: `scrollIntoView` corre todos los contenedores con scroll
+      // hasta el último, incluida la página, y el encabezado del chat se iba para arriba.
+      setTimeout(() => {
+        const hilo = bottomRef.current?.parentElement;
+        if (hilo) hilo.scrollTop = hilo.scrollHeight;
+      }, 50);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -349,6 +394,26 @@ export default function Conversaciones() {
   // agente/asignado/etapa, sin llamadas extra), el hilo (aiEnabled fresco + ventana 24h)
   // y el contexto (etiquetas del contacto).
   const selItem = sel ? items.find((c) => c.id === sel) ?? null : null;
+
+  // El estado REAL de la IA en este chat: «IA activa» solo si hay un agente publicado que va a
+  // contestar (el de la conversación o, si no tiene, el del canal).
+  const publicados =
+    agentes === null
+      ? null
+      : new Set(agentes.filter((a) => a.active === true && a.publishedVersion != null && a.id).map((a) => a.id as string));
+  const ia = thread
+    ? estadoIADelChat({
+        aiEnabled: thread.conversation.aiEnabled,
+        activeAgentId: selItem?.activeAgentId ?? null,
+        agenteDelCanal: selItem?.channelConnectionId ? (agenteDelCanal.get(selItem.channelConnectionId) ?? null) : null,
+        publicados,
+      })
+    : null;
+  // Sin agente propio pero con el del canal: el chip dice quién contesta en vez de «Sin agente».
+  const nombreEfectivo =
+    selItem?.activeAgentName ??
+    (ia?.agenteEfectivo ? (agentes?.find((a) => a.id === ia.agenteEfectivo)?.name ?? null) : null);
+
   const opState: OpState | null =
     sel && thread
       ? (() => {
@@ -359,7 +424,7 @@ export default function Conversaciones() {
             contactId: thread.conversation.contact.id,
             aiEnabled: thread.conversation.aiEnabled,
             activeAgentId: selItem?.activeAgentId ?? null,
-            activeAgentName: selItem?.activeAgentName ?? null,
+            activeAgentName: nombreEfectivo,
             assignedUserId: selItem?.assignedUserId ?? null,
             assignedUserName: selItem?.assignedUserName ?? null,
             stage: selItem?.stage ?? null,
@@ -370,28 +435,63 @@ export default function Conversaciones() {
         })()
       : null;
 
-  const headerBtn: React.CSSProperties = {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: 5,
-    padding: "6px 10px",
-    borderRadius: 999,
-    border: "1px solid var(--line)",
-    background: "transparent",
-    color: "var(--ink)",
-    cursor: "pointer",
-  };
+  // En el teléfono los botones del encabezado del chat van SOLO con icono (y su nombre en
+  // `aria-label`): con las palabras, la fila medía 439px en una pantalla de 390, «Cerrar»
+  // quedaba cortado y la página se corría de lado. Siempre ≥40px: se tocan con el dedo.
+  const headerBtn: React.CSSProperties = narrow
+    ? {
+        display: "inline-grid",
+        placeItems: "center",
+        width: 40,
+        height: 40,
+        padding: 0,
+        borderRadius: 999,
+        border: "1px solid var(--line)",
+        background: "transparent",
+        color: "var(--ink)",
+        cursor: "pointer",
+        flexShrink: 0,
+      }
+    : {
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 5,
+        minHeight: 36,
+        padding: "6px 12px",
+        borderRadius: 999,
+        border: "1px solid var(--line)",
+        background: "transparent",
+        color: "var(--ink)",
+        cursor: "pointer",
+        whiteSpace: "nowrap",
+        flexShrink: 0,
+      };
+
+  // Teléfono con un chat abierto: el chat ES la pantalla (canon §5). Va fijo y a pantalla
+  // completa —por encima de los avisos de arriba y del acceso de Convi, que se apoyaba sobre el
+  // redactor— y la barra de pestañas se esconde por CSS. Sin esto la página medía la ventana +
+  // los avisos + la reserva de 140px de la barra, y abrir un chat corría la ventana 287px.
+  // Si no, la bandeja llena lo que queda de la columna del cuerpo (ver `data-bandeja`): ya
+  // descuenta los avisos de arriba y, en el teléfono, la reserva de la barra y de Convi, así
+  // que no hay DOS barras de scroll peleando.
+  const pantallaCompleta = narrow && !!sel;
+  const contenedor: React.CSSProperties = pantallaCompleta
+    ? { display: "flex", position: "fixed", inset: 0, zIndex: 42, height: "100dvh", background: "var(--bg-tint)", overflow: "hidden" }
+    : { display: "flex", flex: 1, minHeight: 0 };
 
   return (
     <AppShell>
-      <div style={{ display: "flex", height: narrow ? "calc(100dvh - 62px)" : "100dvh" }}>
+      <div style={contenedor} data-conversaciones={pantallaCompleta ? "chat" : narrow ? "lista" : "dos-paneles"}>
         {/* LISTA */}
         {showList ? (
           <div style={{ width: narrow ? "100%" : apretado ? 248 : 340, borderRight: narrow ? "none" : "1px solid var(--hairline)", display: "flex", flexDirection: "column", minWidth: 0 }}>
             <div style={{ padding: "18px 18px 10px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "0 0 12px" }}>
-                <h1 className="display" style={{ fontSize: 24, margin: 0 }}>Conversaciones</h1>
-                <button className="btn-accent" onClick={() => setShowNew(true)} title="Nueva conversación" style={{ marginLeft: "auto", borderRadius: "50%", width: 36, height: 36, display: "grid", placeItems: "center", padding: 0 }} aria-label="Nueva conversación">
+                {/* El nombre sale de la tabla del menú (`lib/nav.ts`), como en toda pantalla. No
+                    usa EncabezadoSeccion porque son dos paneles a altura completa (exención
+                    declarada en nav.test.ts), pero el TEXTO no se escribe dos veces. */}
+                <h1 className="display" style={{ fontSize: 24, margin: 0 }}>{seccionActiva("/conversaciones")?.label}</h1>
+                <button className="btn-accent" onClick={() => setShowNew(true)} title="Nueva conversación" style={{ marginLeft: "auto", borderRadius: "50%", width: 40, height: 40, display: "grid", placeItems: "center", padding: 0 }} aria-label="Nueva conversación">
                   <Plus size={18} />
                 </button>
               </div>
@@ -469,7 +569,7 @@ export default function Conversaciones() {
                       background: sel === c.id ? "var(--acc-dim)" : "transparent",
                     }}
                   >
-                    <span style={{ width: 42, height: 42, flexShrink: 0, borderRadius: "50%", background: "var(--acc-dim)", color: "var(--acc-deep)", display: "grid", placeItems: "center", fontWeight: 700, fontSize: 14, overflow: "hidden" }}>
+                    <span style={{ width: 42, height: 42, flexShrink: 0, borderRadius: "50%", background: "var(--acc-dim)", color: "var(--acc-txt)", display: "grid", placeItems: "center", fontWeight: 700, fontSize: 14, overflow: "hidden" }}>
                       {c.contact.avatarUrl ? <img src={c.contact.avatarUrl} alt="" width={42} height={42} style={{ objectFit: "cover" }} /> : initials(c.contact)}
                     </span>
                     <span style={{ flex: 1, minWidth: 0 }}>
@@ -514,46 +614,64 @@ export default function Conversaciones() {
               </div>
             ) : (
               <>
-                <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "14px 18px", borderBottom: "1px solid var(--hairline)" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: narrow ? 8 : 12, padding: narrow ? "8px 10px 8px 6px" : "14px 18px", borderBottom: "1px solid var(--hairline)", minWidth: 0 }}>
                   {narrow ? (
-                    <button onClick={() => setSel(null)} style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink)" }} aria-label="Volver">
-                      <ArrowLeft size={20} />
+                    <button onClick={() => setSel(null)} className="boton-icono" style={{ minWidth: 44, minHeight: 44, color: "var(--ink)", flexShrink: 0 }} aria-label="Volver a la lista" title="Volver">
+                      <ArrowLeft size={22} />
                     </button>
                   ) : null}
-                  <b style={{ fontSize: 15 }}>{thread ? displayName(thread.conversation.contact) : "…"}</b>
-                  {aiOn ? (
-                    <span className="text-accent" style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 4 }}><Bot size={13} /> IA activa</span>
-                  ) : thread ? (
-                    <span className="text-dim" style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 4 }}><BotOff size={13} /> Manual</span>
-                  ) : null}
+                  {/* Nombre y estado de la IA, uno sobre otro: el nombre se corta con «…» en vez
+                      de empujar los botones fuera de la pantalla. */}
+                  <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: narrow ? "column" : "row", alignItems: narrow ? "flex-start" : "center", gap: narrow ? 1 : 12 }}>
+                    <b style={{ fontSize: 15, maxWidth: "100%", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{thread ? displayName(thread.conversation.contact) : "…"}</b>
+                    {ia ? (
+                      <span
+                        data-chat-ia={ia.tono}
+                        title={ia.tono === "warn" ? "No hay un asistente publicado que conteste este chat: respóndele tú." : undefined}
+                        style={{
+                          fontSize: 12,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          whiteSpace: "nowrap",
+                          color: ia.tono === "acento" ? "var(--acc-txt)" : ia.tono === "warn" ? "var(--warn-txt)" : "var(--ink-dim)",
+                        }}
+                      >
+                        {ia.tono === "acento" ? <Bot size={13} /> : <BotOff size={13} />} {ia.texto}
+                      </span>
+                    ) : null}
+                  </span>
                   {/* B1 — la píldora de ventana de 24h se movió a la barra de operación (abajo). */}
                   {thread ? (
-                    <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+                    <span style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                       <button
                         onClick={() => setShowFicha((v) => !v)}
                         title="Ver ficha del cliente"
-                        style={{ ...headerBtn, ...(showFicha ? { background: "var(--acc-dim)", color: "var(--acc-deep)", border: "none" } : {}) }}
+                        aria-label="Ver ficha del cliente"
+                        style={{ ...headerBtn, ...(showFicha ? { background: "var(--acc-dim)", color: "var(--acc-txt)", border: "none" } : {}) }}
                       >
                         <UserRound size={16} />
-                        <span style={{ fontSize: 12 }}>Ver ficha</span>
+                        {narrow ? null : <span style={{ fontSize: 12 }}>Ver ficha</span>}
                       </button>
                       <button
                         onClick={() => action(aiOn ? "takeover" : "release")}
                         disabled={busyAction}
                         title={aiOn ? "Tomar el control (pausa la IA)" : "Devolver a la IA"}
+                        aria-label={aiOn ? "Tomar el control (pausa la IA)" : "Devolver a la IA"}
                         style={headerBtn}
                       >
                         {aiOn ? <BotOff size={16} /> : <Bot size={16} />}
-                        <span style={{ fontSize: 12 }}>{aiOn ? "Tomar control" : "Devolver a IA"}</span>
+                        {narrow ? null : <span style={{ fontSize: 12 }}>{aiOn ? "Tomar control" : "Devolver a IA"}</span>}
                       </button>
                       <button
                         onClick={() => action(closed ? "reopen" : "close")}
                         disabled={busyAction}
                         title={closed ? "Reabrir" : "Cerrar conversación"}
+                        aria-label={closed ? "Reabrir conversación" : "Cerrar conversación"}
                         style={headerBtn}
                       >
                         {closed ? <RotateCcw size={16} /> : <CheckCircle2 size={16} />}
-                        <span style={{ fontSize: 12 }}>{closed ? "Reabrir" : "Cerrar"}</span>
+                        {narrow ? null : <span style={{ fontSize: 12 }}>{closed ? "Reabrir" : "Cerrar"}</span>}
                       </button>
                     </span>
                   ) : null}
@@ -562,7 +680,7 @@ export default function Conversaciones() {
                 {/* B1 — barra de operación: chips de agente / asignado / etapa / etiquetas + ventana 24h. */}
                 {opState ? <OperationBar state={opState} narrow={narrow} onChanged={refreshOpen} /> : null}
 
-                <div style={{ flex: 1, overflowY: "auto", padding: "18px", display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ flex: 1, minWidth: 0, overflowY: "auto", overflowX: "hidden", padding: narrow ? "14px 12px" : "18px", display: "flex", flexDirection: "column", gap: 8 }}>
                   {!thread ? (
                     <p className="text-dim" style={{ fontSize: 14 }}>Cargando mensajes…</p>
                   ) : (
@@ -579,7 +697,7 @@ export default function Conversaciones() {
 
                 <div style={{ borderTop: "1px solid var(--hairline)", position: "relative" }}>
                   {/* B2 — fila de acciones del redactor */}
-                  <div style={{ display: "flex", gap: 6, alignItems: "center", padding: "8px 16px 0", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", padding: narrow ? "8px 12px 0" : "8px 16px 0", flexWrap: "wrap" }}>
                     <button
                       type="button"
                       onClick={() => setInternal((v) => !v)}
@@ -608,7 +726,7 @@ export default function Conversaciones() {
                       ) : (
                         snipMatches.map((s) => (
                           <button key={s.id} type="button" onClick={() => pickSnippet(s)} style={{ display: "block", width: "100%", textAlign: "left", padding: "8px 10px", borderRadius: 10, border: "none", background: "transparent", cursor: "pointer", color: "var(--ink)" }}>
-                            <b style={{ fontSize: 12, color: "var(--acc-deep)" }}>/{s.shortcut}</b>
+                            <b style={{ fontSize: 12, color: "var(--acc-txt)" }}>/{s.shortcut}</b>
                             <span style={{ display: "block", fontSize: 12.5, color: "var(--ink-dim)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{s.body}</span>
                           </button>
                         ))
@@ -627,7 +745,7 @@ export default function Conversaciones() {
                     </div>
                   ) : null}
 
-                  <form onSubmit={send} style={{ display: "flex", gap: 8, padding: "10px 16px 12px", alignItems: "center" }}>
+                  <form onSubmit={send} style={{ display: "flex", gap: 8, padding: narrow ? "8px 12px calc(10px + env(safe-area-inset-bottom, 0px))" : "10px 16px 12px", alignItems: "center" }}>
                     <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={onPickFile} style={{ display: "none" }} />
                     <button type="button" onClick={() => fileRef.current?.click()} disabled={sending || internal || (opState?.windowOpen === false)} title="Adjuntar imagen o PDF" style={{ border: "1px solid var(--line)", background: "transparent", color: "var(--ink-dim)", borderRadius: "50%", width: 40, height: 40, display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0, opacity: internal || opState?.windowOpen === false ? 0.4 : 1 }} aria-label="Adjuntar">
                       <Paperclip size={18} />
@@ -636,8 +754,8 @@ export default function Conversaciones() {
                       value={text}
                       onChange={(e) => onComposerChange(e.target.value)}
                       disabled={opState?.windowOpen === false && !internal}
-                      placeholder={opState?.windowOpen === false && !internal ? "Ventana de 24 h cerrada — envía una plantilla" : internal ? "Escribe una nota interna…" : "Escribe un mensaje…  (usa / para respuestas rápidas)"}
-                      style={{ flex: 1, padding: "11px 14px", borderRadius: 999, border: internal ? "1px solid var(--warn)" : "1px solid var(--line)", background: "var(--surface-solid)", color: "var(--ink)", fontSize: 14, opacity: opState?.windowOpen === false && !internal ? 0.6 : 1 }}
+                      placeholder={opState?.windowOpen === false && !internal ? "Ventana de 24 h cerrada — envía una plantilla" : internal ? "Escribe una nota interna…" : narrow ? "Escribe un mensaje…" : "Escribe un mensaje…  (usa / para respuestas rápidas)"}
+                      style={{ flex: 1, minWidth: 0, padding: "11px 14px", borderRadius: 999, border: internal ? "1px solid var(--warn)" : "1px solid var(--line)", background: "var(--surface-solid)", color: "var(--ink)", fontSize: 14, opacity: opState?.windowOpen === false && !internal ? 0.6 : 1 }}
                     />
                     <button className="btn-accent" type="submit" disabled={sending || !text.trim() || (opState?.windowOpen === false && !internal)} style={{ borderRadius: "50%", width: 44, height: 44, display: "grid", placeItems: "center", opacity: sending || !text.trim() || (opState?.windowOpen === false && !internal) ? 0.5 : 1, flexShrink: 0 }} aria-label="Enviar">
                       <Send size={18} />
@@ -701,7 +819,7 @@ export default function Conversaciones() {
           era el ancho del riel viejo (68px) y lo primero lo metía DEBAJO de la barra de
           pestañas en teléfono. Arriba del hilo se lee siempre y no se pelea con nada. */}
       {error ? (
-        <p role="alert" style={{ color: "var(--danger)", fontSize: 12, position: "fixed", top: 8, left: "50%", transform: "translateX(-50%)", zIndex: 30, background: "var(--surface-solid)", border: "1px solid var(--line)", borderRadius: 10, padding: "6px 12px", margin: 0, maxWidth: "min(92vw, 520px)" }}>
+        <p role="alert" style={{ color: "var(--danger)", fontSize: 12, position: "fixed", top: 8, left: "50%", transform: "translateX(-50%)", zIndex: 44, background: "var(--surface-solid)", border: "1px solid var(--line)", borderRadius: 10, padding: "6px 12px", margin: 0, maxWidth: "min(92vw, 520px)" }}>
           {error}
         </p>
       ) : null}
@@ -782,7 +900,7 @@ function NewConversation({ onClose, onCreated, prefillPhone }: { onClose: () => 
           <p className="text-dim" style={{ fontSize: 12, marginTop: 8 }}>No hay plantillas aprobadas aún.</p>
         ) : null}
 
-        {err ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
+        {err ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
         <button className="btn-accent" type="submit" disabled={saving} style={{ width: "100%", marginTop: 18, opacity: saving ? 0.6 : 1 }}>
           {saving ? "Enviando…" : "Iniciar conversación"}
         </button>
@@ -864,7 +982,7 @@ function AgendarModal({ contactId, onClose, onCreated }: { contactId: string; on
           <div style={{ marginTop: 10 }}>
             {[...byDay.entries()].map(([day, list]) => (
               <div key={day} style={{ marginTop: 12 }}>
-                <p className="text-dim" style={{ fontSize: 12, textTransform: "capitalize", margin: "0 0 6px" }}>{day}</p>
+                <p className="text-dim" style={{ fontSize: 12, margin: "0 0 6px" }}>{conMayusculaInicial(day)}</p>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   {list.slice(0, 24).map((s) => (
                     <button key={s.start + s.professionalId} type="button" disabled={saving} onClick={() => book(s)} style={{ padding: "7px 11px", borderRadius: 999, border: "1px solid var(--line)", background: "transparent", color: "var(--ink)", cursor: "pointer", fontSize: 13, opacity: saving ? 0.5 : 1 }}>
@@ -876,7 +994,7 @@ function AgendarModal({ contactId, onClose, onCreated }: { contactId: string; on
             ))}
           </div>
         )}
-        {err ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
+        {err ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
       </div>
     </div>
   );
@@ -949,7 +1067,7 @@ function PagoModal({ conversationId, onClose, onCreated }: { conversationId: str
         <label style={lbl}>Concepto
           <input style={field} value={concept} onChange={(e) => setConcept(e.target.value)} placeholder="Reserva de hora" maxLength={120} />
         </label>
-        {err ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
+        {err ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 12 }}>{err}</p> : null}
         <button className="btn-accent" type="submit" disabled={saving || !!noListo} style={{ width: "100%", marginTop: 18, opacity: saving || noListo ? 0.6 : 1 }}>
           {saving ? "Generando…" : "Generar link"}
         </button>

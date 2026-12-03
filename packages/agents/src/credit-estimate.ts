@@ -167,13 +167,16 @@ export function frasePorSaldo(e: Estimacion): string {
 
 /** De dónde salió el número, en una línea, para que la estimación no parezca magia. */
 export function explicarBase(e: Estimacion): string {
+  // «4,5» y no «4.5»: el número se interpolaba crudo y en Chile el punto es separador de MILES,
+  // así que «4.5 créditos» se lee como cuatro mil quinientos.
+  const cpc = e.creditosPorConversacion.toLocaleString("es-CL", { maximumFractionDigits: 2 });
   switch (e.base) {
     case "org":
-      return `Calculado con tus últimas ${e.muestra.toLocaleString("es-CL")} conversaciones: ${e.creditosPorConversacion} créditos cada una en promedio.`;
+      return `Calculado con tus últimas ${e.muestra.toLocaleString("es-CL")} conversaciones: ${cpc} créditos cada una en promedio.`;
     case "rubro":
-      return `Estimado con el promedio de negocios como el tuyo (${e.creditosPorConversacion} créditos por conversación). Cuando tengas ${MIN_CONVERSACIONES_PARA_PROMEDIO_PROPIO} conversaciones lo calculamos con las tuyas.`;
+      return `Estimado con el promedio de negocios como el tuyo (${cpc} créditos por conversación). Cuando tengas ${MIN_CONVERSACIONES_PARA_PROMEDIO_PROPIO} conversaciones lo calculamos con las tuyas.`;
     default:
-      return `Estimado con un promedio general (${e.creditosPorConversacion} créditos por conversación) porque todavía no hay historial.`;
+      return `Estimado con un promedio general (${cpc} créditos por conversación) porque todavía no hay historial.`;
   }
 }
 

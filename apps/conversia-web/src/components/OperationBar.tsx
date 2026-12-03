@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bot, Check, ChevronDown, Lock, Plus, Settings2, Tag as TagIcon, UserRound, X } from "lucide-react";
 import { api } from "@/lib/api";
+import { nombreDeEtapa } from "@/lib/etapas";
 
 /**
  * B1 — Barra de operación del chat (DISEÑO §6).
@@ -77,7 +78,7 @@ export function OperationBar({ state, narrow, onChanged }: { state: OpState; nar
           {windowPill}
           <button
             onClick={() => setSheetOpen(true)}
-            style={{ ...CHIP, marginLeft: "auto", minHeight: 44, borderColor: "var(--acc)", color: "var(--acc-deep)", fontWeight: 600 }}
+            style={{ ...CHIP, marginLeft: "auto", minHeight: 44, borderColor: "var(--acc)", color: "var(--acc-txt)", fontWeight: 600 }}
           >
             <Settings2 size={15} /> Gestionar
           </button>
@@ -138,7 +139,7 @@ function OperationChips({ state, onChanged, stacked }: { state: OpState; onChang
       <AssignChip state={state} onChanged={onChanged} onError={setError} stacked={stacked} />
       <StageChip state={state} onChanged={onChanged} onError={setError} stacked={stacked} />
       <TagsChip state={state} onChanged={onChanged} onError={setError} stacked={stacked} />
-      {error ? <span style={{ color: "var(--danger)", fontSize: 11, flexBasis: "100%" }}>{error}</span> : null}
+      {error ? <span style={{ color: "var(--danger-txt)", fontSize: 11, flexBasis: "100%" }}>{error}</span> : null}
     </div>
   );
 }
@@ -272,13 +273,13 @@ function AgentChip({ state, onChanged, onError, stacked }: ChipProps) {
                 <Row key={a.id} active={state.aiEnabled && state.activeAgentId === a.id} onClick={() => pick(a.id, close)}>
                   <Bot size={14} className="text-dim" />
                   <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{a.name}</span>
-                  {state.aiEnabled && state.activeAgentId === a.id ? <Check size={14} style={{ color: "var(--acc-deep)" }} /> : null}
+                  {state.aiEnabled && state.activeAgentId === a.id ? <Check size={14} style={{ color: "var(--acc-txt)" }} /> : null}
                 </Row>
               ))}
               <div style={{ borderTop: "1px solid var(--hairline)", margin: "4px 0" }} />
               <Row active={!state.aiEnabled} onClick={() => pick(null, close)}>
                 <span className="text-dim" style={{ flex: 1 }}>Desactivar IA (manual)</span>
-                {!state.aiEnabled ? <Check size={14} style={{ color: "var(--acc-deep)" }} /> : null}
+                {!state.aiEnabled ? <Check size={14} style={{ color: "var(--acc-txt)" }} /> : null}
               </Row>
               {list.length === 0 ? <p className="text-dim" style={{ fontSize: 12, padding: "8px 10px", margin: 0 }}>No hay agentes publicados.</p> : null}
             </>
@@ -329,14 +330,14 @@ function AssignChip({ state, onChanged, onError, stacked }: ChipProps) {
             <>
               <Row active={!state.assignedUserId} onClick={() => pick(null, close)}>
                 <span className="text-dim" style={{ flex: 1 }}>Sin asignar</span>
-                {!state.assignedUserId ? <Check size={14} style={{ color: "var(--acc-deep)" }} /> : null}
+                {!state.assignedUserId ? <Check size={14} style={{ color: "var(--acc-txt)" }} /> : null}
               </Row>
               <div style={{ borderTop: "1px solid var(--hairline)", margin: "4px 0" }} />
               {list.map((u) => (
                 <Row key={u.userId} active={state.assignedUserId === u.userId} onClick={() => pick(u.userId, close)}>
                   <Avatar name={u.name} />
                   <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{u.name}</span>
-                  {state.assignedUserId === u.userId ? <Check size={14} style={{ color: "var(--acc-deep)" }} /> : null}
+                  {state.assignedUserId === u.userId ? <Check size={14} style={{ color: "var(--acc-txt)" }} /> : null}
                 </Row>
               ))}
               {list.length === 0 ? <p className="text-dim" style={{ fontSize: 12, padding: "8px 10px", margin: 0 }}>No hay miembros disponibles.</p> : null}
@@ -354,7 +355,7 @@ function AssignChip({ state, onChanged, onError, stacked }: ChipProps) {
 function StageChip({ state, onChanged, onError, stacked }: ChipProps) {
   const [stages, setStages] = useState<StageOption[] | null>(null);
   const [busy, setBusy] = useState(false);
-  const label = state.stage?.name ?? "—";
+  const label = nombreDeEtapa(state.stage);
 
   async function pick(code: string, close: () => void) {
     close();
@@ -390,8 +391,8 @@ function StageChip({ state, onChanged, onError, stacked }: ChipProps) {
               {list.map((s) => (
                 <Row key={s.code} active={state.stage?.code === s.code} onClick={() => pick(s.code, close)}>
                   <Dot color={s.color} />
-                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{s.name}</span>
-                  {state.stage?.code === s.code ? <Check size={14} style={{ color: "var(--acc-deep)" }} /> : null}
+                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{nombreDeEtapa(s)}</span>
+                  {state.stage?.code === s.code ? <Check size={14} style={{ color: "var(--acc-txt)" }} /> : null}
                 </Row>
               ))}
               {list.length === 0 ? <p className="text-dim" style={{ fontSize: 12, padding: "8px 10px", margin: 0 }}>Aún no hay etapas configuradas.</p> : null}
@@ -465,7 +466,7 @@ function TagsChip({ state, onChanged, onError, stacked }: ChipProps) {
               {state.tags.length ? (
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 4, padding: "4px 6px 8px" }}>
                   {state.tags.map((t) => (
-                    <span key={t} style={{ fontSize: 11, borderRadius: 999, padding: "2px 8px", background: "var(--acc-dim)", color: "var(--acc-deep)" }}>{t}</span>
+                    <span key={t} style={{ fontSize: 11, borderRadius: 999, padding: "2px 8px", background: "var(--acc-dim)", color: "var(--acc-txt)" }}>{t}</span>
                   ))}
                 </div>
               ) : null}
@@ -523,7 +524,7 @@ function Loader<T>({ load, value, setValue, children }: { load: () => Promise<T>
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
-  if (err) return <p style={{ color: "var(--danger)", fontSize: 12, padding: "8px 10px", margin: 0 }}>{err}</p>;
+  if (err) return <p style={{ color: "var(--danger-txt)", fontSize: 12, padding: "8px 10px", margin: 0 }}>{err}</p>;
   if (value === null) return <p className="text-dim" style={{ fontSize: 12, padding: "8px 10px", margin: 0 }}>Cargando…</p>;
   return <>{children(value)}</>;
 }
@@ -535,7 +536,7 @@ export function Avatar({ name, size = 22 }: { name: string; size?: number }) {
     <span
       aria-hidden
       title={name}
-      style={{ width: size, height: size, flexShrink: 0, borderRadius: "50%", background: "var(--acc-dim)", color: "var(--acc-deep)", display: "grid", placeItems: "center", fontWeight: 700, fontSize: size * 0.45 }}
+      style={{ width: size, height: size, flexShrink: 0, borderRadius: "50%", background: "var(--acc-dim)", color: "var(--acc-txt)", display: "grid", placeItems: "center", fontWeight: 700, fontSize: size * 0.45 }}
     >
       {initial}
     </span>
@@ -551,10 +552,12 @@ function Sheet({ title, children, onClose }: { title: string; children: React.Re
   }, [onClose]);
   return (
     <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 60, display: "flex", alignItems: "flex-end" }}>
+      {/* Fondo SÓLIDO, como la hoja «Más»: `card` es vidrio (4% de blanco) y con la hoja
+          abierta la conversación de atrás se leía a través de los controles. */}
       <div
         onClick={(e) => e.stopPropagation()}
         className="card"
-        style={{ width: "100%", borderRadius: "18px 18px 0 0", padding: 16, maxHeight: "80dvh", overflowY: "auto", display: "flex", flexDirection: "column", gap: 14 }}
+        style={{ width: "100%", borderRadius: "18px 18px 0 0", padding: 16, maxHeight: "80dvh", overflowY: "auto", display: "flex", flexDirection: "column", gap: 14, background: "var(--surface-solid)" }}
       >
         <div style={{ display: "flex", alignItems: "center" }}>
           <h2 className="display" style={{ fontSize: 18, margin: 0 }}>{title}</h2>

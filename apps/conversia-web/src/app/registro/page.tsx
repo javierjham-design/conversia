@@ -219,7 +219,7 @@ export default function Register() {
               >
                 <span style={{ fontSize: 24 }}>{v.emoji}</span>
                 <span>
-                  <span style={{ display: "block", fontWeight: 600, fontSize: 14, color: on ? "var(--acc-deep)" : "var(--ink)" }}>{v.label}</span>
+                  <span style={{ display: "block", fontWeight: 600, fontSize: 14, color: on ? "var(--acc-txt)" : "var(--ink)" }}>{v.label}</span>
                   <span className="text-dim" style={{ fontSize: 12 }}>{v.desc}</span>
                 </span>
               </button>
@@ -227,7 +227,7 @@ export default function Register() {
           })}
         </div>
 
-        {error ? <p style={{ color: "var(--danger)", fontSize: 13, marginTop: 14 }}>{error}</p> : null}
+        {error ? <p style={{ color: "var(--danger-txt)", fontSize: 13, marginTop: 14 }}>{error}</p> : null}
         <button className="btn-accent" type="submit" disabled={loading} style={{ width: "100%", marginTop: 20, opacity: loading ? 0.6 : 1 }}>
           {loading ? "Creando…" : "Crear cuenta"}
         </button>

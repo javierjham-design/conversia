@@ -519,7 +519,7 @@ export default function Canales() {
           <div className="card" style={{ padding: 16, marginBottom: 14, display: "flex", flexDirection: "column", gap: 9 }}>
             {activeSteps.map((label, i) => (
               <div key={i} style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 13.5, opacity: i > stepIdx ? 0.4 : 1 }}>
-                {i < stepIdx ? <Check size={16} style={{ color: "var(--ok)" }} /> : i === stepIdx ? <Loader2 size={16} className="lp-spin" style={{ color: "var(--acc-deep)" }} /> : <span style={{ width: 16, height: 16, borderRadius: "50%", border: "1.5px solid var(--line)" }} />}
+                {i < stepIdx ? <Check size={16} style={{ color: "var(--ok)" }} /> : i === stepIdx ? <Loader2 size={16} className="lp-spin" style={{ color: "var(--acc-txt)" }} /> : <span style={{ width: 16, height: 16, borderRadius: "50%", border: "1.5px solid var(--line)" }} />}
                 <span style={{ color: i === stepIdx ? "var(--ink)" : "var(--ink-dim)" }}>{label}</span>
               </div>
             ))}
@@ -594,10 +594,10 @@ export default function Canales() {
         {/* A2.a — conectar otro número / reconectar: en pequeño, debajo del reporte */}
         {idReporte && phase === "idle" ? (
           <div style={{ margin: "0 0 14px", display: "flex", gap: 14, flexWrap: "wrap", fontSize: 12.5 }}>
-            <button onClick={() => connect("embedded")} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "var(--acc-deep)", textDecoration: "underline" }}>
+            <button onClick={() => connect("embedded")} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "var(--acc-txt)", textDecoration: "underline" }}>
               Conectar otro número
             </button>
-            <button onClick={() => connect("coexistence")} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "var(--acc-deep)", textDecoration: "underline" }}>
+            <button onClick={() => connect("coexistence")} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "var(--acc-txt)", textDecoration: "underline" }}>
               Reconectar
             </button>
           </div>
