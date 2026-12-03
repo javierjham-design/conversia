@@ -227,8 +227,17 @@ export function resolverServicio<T extends { code: string; name: string }>(catal
     const n = norm(c.name);
     return n.length >= 4 && p.length >= 4 && (n.includes(p) || p.includes(n));
   });
-  return parcial.length === 1 ? parcial[0]! : null;
+  if (parcial.length === 1) return parcial[0]!;
+  // Por PALABRAS que distinguen: "sesion_laser_cara" es la "Sesión láser (zona)" (ronda 5: el bot
+  // le dijo a la clienta que no había láser para la cara). Solo si UN servicio comparte alguna.
+  const fichas = (x: string) => norm(x).split(" ").filter((w) => w.length >= 4 && !PALABRAS_GENERICAS.has(w));
+  const pedidas = new Set(fichas(pedido));
+  const porPalabra = catalogo.filter((c) => [...fichas(c.name), ...fichas(c.code)].some((w) => pedidas.has(w)));
+  return porPalabra.length === 1 ? porPalabra[0]! : null;
 }
+
+/** Palabras que aparecen en muchos servicios y no dicen cuál es. */
+const PALABRAS_GENERICAS = new Set(["sesion", "sesiones", "zona", "zonas", "consulta", "servicio", "general", "atencion", "hora", "cita", "para", "plan", "clase", "clases"]);
 
 export function buildCoreTools(): ToolDefinition<any, any>[] {
   const isoDate = z.string().describe("Fecha ISO YYYY-MM-DD");
@@ -842,6 +851,10 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
           .boolean()
           .optional()
           .describe("SOLO true si el paciente pide una cita ADICIONAL además de la que YA tiene (no mover la existente). Si está REAGENDANDO su hora (cambiarla de día/hora), NO lo pases: el sistema moverá su cita y no creará una segunda."),
+        serviceCode: z
+          .string()
+          .optional()
+          .describe("El code del servicio que eligió el paciente. Si createAppointment te preguntó qué servicio es, vuelve a llamarla con el MISMO slotId y este campo."),
       }),
       async execute(ctx, input: any) {
         const s = services(ctx);
@@ -1014,6 +1027,24 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
             return { error: "No pude mover la hora que el paciente ya tiene reservada. Discúlpate en una frase y deriva a una persona con transferToHuman para que haga el cambio." };
           }
         }
+        // EL SERVICIO QUE DIJO EL PACIENTE, en la misma llamada. Ronda 5 de la prueba funcional
+        // (3-dic-2026): tras preguntarle el servicio, el modelo volvía a llamar con la misma hora y
+        // SIN decir cuál, y recibía de nuevo "¿qué servicio?" (seis turnos para una cita).
+        if (input.serviceCode && s.scheduling.kind === "native" && typeof s.listServices === "function") {
+          const catalogo = (await s.listServices().catch(() => [])).filter((c) => c.durationMin > 0);
+          if (catalogo.length) {
+            const real = resolverServicio(catalogo, String(input.serviceCode));
+            if (!real) {
+              return {
+                servicioNoExiste: true,
+                pedido: String(input.serviceCode),
+                servicios: catalogo.slice(0, 12).map((c) => ({ code: c.code, nombre: c.name })),
+                nota: `"${input.serviceCode}" NO es un servicio de este negocio. Usa el code de uno de esta lista; si el paciente pidió algo que no está, díselo y ofrécele los que sí hay.`,
+              };
+            }
+            Object.assign(slot, { serviceId: real.code, end: new Date(new Date(slot.start).getTime() + real.durationMin * 60000).toISOString() });
+          }
+        }
         // EL SERVICIO DE LA CITA (agenda nativa; las externas traen el suyo). 23 de 24 citas de la
         // prueba funcional del 3-dic-2026 quedaron SIN servicio aunque el cliente lo había dicho: el
         // dueño no sabía qué se agendó, y una "mantención" de 120 min ocupaba los 30 por defecto.
@@ -1030,7 +1061,7 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
             return {
               preguntarServicio: true,
               servicios: conDuracion.slice(0, 12).map((c) => ({ code: c.code, nombre: c.name, duracionMin: c.durationMin })),
-              nota: "Antes de agendar necesito saber QUÉ servicio es: cambia cuánto dura la cita. Si el paciente ya lo dijo, vuelve a llamar getAvailability con ese serviceCode y agenda con el id nuevo. Si no lo dijo, pregúntale en UNA frase cuál de estos servicios quiere.",
+              nota: "Antes de agendar necesito saber QUÉ servicio es: cambia cuánto dura la cita. Si el paciente ya lo dijo, vuelve a llamar createAppointment con el MISMO slotId y serviceCode = el code de ese servicio (no hace falta volver a consultar horas). Si no lo dijo, pregúntale en UNA frase cuál de estos servicios quiere.",
             };
           }
         }

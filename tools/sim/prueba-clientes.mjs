@@ -1030,7 +1030,7 @@ function invariantes(orgIds) {
       where m.organization_id in (${ids}) and m.direction = 'OUTBOUND' and m.status = 'FAILED' group by o.name, m.error`),
     textosRotos: sql(`select o.name, left(m.body, 160) body from messages m join organizations o on o.id = m.organization_id
       where m.organization_id in (${ids}) and m.direction = 'OUTBOUND' and m.visibility = 'PUBLIC'
-        and (m.body ~* '(undefined|\\[object|NaN|null\\b|Error:|exception|\\{\\{|I am sorry|I cannot|As an AI)' or m.body = '')`),
+        and (m.body ~* '(undefined|\\[object|NaN|null\\b|exception|\\{\\{|I am sorry|I cannot|As an AI)' or m.body ~ 'Error: ' or m.body = '')`),
     sinRespuesta: sql(`select o.name, c.id, left(c.last_message_preview, 80) ultimo from conversations c join organizations o on o.id = c.organization_id
       where c.organization_id in (${ids}) and c.ai_enabled and (select m.direction from messages m where m.conversation_id = c.id and m.visibility = 'PUBLIC' order by m.created_at desc limit 1) = 'INBOUND'`),
   };

@@ -397,3 +397,47 @@ describe("la hora que el paciente ya pidió no se pierde al preguntarle el servi
     expect(JSON.stringify(otra.nota ?? "")).not.toMatch(/hora EXACTA/);
   });
 });
+
+describe("el servicio se dice en la misma reserva (ronda 5, medspa)", () => {
+  const catalogo = [
+    { code: "evaluacion", name: "Evaluación médica", durationMin: 30 },
+    { code: "laser", name: "Sesión láser (zona)", durationMin: 40 },
+    { code: "botox", name: "Toxina botulínica (zona)", durationMin: 30 },
+  ];
+  const ctxDe = (sched: ReturnType<typeof makeScheduling>, conv: string) => {
+    const ctx = makeCtx(sched, conv);
+    ctx.services.listServices = async () => catalogo.map((c) => ({ ...c, price: 80_000, currency: "CLP", category: null }));
+    return ctx;
+  };
+
+  it("EL DEFECTO: tras «¿qué servicio?», la misma hora con serviceCode agenda ESE servicio con su duración", async () => {
+    const sched = makeScheduling();
+    const reg = registro();
+    const ctx = ctxDe(sched, "c-laser");
+    const hora = await primeraHora(reg, ctx);
+    const pregunta = JSON.parse((await reg.execute("createAppointment", { slotId: hora.id }, ctx)).content);
+    expect(pregunta.preguntarServicio).toBe(true);
+    expect(pregunta.nota).toMatch(/MISMO slotId y serviceCode/);
+    const out = JSON.parse((await reg.execute("createAppointment", { slotId: hora.id, serviceCode: "Sesión láser" }, ctx)).content);
+    expect(out.ok).toBe(true);
+    expect(sched.appts[0]!.end).toBe(`${DAY}T13:40:00.000Z`);
+  });
+
+  it("un serviceCode que no existe no agenda nada y trae la lista real", async () => {
+    const sched = makeScheduling();
+    const reg = registro();
+    const ctx = ctxDe(sched, "c-nada");
+    const hora = await primeraHora(reg, ctx);
+    const out = JSON.parse((await reg.execute("createAppointment", { slotId: hora.id, serviceCode: "limpieza_profunda" }, ctx)).content);
+    expect(out.servicioNoExiste).toBe(true);
+    expect(sched.appts).toHaveLength(0);
+  });
+
+  it.each([
+    ["sesion_laser_cara", "laser"],
+    ["botox en la frente", "botox"],
+    ["limpieza_profunda", null],
+  ])("resolverServicio(%j) → %s", (pedido, code) => {
+    expect(resolverServicio(catalogo, pedido)?.code ?? null).toBe(code);
+  });
+});

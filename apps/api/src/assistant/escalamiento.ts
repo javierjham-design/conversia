@@ -123,7 +123,10 @@ export function decidirEscalamiento(e: EntradaDeEscalamiento): DecisionDeEscalam
     return {
       escala: false,
       enVezDe:
-        "Antes de escalar tienes que haber mirado algo: ejecuta al menos una herramienta de diagnóstico y cuenta qué encontraste.",
+        // Ronda 5 de la prueba funcional (3-dic-2026): con «me cobraron dos veces», Convi miró el
+        // historial y después le PREGUNTÓ al dueño si quería que lo escalara, especulando sobre la
+        // causa. Diagnosticar es para contar qué se encontró, no para dejar el caso a medias.
+        "Antes de escalar tienes que haber mirado algo: ejecuta al menos una herramienta de diagnóstico (si es un cobro, verHistorialDeCobros) y, en esta MISMA respuesta, vuelve a llamar escalarAHumano contando qué encontraste. No le preguntes al dueño si quiere que lo escales ni adivines la causa.",
       motivo: null,
     };
   }

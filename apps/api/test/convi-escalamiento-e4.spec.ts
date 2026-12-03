@@ -53,6 +53,14 @@ describe("hay que haber MIRADO algo antes", () => {
     expect(d.enVezDe).toMatch(/al menos una herramienta de diagnóstico/i);
   });
 
+  it("el rechazo empuja a TERMINAR: diagnosticar y volver a escalar, sin preguntarle al dueño (ronda 5, doble cobro)", () => {
+    const d = decidirEscalamiento({ motivo: "disputa_de_cobro", consultado: [] });
+    expect(d.escala).toBe(false);
+    expect(d.enVezDe).toMatch(/verHistorialDeCobros/);
+    expect(d.enVezDe).toMatch(/vuelve a llamar escalarAHumano/);
+    expect(d.enVezDe).toMatch(/No le preguntes al dueño si quiere que lo escales/);
+  });
+
   it("con un diagnóstico hecho, sí escala", () => {
     expect(decidirEscalamiento({ motivo: "restriccion_whatsapp", consultado: ["estadoWhatsapp → restringida"] }).escala).toBe(true);
   });
