@@ -636,8 +636,11 @@ export function setupToolSpecs(): { read: AIToolSpec[]; write: AIToolSpec[] } {
       {
         name: "publicarAsistente",
         description:
-          "Publica el asistente para que empiece a atender de verdad. Antes corre la batería de prueba; si algo falla, NO publica y explica qué revisar. Pide confirmación al dueño antes de llamar.",
-        inputJsonSchema: { type: "object", properties: {} },
+          "Publica el asistente para que empiece a atender de verdad. Antes corre la batería de prueba; si algo falla, NO publica y explica qué revisar. Pide confirmación al dueño antes de llamar. Si el servidor responde que hay servicios en $0 o sin precio, muéstraselos al dueño y vuelve a llamar con preciosConfirmados: true SOLO cuando él diga que están bien.",
+        inputJsonSchema: {
+          type: "object",
+          properties: { preciosConfirmados: { type: "boolean", description: "true solo si el dueño confirmó los servicios en $0 o sin precio que le mostraste" } },
+        },
       },
       {
         name: "activarMiniSitio",
@@ -2398,6 +2401,23 @@ export async function runSetupTool(
   if (name === "publicarAsistente") {
     const agent = await agenteDelNegocio(prisma, ctx.organizationId);
     if (!agent) return { content: "Todavía no tienes un asistente que publicar. ¿Lo creamos?", isError: true };
+    // LOS PRECIOS SON DEL DUEÑO. Un servicio de la plantilla en $0 el asistente lo ofrece GRATIS
+    // ("Atención estándar $0" en un estudio de yoga = clases gratis), y Convi publicaba sin
+    // mostrárselos (prueba funcional del 3-dic-2026). Antes de publicar, el dueño los ve y los
+    // confirma; esto lo exige el servidor, no el prompt.
+    if (input?.preciosConfirmados !== true) {
+      const servicios = await prisma.withTenant(ctx.organizationId, (tx) =>
+        tx.service.findMany({ where: { active: true }, select: { name: true, price: true, durationMin: true }, orderBy: { name: "asc" } }),
+      );
+      const dudosos = servicios.filter((x) => x.price == null || Number(x.price) === 0);
+      if (dudosos.length) {
+        const lista = servicios.map((x) => `${x.name}: ${x.price == null ? "sin precio" : Number(x.price) === 0 ? "$0 (gratis)" : `$${Number(x.price).toLocaleString("es-CL")}`} · ${x.durationMin} min`).join("; ");
+        return {
+          content: `Antes de publicar, muéstrale al dueño sus servicios y confirma los precios: ${lista}. Los que están en $0 el asistente los ofrecerá GRATIS y los que no tienen precio, "a confirmar". Si quiere cambiar alguno, usa configurarPrecioServicio. Cuando diga que están bien, vuelve a llamar publicarAsistente con preciosConfirmados: true.`,
+          isError: true,
+        };
+      }
+    }
     const qa: QaResult = await runQaBattery(prisma, ctx.organizationId, agent.id, { autoPublish: true }).catch((e) => ({
       ok: false,
       passed: false,

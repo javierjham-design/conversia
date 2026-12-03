@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ToolRegistry, buildCoreTools } from "./index.js";
+import { ToolRegistry, buildCoreTools, horaExactaDelTexto } from "./index.js";
 
 /**
  * LO QUE EL CLIENTE FINAL PUEDE HACER CON SU HORA, con la agenda nativa de Conversia.
@@ -213,5 +213,74 @@ describe("reagendar en la MISMA conversación", () => {
     const otra = JSON.parse((await reg.execute("createAppointment", { slotId: horas[0]!.id }, ctx)).content);
     expect(otra.alreadyBooked).toBe(true);
     expect(sched.appts).toHaveLength(1);
+  });
+});
+
+describe("la hora EXACTA que pide el paciente", () => {
+  it.each([
+    ["me das hora para el jueves a las 16:00?", "16:00"],
+    ["a las 4 de la tarde", "16:00"],
+    ["puedo a las 4", "16:00"],
+    ["tipo 16 hrs", "16:00"],
+    ["el viernes 10:30 me sirve", "10:30"],
+    ["mañana a las 11 de la noche", "23:00"],
+    ["a las 9 de la mañana", "09:00"],
+  ])("'%s' → %s", (t, hhmm) => {
+    expect(horaExactaDelTexto(t)).toBe(hhmm);
+  });
+
+  it("las CONDICIONES no son una hora exacta (las maneja el filtro)", () => {
+    expect(horaExactaDelTexto("después de las 18")).toBeNull();
+    expect(horaExactaDelTexto("antes de las 12")).toBeNull();
+    expect(horaExactaDelTexto("hola, tienen hora esta semana?")).toBeNull();
+  });
+});
+
+describe("getAvailability no esconde la hora exacta pedida", () => {
+  it("EL DEFECTO: con 10 horas libres ese día, las 17:00 pedidas entran en la lista aunque la muestra las dejaba afuera", async () => {
+    const sched = makeScheduling();
+    // 10 horas libres el mismo día, de 09:00 a 18:00 Chile (12:00 a 21:00 UTC en diciembre).
+    sched.getAvailableSlots = async () =>
+      Array.from({ length: 10 }, (_, i) => ({
+        start: `${DAY}T${String(12 + i).padStart(2, "0")}:00:00.000Z`,
+        end: `${DAY}T${String(12 + i).padStart(2, "0")}:30:00.000Z`,
+        professionalId: "p1",
+        clinicId: "c",
+      }));
+    const ctx = { ...makeCtx(sched, "c-exacta"), lastUserText: "hola, me das hora para el 21 a las 17:00?" };
+    const r = JSON.parse((await registro().execute("getAvailability", { fromDate: DAY, toDate: DAY }, ctx)).content);
+    const ids = (r.horas as { id: string }[]).map((h) => h.id);
+    // La muestra de un día puntual toma 3 de mañana y 3 de tarde (14, 15, 16): las 17:00 quedaban afuera.
+    expect(ids.some((id) => /1700$/.test(id))).toBe(true);
+    expect(JSON.stringify(r)).toMatch(/hora EXACTA que pidió el paciente/);
+  });
+});
+
+describe("la cita nace CON su servicio (agenda nativa)", () => {
+  const conCatalogo = (sched: ReturnType<typeof makeScheduling>, catalogo: Array<{ code: string; name: string; durationMin: number }>, conv: string) => {
+    const ctx = makeCtx(sched, conv);
+    ctx.services.listServices = async () => catalogo.map((c) => ({ ...c, price: 10_000, currency: "CLP", category: null }));
+    return ctx;
+  };
+
+  it("EL DEFECTO: con varios servicios de distinta duración y sin saber cuál, PREGUNTA en vez de agendar 30 min a ciegas", async () => {
+    const sched = makeScheduling();
+    const reg = registro();
+    const ctx = conCatalogo(sched, [{ code: "mantencion", name: "Mantención", durationMin: 120 }, { code: "diagnostico", name: "Diagnóstico", durationMin: 30 }], "c-servicio");
+    const hora = await primeraHora(reg, ctx);
+    const out = JSON.parse((await reg.execute("createAppointment", { slotId: hora.id }, ctx)).content);
+    expect(out.preguntarServicio).toBe(true);
+    expect(out.servicios.map((x: { code: string }) => x.code)).toEqual(["mantencion", "diagnostico"]);
+    expect(sched.appts).toHaveLength(0);
+  });
+
+  it("con UN solo servicio, la cita es de ese servicio y dura lo que dura", async () => {
+    const sched = makeScheduling();
+    const reg = registro();
+    const ctx = conCatalogo(sched, [{ code: "corte", name: "Corte", durationMin: 45 }], "c-unico");
+    const hora = await primeraHora(reg, ctx);
+    const out = JSON.parse((await reg.execute("createAppointment", { slotId: hora.id }, ctx)).content);
+    expect(out.ok).toBe(true);
+    expect(sched.appts[0]!.end).toBe(`${DAY}T13:45:00.000Z`);
   });
 });

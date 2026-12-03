@@ -30,6 +30,7 @@ function fakePrisma(initial: { settings?: Row; name?: string } = {}) {
     org: { name: initial.name ?? "Mi negocio", settings: initial.settings ?? {} },
     auditLogs: [] as Row[],
     professionals: [] as Row[],
+    servicios: [] as Row[],
     agents: [] as Row[],
     agentVersions: [] as Row[],
     canales: { activos: 0, sinAgente: 0 },
@@ -43,6 +44,7 @@ function fakePrisma(initial: { settings?: Row; name?: string } = {}) {
     verticalDefinition: null as Row | null,
   };
   const tx = {
+    service: { findMany: async () => db.servicios },
     professional: {
       findFirst: async () => db.professionals.find((p) => p.active) ?? null,
       create: async ({ data, select }: Row) => {
@@ -324,6 +326,27 @@ describe("crearAsistente", () => {
 });
 
 describe("publicarAsistente", () => {
+  it("EL DEFECTO: con servicios en $0 o sin precio NO publica sin que el dueño los confirme", async () => {
+    // Prueba funcional del 3-dic-2026: un estudio de yoga quedó publicado con "Atención estándar
+    // $0" de la plantilla, o sea que el asistente iba a ofrecer las clases gratis.
+    const { prisma, db } = fakePrisma();
+    db.agents.push({ id: "ag-1", name: "Recepción" });
+    db.servicios.push({ name: "Atención estándar", price: 0, durationMin: 60 }, { name: "Clase grupal", price: 8000, durationMin: 60 });
+    const r = await runSetupTool(prisma, ctx, "publicarAsistente", {});
+    expect(r?.isError).toBe(true);
+    expect(r?.content).toMatch(/Atención estándar: \$0 \(gratis\)/);
+    expect(r?.content).toMatch(/preciosConfirmados: true/);
+    expect(r?.didWrite).toBeUndefined();
+  });
+
+  it("y con la confirmación del dueño sí publica", async () => {
+    const { prisma, db } = fakePrisma();
+    db.agents.push({ id: "ag-1", name: "Recepción" });
+    db.servicios.push({ name: "Atención estándar", price: 0, durationMin: 60 });
+    const r = await runSetupTool(prisma, ctx, "publicarAsistente", { preciosConfirmados: true });
+    expect(r?.didWrite).toBe(true);
+  });
+
   it("publica y celebra cuando la prueba pasa", async () => {
     const { prisma, db } = fakePrisma();
     db.agents.push({ id: "ag-1", name: "Recepción" });

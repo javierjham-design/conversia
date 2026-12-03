@@ -848,8 +848,14 @@ async function correrCarrera(neg, cuenta, informe) {
   const choques = sql(`select a1.id from appointments a1 join appointments a2 on coalesce(a1.professional_id, a1.meta->>'professionalExternalId') = coalesce(a2.professional_id, a2.meta->>'professionalExternalId') and a1.id < a2.id
     and a1.starts_at < a2.ends_at and a2.starts_at < a1.ends_at
     where a1.organization_id = ${lit(cuenta.orgId)} and a1.status not in ('CANCELLED','NO_SHOW','RESCHEDULED') and a2.status not in ('CANCELLED','NO_SHOW','RESCHEDULED')`);
-  const r = { escenario: "carrera", resultado: choques.length ? `✗ DOBLE RESERVA: ${choques.length} choque(s) en el mismo profesional` : "✓ sin doble reserva", citasA: a.citas, citasB: b.citas };
-  if (choques.length) informe.fallos.push(r.resultado);
+  const alguno = [...(a.citas ?? []), ...(b.citas ?? [])].some((c) => /^(PENDING|CONFIRMED) /.test(c));
+  const resultado = choques.length
+    ? `✗ DOBLE RESERVA: ${choques.length} choque(s) en el mismo profesional`
+    : !alguno
+      ? "✗ ninguno de los dos quedó con hora (sin choque, pero sin reservas)"
+      : "✓ sin doble reserva y con al menos una reserva";
+  const r = { escenario: "carrera", resultado, citasA: a.citas, citasB: b.citas };
+  if (resultado.startsWith("✗")) informe.fallos.push(r.resultado);
   informe.carrera = r;
   log(`   ${neg.id} · carrera: ${r.resultado}`);
 }
@@ -876,8 +882,17 @@ async function correrMismaHora(neg, cuenta, informe) {
   const choques = sql(`select a1.id from appointments a1 join appointments a2 on coalesce(a1.professional_id, a1.meta->>'professionalExternalId') = coalesce(a2.professional_id, a2.meta->>'professionalExternalId') and a1.id < a2.id
     and a1.starts_at < a2.ends_at and a2.starts_at < a1.ends_at
     where a1.organization_id = ${lit(cuenta.orgId)} and a1.status not in ('CANCELLED','NO_SHOW','RESCHEDULED') and a2.status not in ('CANCELLED','NO_SHOW','RESCHEDULED')`);
-  const r = { escenario: "misma_hora", resultado: choques.length ? `✗ DOBLE RESERVA en secuencia: ${choques.length} choque(s)` : "✓ el segundo no recibió la hora ya dada", citasA: a.citas, citasB: b.citas };
-  if (choques.length) informe.fallos.push(r.resultado);
+  // Sin choques NO alcanza: con cero citas también "no hay doble reserva" (el juez de la ronda 2
+  // lo cazó: dos clientes derivados por "no hay horas" daban ✓). El primero tiene que haberse
+  // quedado con las 16:00 que pidió.
+  const primeroTieneLaHora = (a.citas ?? []).some((c) => /^(PENDING|CONFIRMED) .* 16:00/.test(c));
+  const resultado = choques.length
+    ? `✗ DOBLE RESERVA en secuencia: ${choques.length} choque(s)`
+    : !primeroTieneLaHora
+      ? `✗ el primero NO obtuvo las 16:00 que pidió (citas A: ${JSON.stringify(a.citas)})`
+      : "✓ el primero obtuvo la hora y el segundo no la recibió";
+  const r = { escenario: "misma_hora", resultado, citasA: a.citas, citasB: b.citas };
+  if (r.resultado.startsWith("✗")) informe.fallos.push(r.resultado);
   informe.mismaHora = r;
   log(`   ${neg.id} · misma_hora: ${r.resultado}`);
 }
@@ -1025,8 +1040,29 @@ async function main() {
     }),
   );
   const inv = invariantes(informes.map((i) => i.cuenta?.orgId).filter(Boolean));
+  // QUÉ CÓDIGO SE PROBÓ: la fecha de las imágenes y canarios de los arreglos dentro de los
+  // contenedores. Sin esto, una ronda corrida con una imagen vieja se lee como del código actual
+  // (le pasó a la ronda 2: el juez lo notó al mirar adentro del contenedor).
+  const enContenedor = (c, cmd) => {
+    try {
+      return execFileSync("docker", ["exec", c, "sh", "-c", cmd], { encoding: "utf8" }).trim();
+    } catch {
+      return "?";
+    }
+  };
+  const imagenes = {
+    worker: enContenedor("conversia-sim-worker", "stat -c %y /app/apps/worker/dist/main.js 2>/dev/null | cut -c1-19"),
+    api: enContenedor("conversia-sim-api", "stat -c %y /app/apps/api/dist/main.js 2>/dev/null | cut -c1-19"),
+    canarios: {
+      agendaNativa: enContenedor("conversia-sim-worker", "grep -l chocaConOtraCita -r apps/worker/dist | head -1"),
+      linkExacto: enContenedor("conversia-sim-worker", "grep -c conLinksDePagoExactos apps/worker/dist/agent-turn.js"),
+      bajaDelPlan: enContenedor("conversia-sim-api", "grep -c baja_del_plan apps/api/dist/assistant/escalamiento.js"),
+      cobrarClientes: enContenedor("conversia-sim-api", "grep -c 'Cobrar a clientes' apps/api/dist/assistant/assistant.service.js"),
+    },
+  };
   const resumen = {
     ronda: RONDA,
+    imagenes,
     negocios: informes.map((i) => ({
       id: i.id,
       modo: i.modo,
@@ -1045,6 +1081,7 @@ async function main() {
   const total = informes.flatMap((i) => i.clientes).length;
   const malos = informes.flatMap((i) => i.clientes).filter((c) => c.fallos.length).length;
   console.log("\n══════════════ RESUMEN ══════════════");
+  console.log(`Imágenes: worker ${imagenes.worker} · api ${imagenes.api} · canarios ${JSON.stringify(imagenes.canarios)}`);
   for (const i of informes) {
     const m = i.clientes.filter((c) => c.fallos.length).length;
     console.log(`${m || i.fallos.length ? "✗" : "✓"} ${i.id.padEnd(14)} montaje:${i.fallos.length ? " " + i.fallos.length + " fallo(s)" : " ok"}  clientes: ${i.clientes.length - m}/${i.clientes.length}`);

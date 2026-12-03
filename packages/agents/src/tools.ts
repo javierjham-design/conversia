@@ -188,6 +188,29 @@ export function diaDelMesPedido(text: string | undefined | null): { day: number;
  */
 const HORA_OCUPADA = /409|slot_taken|ya tiene una cita|doble reserva|ya no est[aá] disponible/i;
 
+/**
+ * La hora EXACTA que pidió el paciente ("a las 16:00", "a las 4 de la tarde", "16 hrs", "16:30"),
+ * en HH:MM de 24 horas, o `null`. No toma las condiciones ("después de las 18", "antes de las
+ * 12"): esas las maneja el filtro de franja horaria.
+ */
+export function horaExactaDelTexto(texto: string | undefined | null): string | null {
+  const t = (texto ?? "").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+  if (/(despues|mas tarde|a partir|desde|antes|hasta)\s+(de\s+)?las?\s+\d/.test(t)) return null;
+  const m =
+    t.match(/\ba\s+las?\s+(\d{1,2})(?:[:.](\d{2}))?\s*(hrs?\b|horas\b|de la (?:tarde|noche|manana)|pm|am)?/) ??
+    t.match(/\b(\d{1,2})[:.](\d{2})\s*(hrs?\b|horas\b|de la (?:tarde|noche|manana)|pm|am)?/) ??
+    t.match(/\b(\d{1,2})\s*(hrs?)\b/);
+  if (!m) return null;
+  let h = parseInt(m[1]!, 10);
+  const min = m[2] && /^\d{2}$/.test(m[2]) ? parseInt(m[2], 10) : 0;
+  const cola = (m[3] ?? m[2] ?? "").toString();
+  if (h < 12 && /(tarde|noche|pm)/.test(cola)) h += 12;
+  // "a las 4" en una agenda es las 16:00, no las 4 de la madrugada.
+  else if (h >= 1 && h <= 7 && !/(am|manana)/.test(cola)) h += 12;
+  if (h > 23 || min > 59) return null;
+  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+}
+
 export function buildCoreTools(): ToolDefinition<any, any>[] {
   const isoDate = z.string().describe("Fecha ISO YYYY-MM-DD");
 
@@ -665,6 +688,19 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
             chosen = slots.slice(0, 6);
           }
         }
+        // HORA EXACTA PEDIDA ("a las 16:00"). La muestra (2 por día, 6 por día puntual) podía dejarla
+        // afuera estando libre, y el modelo concluía "no tengo a las 16:00" — al segundo cliente se
+        // la dieron minutos después (prueba funcional del 3-dic-2026). Si está libre, entra SIEMPRE
+        // en la lista y la nota le dice al modelo que la agende sin volver a preguntar.
+        const exacta = !hasHora ? horaExactaDelTexto(ctx.lastUserText) : null;
+        let slotExacto: (typeof slots)[number] | null = null;
+        if (exacta) {
+          const hhmm = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "America/Santiago", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
+          slotExacto = slots.find((x) => hhmm(x.start) === exacta && (!diaPedido || dayOf(x.start) === diaPedido)) ?? null;
+          if (slotExacto && !chosen.some((x) => x.start === slotExacto!.start && x.professionalId === slotExacto!.professionalId)) {
+            chosen = [...chosen.slice(0, Math.max(0, Math.min(chosen.length, 7))), slotExacto].sort((a, b) => a.start.localeCompare(b.start));
+          }
+        }
         const top = chosen.map((s) => ({ start: s.start, end: s.end, professionalId: s.professionalId, clinicId: s.clinicId, serviceId: s.serviceId }));
         const byId = putSlots(cacheKey(ctx), top);
         // Ids AUTODESCRIPTIVOS (h0409-1015 = 04-09 a las 10:15) + `cuando` legible. Para
@@ -680,6 +716,12 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
         // entusiasmo. PROHIBIDO decir "solo tengo las 09:15" o "no hay disponibilidad" si esta lista
         // trae horas — nombra todas las que trae. Tu objetivo es ayudar a reservar, nunca cerrar puertas.
         notas.push("Estas son horas REALES disponibles: ofrécelas TODAS al paciente de forma positiva. NUNCA digas 'solo tengo una' ni 'no hay disponibilidad' si esta lista tiene horas; nombra las que aparecen.");
+        if (slotExacto) {
+          const idExacto = [...byId.entries()].find(([, x]) => x.start === slotExacto!.start && x.professionalId === slotExacto!.professionalId)?.[0];
+          if (idExacto) notas.push(`La hora EXACTA que pidió el paciente (${slotWhen.format(new Date(slotExacto.start))}) ESTÁ LIBRE: id ${idExacto}. Si el paciente ya la eligió, agéndala directamente con createAppointment (no le repitas la lista ni le vuelvas a preguntar).`);
+        } else if (exacta) {
+          notas.push(`La hora exacta que pidió el paciente (${exacta}) NO está libre${diaPedido ? " ese día" : ""}. Díselo en una frase y ofrécele las más cercanas de esta lista.`);
+        }
         // DOBLE FRANJA: si la lista incluye mañana Y tarde, decírselo explícitamente para que el
         // modelo no afirme que falta una franja (nunca más "no hay tarde" teniendo tarde en la lista).
         if (chosen.some((s) => hourChile(s.start) < 14) && chosen.some((s) => hourChile(s.start) >= 14)) {
@@ -912,6 +954,24 @@ export function buildCoreTools(): ToolDefinition<any, any>[] {
           // ya se haya agendado otra hora: ahí crear sería dejarle DOS citas al paciente.
           if (prior && !input.esCitaAdicional) {
             return { error: "No pude mover la hora que el paciente ya tiene reservada. Discúlpate en una frase y deriva a una persona con transferToHuman para que haga el cambio." };
+          }
+        }
+        // EL SERVICIO DE LA CITA (agenda nativa; las externas traen el suyo). 23 de 24 citas de la
+        // prueba funcional del 3-dic-2026 quedaron SIN servicio aunque el cliente lo había dicho: el
+        // dueño no sabía qué se agendó, y una "mantención" de 120 min ocupaba los 30 por defecto.
+        // Con un solo servicio, es ese. Con varios de DISTINTA duración, no se adivina: se pregunta.
+        if (!slot.serviceId && s.scheduling.kind === "native") {
+          const catalogo = typeof s.listServices === "function" ? await s.listServices().catch(() => []) : [];
+          const conDuracion = catalogo.filter((c) => c.durationMin > 0);
+          if (conDuracion.length === 1) {
+            const unico = conDuracion[0]!;
+            Object.assign(slot, { serviceId: unico.code, end: new Date(new Date(slot.start).getTime() + unico.durationMin * 60000).toISOString() });
+          } else if (new Set(conDuracion.map((c) => c.durationMin)).size > 1) {
+            return {
+              preguntarServicio: true,
+              servicios: conDuracion.slice(0, 12).map((c) => ({ code: c.code, nombre: c.name, duracionMin: c.durationMin })),
+              nota: "Antes de agendar necesito saber QUÉ servicio es: cambia cuánto dura la cita. Si el paciente ya lo dijo, vuelve a llamar getAvailability con ese serviceCode y agenda con el id nuevo. Si no lo dijo, pregúntale en UNA frase cuál de estos servicios quiere.",
+            };
           }
         }
         const end = slot.end ?? new Date(new Date(slot.start).getTime() + 30 * 60000).toISOString();

@@ -28,5 +28,10 @@ describe("núcleo de límites de alcance (inmutable)", () => {
     expect(CORE_SCOPE_PREAMBLE).toContain("NO PROMETAS ESCRIBIR DESPUÉS");
     // Y escribía "$35,000" / "35,000 CLP": en Chile el punto separa los miles.
     expect(CORE_SCOPE_PREAMBLE).toContain("$35.000");
+    // Ronda 2 (juez): "Un momento, por favor" dejaba la conversación colgada, y las urgencias se
+    // derivaban sin una sola frase de orientación.
+    expect(CORE_SCOPE_PREAMBLE).toContain("TODO EN ESTE TURNO");
+    expect(CORE_SCOPE_PREAMBLE).toContain("URGENCIAS DE SALUD");
+    expect(CORE_SCOPE_PREAMBLE).toContain("por este mismo chat");
   });
 });
