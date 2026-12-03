@@ -16,6 +16,7 @@ import { getAdminPrisma, getPrisma, raiseException, resolveAgentByNameOrSlug, wi
 import { acquireConversationLock, newLockToken, releaseConversationLock } from "./conversation-lock";
 import { requeueAgentTurn } from "./agent-turn-queue";
 import { pauseAiWithFallback } from "./ai-paused-fallback";
+import { corteDeServicio, type CorteDeServicio } from "./corte-de-servicio";
 import type { AIChatMessage, ToolContext } from "@conversia/types";
 import { ChannelAuthError, markChannelAuthError, resolveChannelAuth } from "./channel-auth";
 import { recordServiceSend } from "./service-metering";
@@ -108,6 +109,20 @@ function buildKnownContactBlock(contact: {
     "\n\n## Datos que YA conoces de este contacto (NO los vuelvas a preguntar)\n" +
     known.map((k) => `- ${k}`).join("\n")
   );
+}
+
+/**
+ * A6 — corta el turno por la CUENTA (suspendida o vencida) sin dejar mudo al cliente: deja el
+ * registro de siempre y pasa por `pauseAiWithFallback` (frase al cliente, conversación a una
+ * persona, `ai.escalation` al dueño). El registro no puede costar la frase: va con su propio catch.
+ */
+async function cortarPorServicio(organizationId: string, conversationId: string, corte: CorteDeServicio): Promise<void> {
+  await withTenant(organizationId, (tx) =>
+    tx.integrationEvent.create({
+      data: { organizationId, provider: "ai", type: corte.tipo, status: "warning", message: corte.registro },
+    }),
+  ).catch((err) => console.error(`✖ No se pudo registrar ${corte.tipo} (${organizationId}):`, (err as Error).message));
+  await pauseAiWithFallback(organizationId, conversationId, corte.motivo);
 }
 
 /**
@@ -340,18 +355,12 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
   }
   // Suspensión real: si la organización está SUSPENDED/CANCELLED, la IA deja de
   // operar (deja de gastar). El Super Admin la fija con /platform/organizations/:id/status.
-  if (org?.status === "SUSPENDED" || org?.status === "CANCELLED") {
-    await withTenant(organizationId, (tx) =>
-      tx.integrationEvent.create({
-        data: {
-          organizationId,
-          provider: "ai",
-          type: "ai.org_suspended",
-          status: "warning",
-          message: `IA detenida: organización ${org.status}`,
-        },
-      }),
-    );
+  //
+  // A6 — antes era `return` a secas: el cliente final no recibía NADA y el dueño no se enteraba.
+  // Ahora, como el interruptor y el tope: frase de respaldo (una por conversación) + aviso.
+  const suspendida = corteDeServicio({ orgStatus: org?.status });
+  if (suspendida) {
+    await cortarPorServicio(organizationId, conversationId, suspendida);
     return;
   }
   // Vigencia vencida: el servicio del tenant expiró → la IA deja de operar.
@@ -368,12 +377,10 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
     });
     return evaluarVigencia({ validUntil: orgSettings.validUntil, suscripcion: sub });
   });
-  if (!vigencia.vigente) {
-    await withTenant(organizationId, (tx) =>
-      tx.integrationEvent.create({
-        data: { organizationId, provider: "ai", type: "ai.expired", status: "warning", message: "IA detenida: vigencia del servicio vencida" },
-      }),
-    );
+  const vencida = corteDeServicio({ vigente: vigencia.vigente });
+  if (vencida) {
+    // A6 — mismo arreglo que la suspensión: el cliente recibe la frase y el dueño, el aviso.
+    await cortarPorServicio(organizationId, conversationId, vencida);
     return;
   }
   // Tope diario efectivo: override por-tenant (settings.limits.aiTokensDaily) manda;
