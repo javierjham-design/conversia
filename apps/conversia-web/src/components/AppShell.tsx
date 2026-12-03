@@ -4,6 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { LogOut, MailWarning, MoreHorizontal, Sparkles, X } from "lucide-react";
 import { api, getToken, getRefreshToken, getSessionDeadline, plazoVencido, sessionActive, clearToken, logout } from "@/lib/api";
 import { SupportWidget } from "@/components/SupportWidget";
+import { SoporteHumano } from "@/components/SoporteHumano";
 import { PwaManager } from "@/components/PwaManager";
 import { SugerirPasskey } from "@/components/SugerirPasskey";
 import { openAssistant } from "@/lib/assistant";
@@ -166,6 +167,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       </div>
 
       <SupportWidget />
+      {/* A4 — el formulario para hablar con una persona del equipo cuando Convi no puede (y no
+          hay WhatsApp de soporte): deja un caso con código, sin mandar a un correo que rebota. */}
+      <SoporteHumano />
 
 
       {/* M9 — hoja "Más" (overflow) para móvil */}

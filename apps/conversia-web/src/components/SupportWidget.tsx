@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { Check, CreditCard, ExternalLink, FileText, History, Image as ImageIcon, Mic, Paperclip, MessageCircle, PenLine, Send, Square, X } from "lucide-react";
+import { Check, CreditCard, ExternalLink, FileText, History, Image as ImageIcon, LifeBuoy, Mic, Paperclip, MessageCircle, PenLine, Send, Square, X } from "lucide-react";
 import { api } from "@/lib/api";
 import {
   MAX_ADJUNTOS,
@@ -12,8 +12,10 @@ import {
   type TipoAdjunto,
 } from "@/lib/adjuntos";
 import { prepararAdjunto, puedeGrabar } from "@/lib/adjuntos-navegador";
-import { contactoDeSoporte } from "@/lib/assistant";
+import { abrirSoporteHumano, contactoDeSoporte } from "@/lib/assistant";
+import { respuestaDeConviCaido } from "@/lib/soporte-humano";
 import { COPILOT_ACTION_CSS, celebrar, renderMarkdown, resaltar, type AssistantAction } from "@/lib/copilot-actions";
+import { separarAcciones, type CasoDeSoporte } from "@/lib/convi-acciones";
 import { ConviAvatar } from "@/components/ConviAvatar";
 import {
   CONVI_NAME,
@@ -36,8 +38,13 @@ type Msg = {
   role: "user" | "assistant";
   content: string;
   actions?: AssistantAction[];
-  /** E2.d - confirmacion pendiente de ESTE mensaje. Se apaga al responder. */
-  confirmacion?: { id: string; texto: string } | null;
+  /**
+   * E2.d - confirmaciones pendientes de ESTE mensaje. Se apagan al responder. Es una LISTA (M6):
+   * antes se dibujaba solo la primera y una segunda quedaba prometida en el texto sin botón.
+   */
+  confirmaciones?: { id: string; texto: string }[];
+  /** M2 — los casos de soporte de este mensaje: el código, a la vista aunque el texto no lo diga. */
+  casos?: CasoDeSoporte[];
   /** Lo que el dueño le mostró en ese turno (para que su mensaje no se vea vacío). */
   adjuntos?: { tipo: TipoAdjunto; nombre: string }[];
   /** B3 — se está enviando (aparece al instante, antes de que el servidor conteste). */
@@ -97,6 +104,21 @@ function limpiarPista(): void {
   } catch {
     /* modo privado */
   }
+}
+
+/**
+ * Un mensaje guardado, listo para dibujar. Los botones y la TARJETA DEL CASO vuelven con él: la
+ * respuesta del equipo llega a este historial con su código, y antes todo lo que no fuera un
+ * botón se descartaba al cargar. Las confirmaciones NO vuelven: son de un solo uso y caducan.
+ */
+function mensajeDelHistorial(m: { role: string; content: string; actions?: unknown }): Msg {
+  const partes = separarAcciones(m.actions);
+  return {
+    role: m.role === "assistant" ? "assistant" : "user",
+    content: m.content,
+    actions: partes.botones.length ? partes.botones : undefined,
+    casos: partes.casos.length ? partes.casos : undefined,
+  };
 }
 
 type Hilo = { id: string; title: string | null; status: string; lastMessageAt: string; preview: string | null; userId?: string; userName?: string | null };
@@ -225,6 +247,18 @@ export function SupportWidget() {
   useEffect(() => {
     void cargarContexto().then((c) => {
       if (!c) return;
+      // A2 — el aviso «el equipo respondió tu caso» trae `?convi=1`: se llega con Convi ABIERTO,
+      // que es donde está la respuesta (el historial se carga al abrir).
+      let pideConvi = false;
+      try {
+        pideConvi = new URLSearchParams(window.location.search).get("convi") === "1";
+      } catch {
+        /* sin URL legible: se comporta como siempre */
+      }
+      if (pideConvi) {
+        abrir(c, "completo");
+        return;
+      }
       let yaSeAbrio = false;
       let loCerro = false;
       try {
@@ -317,7 +351,7 @@ export function SupportWidget() {
     setFalloAlgo(false);
     setOfrecerSoporte(false);
     try {
-      const r = await api<{ reply: string; wrote?: boolean; qa?: { passed: boolean } | null; actions?: AssistantAction[]; degradado?: boolean; threadId?: string; guardado?: boolean }>("/assistant/message", {
+      const r = await api<{ reply: string; wrote?: boolean; qa?: { passed: boolean } | null; actions?: AssistantAction[]; degradado?: boolean; ofrecerSoporte?: boolean; threadId?: string; guardado?: boolean }>("/assistant/message", {
         method: "POST",
         body: JSON.stringify({
           message: body,
@@ -330,14 +364,14 @@ export function SupportWidget() {
       });
       // 200 con respuesta de respaldo: el proveedor de IA falló. Para el dueño esto es "Convi
       // está caído", así que ofrecemos una persona igual que en un error de red.
-      if (r.degradado) setOfrecerSoporte(true);
+      // M1 — también cuando el turno se cortó porque la misma herramienta falló dos veces.
+      if (r.degradado || r.ofrecerSoporte) setOfrecerSoporte(true);
       let reply = r.reply;
       if (r.wrote && r.qa) reply += r.qa.passed ? "\n\n(Probé tu asistente con los escenarios clave: todo en orden ✔)" : "\n\n(Hice el cambio; en la prueba quedó algo por revisar — te aviso si hace falta.)";
-      const todas = r.actions ?? [];
-      // E2.d - la confirmacion se saca de las acciones y se dibuja como su propio bloque: un
-      // boton suelto que cobra se pulsa sin leer, y esto hay que LEERLO.
-      const confirmacion = todas.find((a) => a.type === "confirm") as { type: "confirm"; id: string; texto: string } | undefined;
-      const actions = todas.filter((a) => a.type !== "confirm");
+      // E2.d - las confirmaciones se sacan de las acciones y se dibujan como su propio bloque: un
+      // boton suelto que cobra se pulsa sin leer, y esto hay que LEERLO. M2 - el caso de soporte,
+      // como tarjeta con su codigo.
+      const partes = separarAcciones(r.actions);
       if (r.threadId) {
         setThreadId(r.threadId);
         guardarPista(r.threadId);
@@ -347,9 +381,9 @@ export function SupportWidget() {
       setFallaHistorial(r.guardado === false ? "guardar" : null);
       setMsgs((m) => [
         ...m.map((x) => (x.id === idLocal ? { ...x, pendiente: false } : x)),
-        { role: "assistant", content: reply, actions: actions.filter((a) => a.type === "button"), confirmacion: confirmacion ? { id: confirmacion.id, texto: confirmacion.texto } : null },
+        { role: "assistant", content: reply, actions: partes.botones, confirmaciones: partes.confirmaciones, casos: partes.casos },
       ]);
-      ejecutarAcciones(actions);
+      ejecutarAcciones(partes.ejecutar);
     } catch (e) {
       // NUNCA mostrar el error técnico crudo al dueño (jamás un "(Not Found)"). Mensaje humano
       // y accionable; si hay WhatsApp de soporte lo ofrecemos como salida.
@@ -362,15 +396,18 @@ export function SupportWidget() {
       setMsgs((m) => m.map((x) => (x.id === idLocal ? { ...x, pendiente: false, fallo: true } : x)));
       setFalloAlgo(true);
       // Nada de "escríbele a soporte" dentro del soporte: salvo el 429 (que se resuelve solo
-      // esperando), todo fallo ofrece el botón con el canal real.
-      if (status !== 429) setOfrecerSoporte(true);
-      const human =
-        status === 429
-          ? "Vamos un poco rápido 🙏. Espera unos segundos y escríbeme de nuevo."
-          : status === 404 || status === 403
-            ? "El asistente no está disponible en esta cuenta."
-            : "No pude responder en este momento 🙏. Reintenta en unos segundos; si sigue, acá abajo te dejo cómo hablar con una persona del equipo.";
-      setMsgs((m) => [...m, { role: "assistant", content: human }]);
+      // esperando), todo fallo ofrece el botón con el canal real. M3 — una cuenta SUSPENDIDA
+      // (402) no tiene nada que reintentar: se le dice y se le da el botón de Cobros.
+      const caido = respuestaDeConviCaido(status);
+      if (caido.accion) setOfrecerSoporte(true);
+      setMsgs((m) => [
+        ...m,
+        {
+          role: "assistant",
+          content: caido.texto,
+          actions: caido.accion === "cobros" ? [{ type: "button", label: "Ir a Cobros", kind: "pago" }] : undefined,
+        },
+      ]);
     } finally {
       setBusy(false);
     }
@@ -412,13 +449,7 @@ export function SupportWidget() {
       setThreadId(hiloId);
       guardarPista(hiloId);
       setAnteriores(r.anteriores ?? null);
-      setMsgs(
-        r.messages.map((m) => ({
-          role: m.role === "assistant" ? ("assistant" as const) : ("user" as const),
-          content: m.content,
-          actions: Array.isArray(m.actions) ? (m.actions as AssistantAction[]).filter((a) => a.type === "button") : undefined,
-        })),
-      );
+      setMsgs(r.messages.map(mensajeDelHistorial));
       setVerHistorial(false);
     } catch (e) {
       // E1.c — si el hilo ya no existe (lo archivaron, cambió de cuenta), la pista miente:
@@ -481,7 +512,7 @@ export function SupportWidget() {
    */
   const responderConfirmacion = useCallback(
     async (id: string, aceptar: boolean) => {
-      setMsgs((m) => m.map((x) => (x.confirmacion?.id === id ? { ...x, confirmacion: null } : x)));
+      setMsgs((m) => m.map((x) => (x.confirmaciones?.some((c) => c.id === id) ? { ...x, confirmaciones: x.confirmaciones.filter((c) => c.id !== id) } : x)));
       if (!aceptar) {
         setMsgs((m) => [...m, { role: "assistant", content: "Listo, no hago nada entonces. Si cambias de idea, me dices." }]);
         return;
@@ -492,8 +523,9 @@ export function SupportWidget() {
           method: "POST",
           body: JSON.stringify({ id }),
         });
-        setMsgs((m) => [...m, { role: "assistant", content: r.reply, actions: (r.actions ?? []).filter((a) => a.type === "button") }]);
-        ejecutarAcciones(r.actions ?? []);
+        const partes = separarAcciones(r.actions);
+        setMsgs((m) => [...m, { role: "assistant", content: r.reply, actions: partes.botones, casos: partes.casos }]);
+        ejecutarAcciones(partes.ejecutar);
       } catch {
         setMsgs((m) => [...m, { role: "assistant", content: "No pude completarlo. Puedes intentarlo desde Cobros o pedirmelo de nuevo." }]);
       } finally {
@@ -512,14 +544,7 @@ export function SupportWidget() {
         `/assistant/threads/${threadId}/messages?antesDe=${encodeURIComponent(anteriores)}`,
       );
       setAnteriores(r.anteriores ?? null);
-      setMsgs((prev) => [
-        ...r.messages.map((m) => ({
-          role: m.role === "assistant" ? ("assistant" as const) : ("user" as const),
-          content: m.content,
-          actions: Array.isArray(m.actions) ? (m.actions as AssistantAction[]).filter((a) => a.type === "button") : undefined,
-        })),
-        ...prev,
-      ]);
+      setMsgs((prev) => [...r.messages.map(mensajeDelHistorial), ...prev]);
     } catch {
       setFallaHistorial("cargar");
     } finally {
@@ -1034,15 +1059,16 @@ export function SupportWidget() {
                       el clic del dueño (el popup de Meta se bloquea si no nace de un clic). */}
                   {/* E2.d - CONFIRMAR. Va antes que los botones y se ve distinto a proposito:
                       esto cuesta plata o borra algo, y tiene que leerse, no pulsarse de paso. */}
-                  {m.confirmacion ? (
+                  {(m.confirmaciones ?? []).map((c) => (
                     <div
+                      key={c.id}
                       data-testid="convi-confirmacion"
                       style={{ marginTop: 7, border: "1px solid var(--acc)", borderRadius: 12, padding: "9px 11px", background: "var(--acc-dim)" }}
                     >
-                      <p style={{ margin: "0 0 8px", fontSize: 12.5, lineHeight: 1.4 }}>{m.confirmacion.texto}</p>
+                      <p style={{ margin: "0 0 8px", fontSize: 12.5, lineHeight: 1.4 }}>{c.texto}</p>
                       <div style={{ display: "flex", gap: 7 }}>
                         <button
-                          onClick={() => void responderConfirmacion(m.confirmacion!.id, true)}
+                          onClick={() => void responderConfirmacion(c.id, true)}
                           disabled={busy}
                           className="btn-accent"
                           data-testid="convi-confirmar"
@@ -1051,7 +1077,7 @@ export function SupportWidget() {
                           Confirmar
                         </button>
                         <button
-                          onClick={() => void responderConfirmacion(m.confirmacion!.id, false)}
+                          onClick={() => void responderConfirmacion(c.id, false)}
                           disabled={busy}
                           style={{ border: "1px solid var(--line)", background: "transparent", color: "var(--ink-dim)", borderRadius: 999, cursor: "pointer", fontSize: 12, padding: "5px 11px" }}
                         >
@@ -1059,7 +1085,27 @@ export function SupportWidget() {
                         </button>
                       </div>
                     </div>
-                  ) : null}
+                  ))}
+                  {/* M2 — la TARJETA del caso: el código a la vista aunque el texto no lo diga, y
+                      también cuando el equipo respondió (llega a este mismo historial). */}
+                  {(m.casos ?? []).map((c) => (
+                    <div
+                      key={c.codigo}
+                      data-testid="convi-caso"
+                      style={{ marginTop: 7, border: "1px solid var(--hairline)", borderRadius: 12, padding: "8px 11px", display: "flex", alignItems: "center", gap: 9, background: "var(--bg-tint)" }}
+                    >
+                      <LifeBuoy size={15} style={{ color: "var(--acc-deep)", flexShrink: 0 }} aria-hidden="true" />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <p style={{ margin: 0, fontSize: 12.5, fontWeight: 600 }}>
+                          Caso {c.codigo} · {c.estado === "respondido" ? "el equipo respondió" : "con el equipo"}
+                        </p>
+                        <p className="text-dim" style={{ margin: 0, fontSize: 11.5, lineHeight: 1.35 }}>
+                          {c.titulo ? `${c.titulo}. ` : ""}
+                          {c.estado === "respondido" ? "Si quieres contestarle, escríbemelo acá." : "La respuesta te llega a esta conversación."}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
                   {m.actions?.length ? (
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
                       {m.actions.map((a, j) =>
@@ -1079,18 +1125,24 @@ export function SupportWidget() {
             {busy ? <div className="text-dim" style={{ fontSize: 12, alignSelf: "flex-start" }}>{CONVI_NAME} está pensando…</div> : null}
             {/* SALIDA REAL cuando Convi no puede. Antes el mensaje decía "escríbele a soporte"
                 dentro de la ventana que ES el soporte: un callejón sin salida justo cuando algo
-                ya había fallado. `contactoDeSoporte` siempre devuelve un canal (WhatsApp si está
-                configurado, correo si no), así que este botón nunca queda sin destino. */}
+                ya había fallado. A4 — sin WhatsApp configurado el respaldo era un mailto a
+                conversia.cl, que NO recibe correo; ahora es el formulario de soporte del panel,
+                que deja un caso con código. Con WhatsApp, sigue siendo WhatsApp. */}
             {ofrecerSoporte && !busy ? (
-              <a
-                href={contactoDeSoporte(`Convi no responde (estaba en ${pathname})`).url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn-accent"
-                style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, padding: "8px 13px", borderRadius: 10, textDecoration: "none", marginTop: 2 }}
-              >
-                <MessageCircle size={14} /> {contactoDeSoporte().etiqueta}
-              </a>
+              (() => {
+                const contexto = `Convi no responde (estaba en ${pathname})`;
+                const canal = contactoDeSoporte(contexto);
+                const estilo = { alignSelf: "flex-start", display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, padding: "8px 13px", borderRadius: 10, textDecoration: "none", marginTop: 2, border: "none", cursor: "pointer" } as const;
+                return canal.canal === "whatsapp" ? (
+                  <a href={canal.url} target="_blank" rel="noopener noreferrer" className="btn-accent" style={estilo}>
+                    <MessageCircle size={14} /> {canal.etiqueta}
+                  </a>
+                ) : (
+                  <button type="button" onClick={() => abrirSoporteHumano(contexto)} className="btn-accent" data-testid="convi-hablar-con-persona" style={estilo}>
+                    <LifeBuoy size={14} /> {canal.etiqueta}
+                  </button>
+                );
+              })()
             ) : null}
             <div ref={bottomRef} />
           </div>
