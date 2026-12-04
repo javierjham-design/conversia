@@ -39,6 +39,38 @@ export const PREFIJO_ORDEN_PRECOMPRA = "pre-";
  */
 export const DIAS_PARA_RECLAMAR = 30;
 
+/** Lo que el webhook necesita de una compra previa pagada. */
+export type CompraPreviaDelPago = { token: string; planCode: string; expectedAmount: unknown };
+
+/**
+ * ¿Este pago confirmado es una compra SIN cuenta? Y si lo es, cuál.
+ *
+ * Antes el token viajaba en el `optional` de Flow, y Flow muestra ese campo EN LA PÁGINA DE PAGO:
+ * el cliente veía «pendingPurchaseToken: <64 caracteres>», «planCode: conversia_creditos_base»,
+ * «expectedAmount: 34990» debajo del monto (revisión del 4-dic-2026, antes de las campañas). Y el
+ * token entero es justo lo que la orden evita llevar (ver `ordenDeCompra`).
+ *
+ * Ahora la compra se encuentra por su ORDEN, que ya es única y está guardada desde el checkout. El
+ * monto esperado sale de la fila, no de lo que vuelve de la pasarela. Las órdenes emitidas antes de
+ * este cambio todavía traen el token en el `optional`: esas se siguen reconociendo por ahí.
+ */
+export async function compraPreviaDelPago(
+  meta: { pendingPurchaseToken?: unknown; planCode?: unknown; expectedAmount?: unknown } | null | undefined,
+  commerceOrder: string,
+  buscarPorOrden: (orden: string) => Promise<{ token: string; planCode: string; amountClp: number } | null>,
+): Promise<CompraPreviaDelPago | null> {
+  if (meta?.pendingPurchaseToken) {
+    return { token: String(meta.pendingPurchaseToken), planCode: String(meta.planCode ?? ""), expectedAmount: meta.expectedAmount };
+  }
+  if (!commerceOrder.startsWith(PREFIJO_ORDEN_PRECOMPRA)) return null;
+  const fila = await buscarPorOrden(commerceOrder);
+  if (!fila) {
+    console.error(`🚨 Flow confirmó PAGADA la orden ${commerceOrder} de una compra sin cuenta que NO está en la base. Alguien pagó y no va a recibir su enlace: revisar a mano.`);
+    return null;
+  }
+  return { token: fila.token, planCode: fila.planCode, expectedAmount: fila.amountClp };
+}
+
 /** Un token de compra: 32 bytes aleatorios. Es la única llave con la que el comprador vuelve. */
 export function nuevoTokenDeCompra(): string {
   return randomBytes(32).toString("hex");

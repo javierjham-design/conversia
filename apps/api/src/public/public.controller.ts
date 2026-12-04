@@ -138,6 +138,8 @@ export class PublicController {
       commerceOrder,
       subject: `Conversia · Plan ${plan.name}`,
       metadata: { pendingPurchaseToken: token },
+      // Flow mostraba el token y el plan debajo del monto. El webhook la encuentra por la orden.
+      sinDatosEnLaPagina: true,
       successUrl: `${web}/gracias?purchase=${token}`,
       cancelUrl: `${web}/precios?pago=cancelado`,
     });

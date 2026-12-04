@@ -74,12 +74,13 @@ describe("1. el monto a cobrar respeta el precio SELLADO", () => {
 });
 
 describe("2. el webhook de una compra sin cuenta no acredita ni avisa dos veces", () => {
-  const rama = trozo(billing, "if (meta.pendingPurchaseToken) {", "if (meta.organizationId && meta.planCode) {", "rama pre-");
+  const rama = trozo(billing, "if (compraPrevia) {", "if (meta.organizationId && meta.planCode) {", "rama pre-");
 
   it("va ANTES de la rama de tenant", () => {
     // Una compra previa no tiene `organizationId`, así que si la rama de tenant fuera primero
     // nunca llegaría acá — y la compra quedaría pagada en la pasarela y PENDING en la base.
-    expect(billing.indexOf("if (meta.pendingPurchaseToken) {")).toBeLessThan(
+    expect(billing.indexOf("if (compraPrevia) {")).toBeGreaterThan(-1);
+    expect(billing.indexOf("if (compraPrevia) {")).toBeLessThan(
       billing.indexOf("if (meta.organizationId && meta.planCode) {"),
     );
   });
