@@ -2,6 +2,7 @@ import IORedis from "ioredis";
 import { getEnv } from "@conversia/config";
 import { getAdminPrisma } from "@conversia/database";
 import { enqueueNotification } from "./notifications/queue";
+import { opsAlert } from "./ops-alert.js";
 
 let redis: IORedis | undefined;
 function conn(): IORedis {
@@ -214,7 +215,7 @@ export async function debitForMessage(
 
 /**
  * Avisos de bolsa: al 80% consumido (queda ≤20%) y al 100% (vacía). Dedupe por
- * período. En vacía, además avisa a operaciones (OPS_ALERT_WEBHOOK_URL). El aviso
+ * período. En vacía, además avisa a operaciones (opsAlert: webhook y/o correo). El aviso
  * al tenant va por el catálogo de notificaciones (in-app/correo/push).
  */
 export async function notifyWalletThresholds(organizationId: string, balance: number): Promise<void> {
@@ -230,15 +231,14 @@ export async function notifyWalletThresholds(organizationId: string, balance: nu
     if (balance <= 0) {
       if (await firstTime(`wallet:alerted:empty:${organizationId}:${period}`)) {
         await enqueueNotification({ eventKey: "wallet.empty", organizationId, data: { balance: 0, pct: 0 } });
-        const url = getEnv().OPS_ALERT_WEBHOOK_URL;
-        if (url) {
-          const org = await getAdminPrisma().organization.findUnique({ where: { id: organizationId }, select: { name: true } });
-          await fetch(url, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ summary: `TuBot: bolsa agotada — ${org?.name ?? organizationId}`, description: `El tenant "${org?.name ?? organizationId}" agotó su bolsa de mensajes de plantilla. Dejó de poder enviar plantillas hasta comprar un paquete o subir de plan.`, severity: "warning" }),
-          }).catch(() => undefined);
-        }
+        const org = await Promise.resolve()
+          .then(() => getAdminPrisma().organization.findUnique({ where: { id: organizationId }, select: { name: true } }))
+          .catch(() => null);
+        await opsAlert({
+          summary: `TuBot: bolsa agotada — ${org?.name ?? organizationId}`,
+          description: `El tenant "${org?.name ?? organizationId}" agotó su bolsa de mensajes de plantilla. Dejó de poder enviar plantillas hasta comprar un paquete o subir de plan.`,
+          severity: "warning",
+        });
       }
     } else if (pct <= 20) {
       if (await firstTime(`wallet:alerted:low:${organizationId}:${period}`)) {

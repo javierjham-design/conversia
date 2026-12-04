@@ -347,11 +347,14 @@ export async function markChannelAuthError(
         "⚠ WhatsApp requiere reautorización — TuBot",
         "<p>El token del canal de WhatsApp está vencido o fue revocado: los mensajes salientes están fallando.</p><p>Entra a <b>Canales</b> y pulsa <b>Reautorizar con Meta</b>.</p>",
       );
-      await opsAlert({
-        summary: "WhatsApp token inválido (190)",
-        description: `Org ${organizationId}${meta?.phone ? ` · ${meta.phone}` : ""}: token de WhatsApp rechazado por Meta (190/401). Los envíos están fallando. Reemplazar el token en Railway (api y worker).`,
-        severity: "critical",
-      });
+      await opsAlert(
+        {
+          summary: "WhatsApp token inválido (190)",
+          description: `Org ${organizationId}${meta?.phone ? ` · ${meta.phone}` : ""}: token de WhatsApp rechazado por Meta (190/401). Los envíos están fallando. Reemplazar el token en Railway (api y worker).`,
+          severity: "critical",
+        },
+        { dedupeKey: `token-invalido:${organizationId}` },
+      );
     }
   } catch {
     /* best-effort */
@@ -380,7 +383,10 @@ export async function markChannelRecovered(organizationId: string, channelConnec
     const dedupeKey = channelConnectionId ?? `${organizationId}:wa-token`;
     const closed = await resolveException(getAdminPrisma(), { organizationId, type: "token_invalido", dedupeKey, resolution: "El token de WhatsApp volvió a responder (chequeo activo)." });
     if ((wasError || closed > 0)) {
-      await opsAlert({ summary: "WhatsApp token recuperado", description: `Org ${organizationId}: el token de WhatsApp volvió a responder; canal reactivado.`, severity: "info" });
+      await opsAlert(
+        { summary: "WhatsApp token recuperado", description: `Org ${organizationId}: el token de WhatsApp volvió a responder; canal reactivado.`, severity: "info" },
+        { dedupeKey: `token-recuperado:${organizationId}` },
+      );
     }
   } catch {
     /* best-effort */

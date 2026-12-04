@@ -15,7 +15,7 @@ import {
 import type { Request } from "express";
 import * as bcrypt from "bcryptjs";
 import { z } from "zod";
-import { getEnv, brandFromOrigin, ACCENTS } from "@conversia/config";
+import { getEnv, brandFromOrigin, googleSignInClientId, ACCENTS } from "@conversia/config";
 import { PrismaService } from "../prisma.service";
 import { RateLimitService } from "../common/rate-limit";
 import { assertNotImpersonating, requireContext } from "../tenancy/context";
@@ -589,28 +589,34 @@ export class AuthController {
     }
   }
 
-  /** Config pública para el botón de Google en el login (client id no es secreto). */
+  /**
+   * Config pública para el botón de Google en el login (client id no es secreto). La app
+   * depende de la marca del Origin: el panel de Conversia no muestra la de TuBot (ver
+   * google-signin.ts). `?para=consola` es el login del super admin, que sigue con la de siempre.
+   */
   @Get("google-config")
-  googleConfig() {
-    return { clientId: getEnv().GOOGLE_CLIENT_ID };
+  googleConfig(@Req() req: Request) {
+    const para = req.query?.para === "consola" ? "consola" : "panel";
+    return { clientId: googleSignInClientId(getEnv(), brandFromOrigin(req.headers.origin as string | undefined), para) };
   }
 
   /** Login con Google: valida el ID token con Google y emite nuestro JWT. */
   @Post("google")
   async google(@Body() body: unknown, @Req() req: Request) {
     const { credential } = parse(z.object({ credential: z.string().min(10) }), body);
-    const env = getEnv();
-    if (!env.GOOGLE_CLIENT_ID) throw new BadRequestException("El inicio con Google no está configurado.");
+    // D8 — la cuenta de Google se resuelve dentro de la marca del Origin (TuBot vs Conversia),
+    // y el token tiene que venir de la app de ESA marca.
+    const brand = brandFromOrigin(req.headers.origin as string | undefined);
+    const clientId = googleSignInClientId(getEnv(), brand, "panel");
+    if (!clientId) throw new BadRequestException("El inicio con Google no está configurado.");
     const res = await fetch(
       `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`,
     );
     const info: any = await res.json().catch(() => ({}));
     const emailVerified = info?.email_verified === true || info?.email_verified === "true";
-    if (!res.ok || info?.aud !== env.GOOGLE_CLIENT_ID || !info?.email || !emailVerified) {
+    if (!res.ok || info?.aud !== clientId || !info?.email || !emailVerified) {
       throw new UnauthorizedException("No se pudo validar tu cuenta de Google.");
     }
-    // D8 — la cuenta de Google se resuelve dentro de la marca del Origin (TuBot vs Conversia).
-    const brand = brandFromOrigin(req.headers.origin as string | undefined);
     return this.auth.loginWithGoogle(String(info.email).toLowerCase(), brand, sessionMode(req));
   }
 
