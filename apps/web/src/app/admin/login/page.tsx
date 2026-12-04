@@ -22,7 +22,7 @@ export default function PlatformLoginPage() {
     let cancelled = false;
     (async () => {
       try {
-        const cfgRes = await fetch(`${API_URL}/auth/google-config`);
+        const cfgRes = await fetch(`${API_URL}/auth/google-config?para=consola`);
         const cfg = (await cfgRes.json().catch(() => ({}))) as { clientId?: string };
         if (!cfg.clientId || cancelled) return;
         await new Promise<void>((resolve, reject) => {

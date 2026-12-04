@@ -130,6 +130,9 @@ const envSchema = z.object({
   // Fusible de mensajería: URL de alerta inmediata (BetterStack incoming webhook,
   // Slack, etc.) que se llama al cortar el fusible. Vacío = solo /health/fuse + log.
   OPS_ALERT_WEBHOOK_URL: z.string().optional().default(""),
+  // Correo de esas mismas alertas de operación (fusibles, token de WhatsApp caído, cobro sin
+  // credenciales…). Llegan aunque no haya webhook. Vacío = solo el webhook (si hay) y el log.
+  OPS_ALERT_EMAIL: z.string().optional().default(""),
   // Topes puente de mensajería de PLANTILLA (defaults; ajustables en platform_settings).
   MSG_CAP_PER_TENANT_DAY: z.coerce.number().default(500),
   /**
@@ -163,6 +166,9 @@ const envSchema = z.object({
   OPENAI_API_KEY: z.string().optional().default(""),
   // Inicio de sesión con Google (ID token verificado server-side; el client id es público)
   GOOGLE_CLIENT_ID: z.string().optional().default(""),
+  // La app de Google PROPIA de Conversia para el botón «Continuar con Google» del panel. Sin
+  // ella el botón no se muestra en Conversia (la de arriba dice «TuBot»). Ver google-signin.ts.
+  GOOGLE_CLIENT_ID_CONVERSIA: z.string().optional().default(""),
   // OAuth por tenant para Google Calendar/Sheets (app de plataforma; ver docs/GUIA_OAUTH_GOOGLE.md)
   GOOGLE_OAUTH_CLIENT_ID: z.string().optional().default(""),
   GOOGLE_OAUTH_CLIENT_SECRET: z.string().optional().default(""),
@@ -402,3 +408,5 @@ export * from "./industries.js";
 export * from "./google-oauth.js";
 // Un calendario por profesional: forma de la config y a qué calendario va cada cita.
 export * from "./google-calendars.js";
+// «Continuar con Google»: la app de Google según la marca y la pantalla (puro; ver el archivo).
+export * from "./google-signin.js";

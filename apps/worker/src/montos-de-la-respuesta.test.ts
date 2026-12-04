@@ -37,7 +37,8 @@ describe("cuidarMontosDeLaRespuesta", () => {
   });
 
   it("el turno la aplica en Conversia, después del link exacto y antes del formato de WhatsApp", () => {
-    const src = readFileSync(join(__dirname, "agent-turn.ts"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+    // Sin \r: en un checkout de Windows (autocrlf) los saltos son \r\n y el orden «no se encontraba».
+    const src = readFileSync(join(__dirname, "agent-turn.ts"), "utf8").replace(/\r\n/g, "\n").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
     const link = src.indexOf("result.reply = conLinksDePagoExactos(");
     const montos = src.indexOf("if (result.reply && esConversia) {\n    const cuidado = await cuidarMontosDeLaRespuesta(result.reply");
     const asigna = src.indexOf("result.reply = cuidado.texto;");

@@ -18,14 +18,16 @@ const CUENTA = "javier.jham@gmail.com";
 /** Deja la pantalla en el paso del código, como si el backend hubiera pedido el 2FA. */
 async function llegarAlPasoDelCodigo(page: Page) {
   // Sin clientId el botón de Google no se monta: este caso prueba la rama de contraseña.
-  await page.route("**/auth/google-config", (r) => r.fulfill({ json: { clientId: "" } }));
+  // La consola pide SU config (`?para=consola`): sin eso, en app.conversia.cl recibiría la del
+  // panel de Conversia, que no tiene app de Google, y el dueño perdería su botón.
+  await page.route("**/auth/google-config?para=consola", (r) => r.fulfill({ json: { clientId: "" } }));
   await page.route("**/platform/auth/login", (r) =>
     r.fulfill({ status: 401, json: { message: "Ingresa el código de verificación", mfaRequired: true } }),
   );
   // Esperar a que el componente de cliente HAYA MONTADO antes de tocar el formulario: su
   // efecto pide /auth/google-config, así que esa petición es la señal de que ya hidrató.
   // Sin esto el clic en "Entrar" llega antes que el handler de React y no pasa nada.
-  const hidratado = page.waitForRequest("**/auth/google-config");
+  const hidratado = page.waitForRequest("**/auth/google-config?para=consola");
   await page.goto("/admin/login", { waitUntil: "domcontentloaded" });
   await hidratado;
   await page.getByLabel("Correo").fill(CUENTA);

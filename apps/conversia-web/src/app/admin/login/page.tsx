@@ -54,7 +54,7 @@ export default function AdminLogin() {
     let cancelled = false;
     (async () => {
       try {
-        const cfg = await padmin<{ clientId: string }>("/auth/google-config");
+        const cfg = await padmin<{ clientId: string }>("/auth/google-config?para=consola");
         if (!cfg.clientId || cancelled) return;
         await new Promise<void>((resolve, reject) => {
           if ((window as any).google?.accounts?.id) return resolve();

@@ -16,7 +16,7 @@ import { flowCollect, flowCustomerCreate, flowRegisterCard, flowRegisterStatus }
 import { PaymentSettingsService } from "./payment-settings.service";
 import { isLotPack, packUnitForOrg } from "./pack-unit";
 import { sendEmail } from "../common/email";
-import { DIAS_PARA_RECLAMAR } from "../public/compra-previa";
+import { DIAS_PARA_RECLAMAR, compraPreviaDelPago } from "../public/compra-previa";
 import { esLaRecargaDelCliente, explicarRecargaInvalida, recargaDelPlan, recargaDeUnPlan, recargaMasBarata } from "./recarga-del-plan";
 import { cortesiaDelPlan, diasDelPeriodo, finDelPeriodo, incluidoDelPlan, planDePrepagoEnVenta, planesDePrepagoEnVenta, type UnidadPrepago } from "./plan-prepago";
 import { PREFIJO_ORDEN_SUSCRIPCION, reservarCobro } from "./cobro-en-vuelo";
@@ -1250,31 +1250,36 @@ export class BillingController {
     const res = await fetch(`${settings.flow.baseUrl}/payment/getStatus?${new URLSearchParams(params).toString()}`);
     const status: any = await res.json().catch(() => ({}));
     // status.status: 1 pendiente · 2 pagado · 3 rechazado · 4 anulado (Flow puede mandarlo como STRING).
-    if (Number(status?.status) === 2 && status?.optional) {
+    if (Number(status?.status) === 2) {
       let meta: any = {};
       try {
-        meta = typeof status.optional === "string" ? JSON.parse(status.optional) : status.optional;
+        meta = (typeof status.optional === "string" ? JSON.parse(status.optional) : status.optional) ?? {};
       } catch {
         meta = {};
       }
+      // Una compra sin cuenta ya no manda nada en `optional` (Flow lo mostraba en la página de
+      // pago): se la encuentra por la orden. Las órdenes viejas traen el token ahí todavía.
+      const compraPrevia = await compraPreviaDelPago(meta, String(status?.commerceOrder ?? ""), (orden) =>
+        this.prisma.admin.pendingPurchase.findUnique({ where: { commerceOrder: orden }, select: { token: true, planCode: true, amountClp: true } }),
+      );
       // v3 (§6.1) — COMPRA SIN CUENTA. Va ANTES de la rama de tenant porque no tiene
       // `organizationId`: no se acredita nada todavía (no hay a quién), solo se marca la compra
       // como pagada y se le manda el enlace para crear la cuenta. La acreditación ocurre al
       // registrarse, por el MISMO camino que un pago normal — un segundo camino de acreditación
       // es un segundo lugar donde se puede regalar saldo.
-      if (meta.pendingPurchaseToken) {
-        if (this.amountMismatch(meta.expectedAmount, status?.amount)) {
-          await this.reportAmountMismatch(null, String(meta.planCode ?? ""), "flow", meta.expectedAmount, status?.amount, token);
+      if (compraPrevia) {
+        if (this.amountMismatch(compraPrevia.expectedAmount, status?.amount)) {
+          await this.reportAmountMismatch(null, compraPrevia.planCode, "flow", compraPrevia.expectedAmount, status?.amount, token);
           // NO se marca pagada: el monto no es el que se iba a vender. Pero tampoco se la deja
           // como un checkout abandonado — `REFUND_REQUESTED` es lo que la pone en la lista de
           // cosas que una persona tiene que mirar, con la plata de alguien en el medio.
           await this.prisma.admin.pendingPurchase
-            .updateMany({ where: { token: String(meta.pendingPurchaseToken), status: "PENDING" }, data: { status: "REFUND_REQUESTED" } })
+            .updateMany({ where: { token: compraPrevia.token, status: "PENDING" }, data: { status: "REFUND_REQUESTED" } })
             .catch(() => undefined);
           return { received: true, rejected: "amount_mismatch" };
         }
         await this.conSello("flow", token, "flow.precompra", async () => {
-          await this.marcarCompraPagada(String(meta.pendingPurchaseToken), "flow", token);
+          await this.marcarCompraPagada(compraPrevia.token, "flow", token);
         });
         return { received: true };
       }

@@ -271,18 +271,11 @@ async function tripFuse(brand: string, date: string, count: number, cap: number)
     // sin enviar, porque ahora el corte NO alcanza a las dos marcas.
     console.error(`🚨 FUSIBLE DE MENSAJERÍA CORTADO (${brand}) — ${count} plantillas hoy supera el techo global ${cap}. Envíos de plantilla en pausa para los tenants de ${brand}.`);
     if (firstTrip) {
-      const url = getEnv().OPS_ALERT_WEBHOOK_URL;
-      if (url) {
-        await fetch(url, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            summary: `Fusible de mensajería cortado (${brand})`,
-            description: `Se superó el techo global diario de plantillas de ${brand} (${count} > ${cap}). Envíos de plantilla en pausa para los tenants de ${brand} hasta revisión.`,
-            severity: "critical",
-          }),
-        }).catch(() => undefined);
-      }
+      await opsAlert({
+        summary: `Fusible de mensajería cortado (${brand})`,
+        description: `Se superó el techo global diario de plantillas de ${brand} (${count} > ${cap}). Envíos de plantilla en pausa para los tenants de ${brand} hasta revisión.`,
+        severity: "critical",
+      });
     }
   } catch {
     /* best-effort */
@@ -406,18 +399,11 @@ async function tripSvcFuse(brand: string, date: string, count: number, cap: numb
     const firstTrip = await conn().set(k.serviceAlerted, "1", "EX", 172_800, "NX");
     console.error(`🚨 FUSIBLE DE SERVICIO CORTADO (${brand}) — ${count} respuestas de servicio hoy supera el techo global ${cap}. Respuestas automáticas en pausa para los tenants de ${brand}.`);
     if (firstTrip) {
-      const url = getEnv().OPS_ALERT_WEBHOOK_URL;
-      if (url) {
-        await fetch(url, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            summary: `Fusible de mensajes de servicio cortado (${brand})`,
-            description: `Se superó el techo global diario de servicio de ${brand} (${count} > ${cap}). Respuestas automáticas en pausa para los tenants de ${brand} hasta revisión.`,
-            severity: "critical",
-          }),
-        }).catch(() => undefined);
-      }
+      await opsAlert({
+        summary: `Fusible de mensajes de servicio cortado (${brand})`,
+        description: `Se superó el techo global diario de servicio de ${brand} (${count} > ${cap}). Respuestas automáticas en pausa para los tenants de ${brand} hasta revisión.`,
+        severity: "critical",
+      });
     }
   } catch {
     /* best-effort */

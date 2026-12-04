@@ -1,6 +1,7 @@
 import IORedis from "ioredis";
 import { getEnv } from "@conversia/config";
 import { getAdminPrisma } from "@conversia/database";
+import { opsAlert } from "./ops-alert.js";
 
 /**
  * Chequeo periódico del "agujero silencioso": una WABA que sigue en nuestra
@@ -44,17 +45,12 @@ async function run(): Promise<void> {
     // Alerta externa 1 vez al día (para no spamear).
     const day = new Date().toISOString().slice(0, 10);
     const first = await conn().set(`orphan-waba-alerted:${day}`, "1", "EX", 172_800, "NX").catch(() => null);
-    const url = getEnv().OPS_ALERT_WEBHOOK_URL;
-    if (first && url) {
-      await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          summary: `TuBot: ${accounts.length} WABA(s) huérfana(s) tras baja de tenant`,
-          description: lines.join("\n"),
-          severity: "warning",
-        }),
-      }).catch(() => undefined);
+    if (first) {
+      await opsAlert({
+        summary: `TuBot: ${accounts.length} WABA(s) huérfana(s) tras baja de tenant`,
+        description: lines.join("\n"),
+        severity: "warning",
+      });
     }
   } catch (err) {
     console.error("✖ orphan-waba-check:", (err as Error).message);

@@ -37,6 +37,11 @@ export interface CheckoutInput {
    * token de la compra, que es con lo que después se crea la cuenta.
    */
   metadata?: Record<string, string | number>;
+  /**
+   * Flow muestra en la PÁGINA DE PAGO todo lo que va en `optional`. Con esto no se manda: lo usa el
+   * checkout público, cuyo webhook encuentra la compra por la orden (ver `compraPreviaDelPago`).
+   */
+  sinDatosEnLaPagina?: boolean;
   /** Asunto completo, si el llamador lo quiere fijar (el público no tiene plan "de tenant"). */
   subject?: string;
 }
@@ -190,13 +195,17 @@ export class FlowPaymentProvider implements PaymentProvider {
       // `organizationId` SOLO si existe. En una compra sin cuenta va vacío, y el webhook
       // distingue por eso: su rama exige `organizationId && planCode`, así que una compra
       // previa no puede caer ahí por accidente y activar el plan de una org que no existe.
-      optional: JSON.stringify({
-        ...(input.metadata ?? {}),
-        ...(input.organizationId ? { organizationId: input.organizationId } : {}),
-        planCode: input.planCode,
-        expectedAmount: Math.round(input.amount),
-        interval: input.interval === "yearly" ? "yearly" : "monthly",
-      }),
+      ...(input.sinDatosEnLaPagina
+        ? {}
+        : {
+            optional: JSON.stringify({
+              ...(input.metadata ?? {}),
+              ...(input.organizationId ? { organizationId: input.organizationId } : {}),
+              planCode: input.planCode,
+              expectedAmount: Math.round(input.amount),
+              interval: input.interval === "yearly" ? "yearly" : "monthly",
+            }),
+          }),
     };
     params.s = flowSign(params, this.secretKey);
     const res = await fetch(`${this.baseUrl}/payment/create`, {

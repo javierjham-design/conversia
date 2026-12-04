@@ -5,6 +5,7 @@
  */
 import { getEnv, brandOf, billingReturnUrls } from "@conversia/config";
 import { getAdminPrisma } from "@conversia/database";
+import { opsAlert } from "../ops-alert.js";
 
 export type BillingEmailKind = "payment_failed" | "payment_succeeded" | "suspended" | "reactivated";
 
@@ -64,11 +65,5 @@ export async function sendBillingEmail(orgId: string, kind: BillingEmailKind, da
 
 /** Alerta al OWNER de la plataforma (cobro rechazado / suspensión / cancelación). */
 export async function alertOwner(message: string): Promise<void> {
-  const url = getEnv().OPS_ALERT_WEBHOOK_URL;
-  if (!url) return;
-  try {
-    await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: `💳 ${message}` }) });
-  } catch {
-    /* best-effort */
-  }
+  await opsAlert({ summary: `💳 ${message}`.slice(0, 200), description: message, severity: "warning" });
 }
