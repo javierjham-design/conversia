@@ -3,12 +3,16 @@ import { BadRequestException, UnauthorizedException } from "@nestjs/common";
 import type { Request } from "express";
 
 /**
- * «Continuar con Google» no muestra la marca de otro producto (revisión del 4-dic-2026).
+ * «Continuar con Google» en el login de Conversia.
  *
- * En app.conversia.cl/login el botón abría la pantalla de Google con «Ir a TuBot» y las
- * políticas de TuBot (la app de siempre es la de TuBot), y el botón respondía 400 «origin not
- * allowed». El panel de Conversia usa SOLO su app propia (`GOOGLE_CLIENT_ID_CONVERSIA`): si no
- * está, el botón no aparece. La consola del super admin (`?para=consola`) sigue con la de siempre.
+ * La app de siempre es la de TuBot: en app.conversia.cl la pantalla de Google dice «Ir a TuBot».
+ * El 4-dic-2026 (#692) el panel de Conversia pasó a usar SOLO su app propia
+ * (`GOOGLE_CLIENT_ID_CONVERSIA`) y, como no estaba cargada, el botón DESAPARECIÓ del login. Lo
+ * notó el dueño al día siguiente. La razón era una medición con el client id equivocado: el de
+ * producción sí acepta app.conversia.cl (lo vigila `smoke-prod.mjs`, 13-google).
+ *
+ * Ahora: Conversia usa su app si la tiene y, si no, la de siempre. Nunca se queda sin botón por
+ * no tener la propia.
  */
 
 let entorno = { GOOGLE_CLIENT_ID: "tubot.apps", GOOGLE_CLIENT_ID_CONVERSIA: "" };
@@ -52,7 +56,9 @@ describe("googleSignInClientId — la app según marca y pantalla", () => {
   it.each([
     ["panel de TuBot", env, "tubot", "panel", "tubot.apps"],
     ["panel de Conversia con su app", env, "conversia", "panel", "conversia.apps"],
-    ["panel de Conversia SIN su app → no hay botón (nunca la de TuBot)", sinPropia, "conversia", "panel", ""],
+    ["panel de Conversia SIN su app → la de siempre (el botón no desaparece)", sinPropia, "conversia", "panel", "tubot.apps"],
+    ["consola desde Conversia CON su app → igual la de siempre", env, "conversia", "consola", "tubot.apps"],
+    ["sin ninguna app → sin botón", { GOOGLE_CLIENT_ID: "", GOOGLE_CLIENT_ID_CONVERSIA: "" }, "conversia", "panel", ""],
     ["consola desde Conversia → la de siempre", sinPropia, "conversia", "consola", "tubot.apps"],
     ["consola desde TuBot", env, "tubot", "consola", "tubot.apps"],
   ] as const)("%s", (_t, e, marca, para, esperado) => {
@@ -61,9 +67,9 @@ describe("googleSignInClientId — la app según marca y pantalla", () => {
 });
 
 describe("GET /auth/google-config", () => {
-  it("EL DEFECTO: el login de Conversia ya no recibe la app de TuBot", () => {
+  it("EL DEFECTO (#692): sin app propia, el login de Conversia se quedaba SIN botón", () => {
     entorno = { GOOGLE_CLIENT_ID: "tubot.apps", GOOGLE_CLIENT_ID_CONVERSIA: "" };
-    expect(controlador().googleConfig(req(conversia))).toEqual({ clientId: "" });
+    expect(controlador().googleConfig(req(conversia))).toEqual({ clientId: "tubot.apps" });
   });
   it("con la app de Conversia cargada, el botón vuelve con ESA app", () => {
     entorno = { GOOGLE_CLIENT_ID: "tubot.apps", GOOGLE_CLIENT_ID_CONVERSIA: "conversia.apps" };
@@ -81,8 +87,14 @@ describe("GET /auth/google-config", () => {
 
 describe("POST /auth/google — el token tiene que ser de la app de la marca", () => {
   const credential = "x".repeat(20);
-  it("Conversia sin app propia: «no configurado», sin preguntarle a Google", async () => {
+  it("EL DEFECTO (#692): Conversia sin app propia ENTRA con la de siempre (antes: «no configurado»)", async () => {
     entorno = { GOOGLE_CLIENT_ID: "tubot.apps", GOOGLE_CLIENT_ID_CONVERSIA: "" };
+    audDelToken = "tubot.apps";
+    await controlador().google({ credential }, req(conversia));
+    expect(entradas).toEqual([{ email: "ana@gmail.com", brand: "conversia" }]);
+  });
+  it("sin ninguna app: «no configurado», sin preguntarle a Google", async () => {
+    entorno = { GOOGLE_CLIENT_ID: "", GOOGLE_CLIENT_ID_CONVERSIA: "" };
     audDelToken = "tubot.apps";
     await expect(controlador().google({ credential }, req(conversia))).rejects.toBeInstanceOf(BadRequestException);
     expect(llamadasAGoogle).toBe(0);

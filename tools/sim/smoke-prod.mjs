@@ -627,6 +627,59 @@ async function checkDeployedSha() {
 
 // ───────────────────────────── Runner ─────────────────────────────
 
+/**
+ * 13. «Continuar con Google» funciona donde se muestra.
+ *
+ * El botón lo dibuja Google, y Google solo lo sirve en un dominio que esté en los «Orígenes
+ * autorizados de JavaScript» de esa app. Si no está, queda un botón que abre la pantalla de
+ * Google y termina en error, y nada de nuestro lado lo nota. El 5-dic-2026 la app de siempre (la
+ * de TuBot) aceptaba tubot.cl, www.tubot.cl y app.tubot.cl, y rechazaba los tres de Conversia.
+ *
+ * Se pregunta como el navegador: qué app entrega la API a ese login, y luego el botón a Google con
+ * ese login como Referer (200 = lo sirve; 403 = dominio no autorizado). Google contesta 403 a
+ * TODO pedido que no parezca un navegador (con «node» de User-Agent, hasta tubot.cl daba 403),
+ * por eso va el de Chrome. Y tubot.cl es el CONTROL: si ahí tampoco da 200, lo que falla es la
+ * pregunta y no se afirma nada (WARN). Un login sin app no muestra el botón: tampoco se afirma.
+ */
+const GOOGLE_LOGINS = [
+  { login: "https://app.conversia.cl/login", origen: "https://app.conversia.cl", consulta: "" },
+  { login: "https://app.conversia.cl/admin/login", origen: "https://app.conversia.cl", consulta: "?para=consola" },
+  { login: "https://tubot.cl/login", origen: "https://tubot.cl", consulta: "", control: true },
+];
+const UA_NAVEGADOR = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+async function checkGoogleLogin() {
+  const subs = [];
+  let controlOk = false;
+  for (const { login, origen, consulta, control } of GOOGLE_LOGINS) {
+    const r = await fetchT(`${API}/auth/google-config${consulta}`, { headers: { Origin: origen } });
+    const clientId = r.ok ? (await r.json().catch(() => null))?.clientId : undefined;
+    if (typeof clientId !== "string") {
+      subs.push({ ok: false, label: `${login}: /auth/google-config → HTTP ${r.status}` });
+      continue;
+    }
+    if (!clientId) {
+      subs.push({ ok: null, label: `${login}: sin app de Google (no muestra el botón)` });
+      continue;
+    }
+    const q = new URLSearchParams({ theme: "outline", size: "large", width: "320", text: "continue_with", ux_mode: "popup", client_id: clientId, iframe_id: "smoke" });
+    const g = await fetchT(`https://accounts.google.com/gsi/button?${q}`, { headers: { Referer: login, "User-Agent": UA_NAVEGADOR } });
+    if (control) controlOk = g.status === 200;
+    subs.push({
+      ok: g.status === 200,
+      label:
+        g.status === 200
+          ? `${login}: Google sirve el botón`
+          : `${login}: Google responde ${g.status} → ${origen} NO está en los orígenes autorizados de la app ${clientId.slice(0, 12)}… (Google Cloud → Credenciales)`,
+    });
+  }
+  if (!controlOk) {
+    const { detail } = rollup(subs);
+    return { status: "WARN", detail: `El control (tubot.cl) no dio 200: Google no contestó como a un navegador y no se puede afirmar nada.\n    ${detail}`, extra: { subs } };
+  }
+  return rollup(subs);
+}
+
 async function main() {
   const startedAt = new Date();
   console.log(C.bold(`\n🔎 QA de Producción — smoke-prod  (${startedAt.toISOString()})`));
@@ -644,6 +697,7 @@ async function main() {
   await runCheck("10-assistant", "Asistente: burbuja útil en conversia + 404 en marca ajena (opt-in QA)", checkAssistant);
   await runCheck("11-wa-token", "Salud de tokens de WhatsApp (whatsappTokenOk en /health/status)", checkWhatsappTokenHealth);
   await runCheck("12-despliegue", "Lo que sirve producción es lo que hay en main (version.json)", checkDeployedSha);
+  await runCheck("13-google", "«Continuar con Google»: Google acepta cada login que muestra el botón", checkGoogleLogin);
 
   // Resumen legible.
   const icon = { PASS: C.green("PASS"), FAIL: C.red("FAIL"), WARN: C.yellow("WARN"), SKIP: C.gray("SKIP") };

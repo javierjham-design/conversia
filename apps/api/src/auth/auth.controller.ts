@@ -591,8 +591,8 @@ export class AuthController {
 
   /**
    * Config pública para el botón de Google en el login (client id no es secreto). La app
-   * depende de la marca del Origin: el panel de Conversia no muestra la de TuBot (ver
-   * google-signin.ts). `?para=consola` es el login del super admin, que sigue con la de siempre.
+   * depende de la marca del Origin: el panel de Conversia usa la suya si existe y si no la de
+   * siempre (ver google-signin.ts). `?para=consola` es el login del super admin: la de siempre.
    */
   @Get("google-config")
   googleConfig(@Req() req: Request) {
