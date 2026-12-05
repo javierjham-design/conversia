@@ -19,7 +19,9 @@ const csp = [
   "img-src 'self' data: blob: https://*.gstatic.com https://*.googleusercontent.com https://*.fbcdn.net https://*.cdninstagram.com https://*.fbsbx.com https://graph.facebook.com",
   "font-src 'self' data:",
   // Next inyecta estilos/inline bootstrap; se permite inline sólo aquí
-  "style-src 'self' 'unsafe-inline'",
+  // accounts.google.com: la hoja de estilos del botón de Google (`/gsi/style`). Sin ella la CSP la
+  // bloqueaba en el login (5-dic-2026).
+  "style-src 'self' 'unsafe-inline' https://accounts.google.com",
   "script-src 'self' 'unsafe-inline' https://connect.facebook.net https://accounts.google.com https://apis.google.com",
   // Iframes de los SDK (botón de Google, diálogos de Meta)
   "frame-src 'self' https://www.facebook.com https://web.facebook.com https://staticxx.facebook.com https://accounts.google.com https://content.googleapis.com",
@@ -38,12 +40,23 @@ const securityHeaders = [
   { key: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups" },
 ];
 
+/**
+ * Las páginas con «Continuar con Google» mandan el referente como ORIGEN (solo
+ * `https://tubot.cl`, nunca la ruta ni la query). Google sirve su botón solo si el pedido dice
+ * de qué dominio viene: con el `no-referrer` del resto del sitio contestaba 400 «The given origin
+ * is not allowed for the given client ID» y el botón quedaba como un cascarón que no abre nada
+ * (medido en Chrome el 5-dic-2026, con la app de producción).
+ */
+const RUTAS_CON_GOOGLE = ["/login", "/admin/login"];
+
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false, // no revelar "X-Powered-By: Next.js"
   async headers() {
     return [
       { source: "/:path*", headers: securityHeaders },
+      // DESPUÉS de `/:path*`: si varias reglas ponen la misma cabecera, Next se queda con la ÚLTIMA.
+      ...RUTAS_CON_GOOGLE.map((source) => ({ source, headers: [{ key: "Referrer-Policy", value: "strict-origin-when-cross-origin" }] })),
       // Super Admin: no indexar / no descubrir por buscadores (capa 1 de "no descubrible";
       // el perímetro real (Cloudflare Access/IP allowlist) es pendiente — ver SUPER_ADMIN_SECURITY.md).
       { source: "/admin/:path*", headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" }] },
