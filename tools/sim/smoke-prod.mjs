@@ -316,6 +316,24 @@ async function checkHeaders() {
   const hsts = r.headers.get("strict-transport-security");
   subs.push({ ok: Boolean(hsts && /max-age=\d+/.test(hsts)), label: `HSTS: ${hsts ?? "AUSENTE"}` });
 
+  // Referente: la vitrina manda su ORIGEN (sin él, Meta no sabe de dónde viene el evento y la
+  // atribución del anuncio se degrada) y el panel no manda nada (la ruta puede ser información).
+  // Hasta el 5-dic-2026 la vitrina servía `no-referrer`: la regla de marketing iba antes de
+  // `/:path*` y en Next gana la ÚLTIMA. Nada lo notaba.
+  for (const [pagina, esperada] of [
+    ["https://conversia.cl/", "strict-origin-when-cross-origin"],
+    ["https://conversia.cl/precios", "strict-origin-when-cross-origin"],
+    ["https://app.conversia.cl/inicio", "no-referrer"],
+  ]) {
+    try {
+      const pr = await fetchT(`${pagina}?nc=${Date.now()}`, { redirect: "manual" });
+      const politica = pr.headers.get("referrer-policy");
+      subs.push({ ok: politica === esperada, label: `Referrer-Policy ${pagina}: «${politica ?? "AUSENTE"}»${politica === esperada ? "" : ` (se espera «${esperada}»)`}` });
+    } catch (e) {
+      subs.push({ ok: false, label: `Referrer-Policy ${pagina} → ERROR ${e.message}` });
+    }
+  }
+
   // immutable en un chunk estático versionado por hash.
   try {
     const chunks = extractChunks(await r.clone().text(), "https://app.conversia.cl");
@@ -635,11 +653,17 @@ async function checkDeployedSha() {
  * Google y termina en error, y nada de nuestro lado lo nota. El 5-dic-2026 la app de siempre (la
  * de TuBot) aceptaba tubot.cl, www.tubot.cl y app.tubot.cl, y rechazaba los tres de Conversia.
  *
- * Se pregunta como el navegador: qué app entrega la API a ese login, y luego el botón a Google con
- * ese login como Referer (200 = lo sirve; 403 = dominio no autorizado). Google contesta 403 a
- * TODO pedido que no parezca un navegador (con «node» de User-Agent, hasta tubot.cl daba 403),
- * por eso va el de Chrome. Y tubot.cl es el CONTROL: si ahí tampoco da 200, lo que falla es la
- * pregunta y no se afirma nada (WARN). Un login sin app no muestra el botón: tampoco se afirma.
+ * Son DOS mitades, y las dos tienen que estar:
+ * 1. Que el navegador le DIGA a Google de qué dominio viene. Lo decide la `Referrer-Policy` de la
+ *    página: con `no-referrer` Chrome pide el botón sin `Referer` y Google contesta 400 «The given
+ *    origin is not allowed». Así estuvieron los logins de TuBot y de Conversia hasta el
+ *    5-dic-2026, y esta revisión daba VERDE porque la segunda mitad pone el `Referer` a mano.
+ * 2. Que Google ACEPTE ese dominio: qué app entrega la API a ese login, y el botón pedido a Google
+ *    con ese login de `Referer` (200 = lo sirve; 403 = dominio no autorizado). Google contesta 403
+ *    a TODO pedido que no parezca un navegador (con «node» de User-Agent, hasta tubot.cl daba
+ *    403), por eso va el de Chrome. Y tubot.cl es el CONTROL: si ahí tampoco da 200, lo que falla
+ *    es la pregunta y no se afirma nada (WARN).
+ * Un login sin app no muestra el botón: no se afirma nada.
  */
 const GOOGLE_LOGINS = [
   { login: "https://app.conversia.cl/login", origen: "https://app.conversia.cl", consulta: "" },
@@ -662,6 +686,18 @@ async function checkGoogleLogin() {
       subs.push({ ok: null, label: `${login}: sin app de Google (no muestra el botón)` });
       continue;
     }
+    // 1. ¿El navegador dirá de qué dominio viene? Sin cabecera rige el default del navegador
+    //    (`strict-origin-when-cross-origin`), que sí lo dice.
+    const pagina = await fetchT(`${login}?nc=${Date.now()}`, { redirect: "manual" });
+    const politica = (pagina.headers.get("referrer-policy") ?? "").toLowerCase();
+    const callaElDominio = ["no-referrer", "same-origin"].includes(politica.split(",").pop().trim());
+    subs.push({
+      ok: !callaElDominio,
+      label: callaElDominio
+        ? `${login}: Referrer-Policy «${politica}» → el navegador NO le dice a Google de qué dominio viene: Google contesta 400 y el botón no abre nada`
+        : `${login}: Referrer-Policy «${politica || "(default del navegador)"}» → le dice a Google de qué dominio viene`,
+    });
+    // 2. ¿Google acepta ese dominio para esa app?
     const q = new URLSearchParams({ theme: "outline", size: "large", width: "320", text: "continue_with", ux_mode: "popup", client_id: clientId, iframe_id: "smoke" });
     const g = await fetchT(`https://accounts.google.com/gsi/button?${q}`, { headers: { Referer: login, "User-Agent": UA_NAVEGADOR } });
     if (control) controlOk = g.status === 200;

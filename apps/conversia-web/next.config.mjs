@@ -72,21 +72,25 @@ const securityHeaders = [
  */
 const RUTAS_DE_MARKETING_HEADERS = ["/", "/crear", "/registro", "/precios", "/barberias", "/dental", "/estetica", "/kinesiologia"];
 
+/** Las páginas con «Continuar con Google». */
+const RUTAS_CON_GOOGLE = ["/login", "/admin/login"];
+
 /**
- * En las rutas de marketing el referente se manda como ORIGEN.
+ * En estas rutas el referente se manda como ORIGEN.
  *
- * Con `no-referrer` —el default del sitio, y lo correcto para el panel— Meta recibe los eventos
- * sin saber de dónde vienen, y la atribución del anuncio se degrada. `strict-origin-when-cross-origin`
- * manda solo el origen (`https://conversia.cl`), nunca la ruta ni la query: basta para atribuir y
- * no filtra en qué página estaba la persona.
+ * `strict-origin-when-cross-origin` manda solo el origen (`https://conversia.cl`), nunca la ruta
+ * ni la query. El resto del sitio va con `no-referrer`, que es lo correcto para el panel y el
+ * mini-sitio (`/n/*`): ahí hay datos de clientes y la ruta misma puede ser información
+ * (`/conversaciones?c=<id>`). Pero dos tipos de página necesitan decir de dónde vienen:
  *
- * El panel y el mini-sitio (`/n/*`) quedan como estaban: ahí hay datos de clientes y la ruta
- * misma puede ser información (`/conversaciones?c=<id>`).
+ * - Las de MARKETING: con `no-referrer` Meta recibe los eventos sin saber de dónde vienen y la
+ *   atribución del anuncio se degrada.
+ * - Las que tienen «Continuar con Google»: Google sirve su botón solo si el pedido dice de qué
+ *   dominio viene. Con `no-referrer` contestaba 400 «The given origin is not allowed for the
+ *   given client ID» y el botón quedaba como un cascarón que no abre nada (medido en Chrome el
+ *   5-dic-2026, con la app de producción).
  */
-const marketingHeaders = [
-  ...securityHeaders.filter((h) => h.key !== "Referrer-Policy"),
-  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-];
+const referenteComoOrigen = [{ key: "Referrer-Policy", value: "strict-origin-when-cross-origin" }];
 
 const nextConfig = {
   // La regla no-restricted-imports (no importar apps/web) vive en .eslintrc.json y se
@@ -94,11 +98,13 @@ const nextConfig = {
   eslint: { ignoreDuringBuilds: true },
   async headers() {
     return [
-      // Las de marketing PRIMERO: Next aplica la primera coincidencia por clave, así que si
-      // `/:path*` fuera antes, su `Referrer-Policy: no-referrer` ganaría y la atribución del
-      // anuncio se degradaría sin que nada falle.
-      ...RUTAS_DE_MARKETING_HEADERS.map((source) => ({ source, headers: marketingHeaders })),
       { source: "/:path*", headers: securityHeaders },
+      // Las excepciones van DESPUÉS de `/:path*`: si varias reglas ponen la misma cabecera, Next
+      // se queda con la ÚLTIMA (`resHeaders[key] = value`, en resolve-routes). Hasta el 5-dic-2026
+      // iban antes, con un comentario que decía lo contrario, y producción servía `no-referrer` en
+      // TODAS las rutas: ni la atribución de los anuncios (#675) ni el botón de Google funcionaban.
+      // Lo prueba `src/lib/cabeceras-referente.test.ts` con el comparador de rutas de Next.
+      ...[...RUTAS_DE_MARKETING_HEADERS, ...RUTAS_CON_GOOGLE].map((source) => ({ source, headers: referenteComoOrigen })),
       // HTML con TTL CORTO en el CDN (hallazgo prod 17-oct-2026): las páginas estáticas
       // salían con s-maxage=31536000 y Cloudflare servía versiones VIEJAS por meses tras
       // cada deploy. Los assets /_next/static quedan fuera (van versionados por hash y
