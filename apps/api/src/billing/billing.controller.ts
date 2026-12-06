@@ -21,6 +21,8 @@ import { esLaRecargaDelCliente, explicarRecargaInvalida, recargaDelPlan, recarga
 import { cortesiaDelPlan, diasDelPeriodo, finDelPeriodo, incluidoDelPlan, planDePrepagoEnVenta, planesDePrepagoEnVenta, type UnidadPrepago } from "./plan-prepago";
 import { PREFIJO_ORDEN_SUSCRIPCION, reservarCobro } from "./cobro-en-vuelo";
 import { revisarTope, techoDelTope } from "./tope-recarga";
+import { condicionesDeCobro } from "./condiciones";
+import { readAiModelPolicy } from "../agents/model-policy";
 import { resolveConsent } from "./auto-recharge-consent";
 
 /**
@@ -753,6 +755,17 @@ export class BillingController {
     const r = await flowCollect(cfg, { customerId: customerRef, commerceOrder, subject: `${brand.paymentSubjectPrefix} · Plan ${planName} (${interval === "yearly" ? "anual" : "mensual"})`, amount, currency, urlConfirmation: `${getEnv().API_URL}/billing/webhooks/flow`, urlReturn: billingReturnUrls(org).home });
     await this.prisma.admin.paymentAttempt.updateMany({ where: { commerceOrder }, data: { providerRef: r.token ?? undefined, status: r.ok ? "pending" : "failed", reason: r.reason ?? undefined } });
     return { cobrado: true };
+  }
+
+  /**
+   * Las condiciones de cobro que se le explican al cliente en Cobros (cuánto duran los créditos,
+   * la recarga automática, la cortesía, el aviso de renovación). Salen de las MISMAS constantes
+   * que hacen cumplir esas reglas: ver `condiciones.ts`.
+   */
+  @Get("condiciones")
+  async condiciones() {
+    requireContext();
+    return condicionesDeCobro(await readAiModelPolicy());
   }
 
   /** Bolsa de mensajes del tenant: saldo, incluido y paquetes disponibles. */

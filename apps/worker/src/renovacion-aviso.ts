@@ -1,3 +1,4 @@
+import { DIAS_DE_AVISO_DE_RENOVACION } from "@conversia/agents";
 import { getAdminPrisma } from "@conversia/database";
 import { enqueueNotification } from "./notifications/queue";
 import { createDbBillingPort } from "./subscription-billing/db-port";
@@ -27,8 +28,11 @@ import { createDbBillingPort } from "./subscription-billing/db-port";
  * que nadie tenga que limpiar nada, y un reintento del mismo tick no manda dos avisos.
  */
 
-/** Con cuántos días de antelación se avisa la renovación. */
-export const DIAS_DE_AVISO_DE_RENOVACION = 10;
+/**
+ * Con cuántos días de antelación se avisa la renovación. Vive en `@conversia/agents` porque la
+ * pantalla de Cobros también lo promete; se reexporta para no cambiar a quien lo importa de acá.
+ */
+export { DIAS_DE_AVISO_DE_RENOVACION };
 
 const DIA_MS = 86_400_000;
 

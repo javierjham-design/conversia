@@ -54,6 +54,13 @@ export function diasDeVigenciaDelPlan(plan: { periodDays?: unknown } | null | un
 export const COMPRA_MESES_DE_VIGENCIA = 12;
 
 /**
+ * Con cuántos días de antelación se avisa el cobro de la RENOVACIÓN del plan. Lo cumple el
+ * worker (`renovacion-aviso.ts`) y lo promete la pantalla de Cobros: vive acá para que las dos
+ * puntas lean el mismo número (vivía solo en el worker y el panel lo tenía escrito a mano).
+ */
+export const DIAS_DE_AVISO_DE_RENOVACION = 10;
+
+/**
  * Con cuántos días de antelación un lote cuenta como «vence pronto».
  *
  * Con el cupo del plan venciendo a los 30 días, un horizonte de un mes mostraría SIEMPRE el
