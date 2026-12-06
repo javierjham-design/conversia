@@ -226,12 +226,19 @@ async function main() {
   }
   console.log(`✔ ${PLANS.length} planes conversia_* (los nuevos INACTIVOS; los ya activos no se apagan)`);
 
+  // RETIRADO el 6-dic-2026 por decisión del dueño («es un valor que ya no existe»). El
+  // catálogo v3 son tres planes, cada uno con SU recarga de 400 créditos; este sobre de $21.900
+  // quedó fuera, pero la siembra lo volvía a ENCENDER cada vez que corría (`active: true` en el
+  // `update`) y el panel se lo ofrecía a las cuentas con planes viejos justo encima de los tres
+  // planes, como si fuera la recarga del Mensual. La fila se conserva (un pago en vuelo la
+  // necesita para acreditar) pero nace APAGADA, y volver a sembrar no toca su `active`:
+  // venderlo o no es decisión del dueño, no de una siembra. Lo vigila `auditar-creditos.mjs`.
   await prisma.messagePackage.upsert({
     where: { code: "conversia-sobre-500" },
-    update: { name: "Sobre 500 créditos", credits: 500, priceClp: 21900, priceUsd: 25, active: true, order: 10, brand: "conversia" },
-    create: { code: "conversia-sobre-500", name: "Sobre 500 créditos", credits: 500, priceClp: 21900, priceUsd: 25, active: true, order: 10, brand: "conversia", type: "message" },
+    update: { name: "Sobre 500 créditos", credits: 500, priceClp: 21900, priceUsd: 25, order: 10, brand: "conversia" },
+    create: { code: "conversia-sobre-500", name: "Sobre 500 créditos", credits: 500, priceClp: 21900, priceUsd: 25, active: false, order: 10, brand: "conversia", type: "message" },
   });
-  console.log("✔ sobre de 500 créditos");
+  console.log("✔ sobre de 500 créditos (RETIRADO: no se enciende)");
 
   // V2-0 — packs de conversaciones (type "conversation"), INACTIVOS hasta el go-live V2-9.
   for (const p of CONV_PACKS) {
