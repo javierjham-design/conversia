@@ -154,12 +154,15 @@ async function main() {
     where: { brand: "conversia", type: "credit", code: { in: delCatalogo } },
     data: { active: ON },
   });
+  // Y los sobres de PLANTILLAS (`message`) también: el catálogo v3 está cerrado, y el «Sobre
+  // 500 créditos» de $21.900 sobrevivía a cada go-live porque acá solo se miraba `credit`
+  // (6-dic-2026). Los de conversaciones tienen su propio interruptor, más abajo.
   const fuera = await prisma.messagePackage.updateMany({
-    where: { brand: "conversia", type: "credit", code: { notIn: delCatalogo } },
+    where: { brand: "conversia", type: { in: ["credit", "message"] }, code: { notIn: delCatalogo } },
     data: { active: false },
   });
   console.log(`✔ packs de Créditos IA del catálogo active = ${ON} (${packs.count} fila(s): ${delCatalogo.join(", ")})`);
-  if (fuera.count > 0) console.log(`✔ ${fuera.count} pack(s) de créditos que YA NO están en el catálogo quedaron apagados`);
+  if (fuera.count > 0) console.log(`✔ ${fuera.count} pack(s) que YA NO están en el catálogo quedaron apagados`);
 
   // El modelo por conversación deja de venderse (o vuelve, en rollback). No se borra nada.
   // El rollback tiene que dejarlo EXACTAMENTE como estaba: el plan base vuelve a aparecer

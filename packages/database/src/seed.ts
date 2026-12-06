@@ -304,10 +304,17 @@ async function main() {
   // brand EXPLÍCITA (auditoría sim 250): sin ella el default del schema lo dejaba
   // como pack TuBot → el catálogo por marca lo mostraba al tenant equivocado y el
   // check de marca de buy-package se lo negaba a las orgs Conversia V1.
+  // RETIRADO el 6-dic-2026 por decisión del dueño («es un valor que ya no existe»). El
+  // catálogo v3 son tres planes, cada uno con SU recarga de 400 créditos; este sobre de $21.900
+  // quedó fuera, pero la siembra lo volvía a ENCENDER cada vez que corría (`active: true` en el
+  // `update`) y el panel se lo ofrecía a las cuentas con planes viejos justo encima de los tres
+  // planes, como si fuera la recarga del Mensual. La fila se conserva (un pago en vuelo la
+  // necesita para acreditar) pero nace APAGADA, y volver a sembrar no toca su `active`:
+  // venderlo o no es decisión del dueño, no de una siembra. Lo vigila `auditar-creditos.mjs`.
   await prisma.messagePackage.upsert({
     where: { code: "conversia-sobre-500" },
-    update: { name: "Sobre 500 créditos", credits: 500, priceClp: 21_900, priceUsd: 25, active: true, order: 10, brand: "conversia" },
-    create: { code: "conversia-sobre-500", name: "Sobre 500 créditos", credits: 500, priceClp: 21_900, priceUsd: 25, active: true, order: 10, brand: "conversia" },
+    update: { name: "Sobre 500 créditos", credits: 500, priceClp: 21_900, priceUsd: 25, order: 10, brand: "conversia" },
+    create: { code: "conversia-sobre-500", name: "Sobre 500 créditos", credits: 500, priceClp: 21_900, priceUsd: 25, active: false, order: 10, brand: "conversia" },
   });
 
   // Pesos de bolsa POR MARCA para Conversia (H2): key SEPARADA para NO cambiar los

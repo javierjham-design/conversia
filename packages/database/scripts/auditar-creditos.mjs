@@ -424,9 +424,14 @@ async function main() {
   // catálogo se le está vendiendo a alguien a un precio que el dueño ya descartó: los de la
   // primera calibración daban el crédito a $12,5–$19 contra los $59,5 aprobados. Es la
   // forma más silenciosa de perder margen, porque todo lo demás cuadra perfecto.
+  //
+  // TODOS los tipos, no solo `credit`. Mirando solo los de créditos, el «Sobre 500 créditos»
+  // ($21.900, `type: "message"`) siguió a la venta cinco días después de cerrar el catálogo v3:
+  // el panel se lo ofrecía a las cuentas con planes viejos, justo encima de los tres planes, y lo
+  // vio el dueño el 6-dic-2026 («es un valor que ya no existe»). Esta revisión no lo veía.
   const activos = await prisma.messagePackage.findMany({
-    where: { brand: "conversia", type: "credit", active: true },
-    select: { code: true, credits: true, priceClp: true },
+    where: { brand: "conversia", active: true },
+    select: { code: true, type: true, credits: true, priceClp: true },
     orderBy: { credits: "asc" },
   });
   const delCatalogo = new Set(cat.codigos);
@@ -438,15 +443,15 @@ async function main() {
     for (const p of activos) {
       const porCredito = Math.round((p.priceClp / p.credits) * 10) / 10;
       console.log(
-        `   ${delCatalogo.has(p.code) ? "✔" : "✖"} ${p.code.padEnd(22)} ${String(p.credits).padStart(6)} cr · $${n(p.priceClp)} · $${porCredito}/crédito`,
+        `   ${delCatalogo.has(p.code) ? "✔" : "✖"} ${p.code.padEnd(24)} ${p.type.padEnd(12)} ${String(p.credits).padStart(6)} u · $${n(p.priceClp)} · $${porCredito}/u`,
       );
     }
   }
   if (intrusos.length > 0) {
     problemas++;
     console.log(
-      `   ✖ ${intrusos.length} pack(s) ACTIVO(S) que no están en el catálogo: ${intrusos.map((p) => p.code).join(", ")}\n` +
-        `     Se están vendiendo a un precio que el catálogo ya no tiene. Apagalos con seed-conversia-catalog.mjs.`,
+      `   ✖ ${intrusos.length} pack(s) ACTIVO(S) que no están en el catálogo: ${intrusos.map((p) => `${p.code} (${p.type})`).join(", ")}\n` +
+        `     Se están vendiendo a un precio que el catálogo ya no tiene. Apagalos con creditos-golive.mjs o desde la consola (Paquetes).`,
     );
   }
   console.log("");

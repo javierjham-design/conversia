@@ -213,7 +213,8 @@ describe("un pack de la unidad equivocada no se puede comprar", () => {
   });
 
   it("los packs de PLANTILLAS no entran en la regla (no acreditan lotes)", async () => {
-    // El sobre de 500 plantillas se sigue vendiendo a quien sea: va a otra bolsa.
+    // Un sobre de plantillas va a otra bolsa, así que la regla de la unidad no lo toca. (El de
+    // 500 está RETIRADO desde el 6-dic-2026, pero eso lo decide `active`, no esta regla.)
     state.planFeatures = { aiCreditsWallet: true };
     const unidad = await packUnitForOrg("o1");
     expect(permitido("message", unidad)).toBe(true);
