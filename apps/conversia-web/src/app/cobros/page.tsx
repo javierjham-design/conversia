@@ -5,6 +5,7 @@ import { EncabezadoSeccion } from "@/components/EncabezadoSeccion";
 import { api } from "@/lib/api";
 import { leerRetorno, type Retorno } from "@/lib/cobros-retorno";
 import { estaEnPrueba, planesParaCambiar, planesQueSeMuestran, textoDePrueba } from "@/lib/cobros-planes";
+import { condicionesParaMostrar, fichasDePlanes, type CondicionesDeCobro } from "@/lib/cobros-ficha";
 
 /**
  * COBROS — la pantalla de dinero del cliente de Conversia (su plan, sus créditos y su
@@ -72,7 +73,9 @@ type Me = {
   paymentProvider: string;
 };
 type Pkg = { code: string; name: string; credits: number; priceClp: number; priceUsd: number; bonoPct?: number };
-type Plan = { code: string; name: string; priceClp: number; priceUsd: number; priceClpYearly: number | null; priceUsdYearly: number | null; custom: boolean; periodDays?: number | null; highlight?: boolean; isPublic?: boolean; recarga?: { code: string; name: string; credits: number; priceClp: number } | null; topeRecargaClp?: number | null; consentTexto?: string | null; consentTextVersion?: string };
+type Plan = { code: string; name: string; priceClp: number; priceUsd: number; priceClpYearly: number | null; priceUsdYearly: number | null; custom: boolean; periodDays?: number | null; highlight?: boolean; isPublic?: boolean; recarga?: { code: string; name: string; credits: number; priceClp: number } | null; topeRecargaClp?: number | null; consentTexto?: string | null; consentTextVersion?: string; features?: Record<string, unknown> | null };
+/** v3 — la recarga más barata del catálogo, si no es la del plan del cliente (la manda `/billing/wallet`). */
+type RecargaMasBarata = { code: string; name: string; credits: number; priceClp: number; planName: string };
 
 const CAT_LABEL: Record<string, string> = { utility: "Utilidad", authentication: "Autenticación", marketing: "Marketing", service: "Servicio", otro: "Otro" };
 
@@ -130,6 +133,9 @@ export default function Cobros() {
   const [s, setS] = useState<Summary | null>(null);
   const [pkgs, setPkgs] = useState<Pkg[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
+  const [recargaMasBarata, setRecargaMasBarata] = useState<RecargaMasBarata | null>(null);
+  /** Las condiciones de cobro, con los números que hace cumplir el servidor. */
+  const [condiciones, setCondiciones] = useState<CondicionesDeCobro | null>(null);
   // v3 — NO HAY SELECTOR DE CADENCIA. El catálogo de Conversia son tres planes prepagados de
   // 30, 60 y 90 días: la duración se elige eligiendo el plan, no con un interruptor aparte.
   // Un «Mensual / Anual» encima de un Trimestral era, directamente, una pregunta sin sentido.
@@ -158,8 +164,14 @@ export default function Cobros() {
     if (m) setMe(m);
     await Promise.all([
       api<Summary>("/billing/wallet/summary").then(setS).catch(() => {}),
-      api<{ packages: Pkg[] }>("/billing/wallet").then((r) => setPkgs(r.packages)).catch(() => {}),
+      api<{ packages: Pkg[]; recargaMasBarata?: RecargaMasBarata | null }>("/billing/wallet")
+        .then((r) => {
+          setPkgs(r.packages);
+          setRecargaMasBarata(r.recargaMasBarata ?? null);
+        })
+        .catch(() => {}),
       api<Plan[]>("/billing/plans").then(setPlans).catch(() => {}),
+      api<CondicionesDeCobro>("/billing/condiciones").then(setCondiciones).catch(() => {}),
     ]);
   }, []);
 
@@ -205,6 +217,14 @@ export default function Cobros() {
    */
   const [elegidoCode, setElegidoCode] = useState<string | null>(null);
   const elegido = planesVisibles.find((p) => p.code === elegidoCode && p.code !== me?.plan?.code && !p.custom) ?? null;
+  /**
+   * Lo que dice cada tarjeta de plan: créditos incluidos, vigencia, SU recarga (el precio cambia
+   * con el plan) y el ahorro, con el mismo cálculo que la página pública. Solo en pesos: las
+   * cifras de la recarga son en CLP (se cobra con Flow).
+   */
+  const fichas = currency === "CLP" ? fichasDePlanes(planesVisibles) : {};
+  const fichaElegido = elegido ? fichas[elegido.code] : undefined;
+  const condicionesLista = condicionesParaMostrar(condiciones, planesVisibles.filter((p) => p.isPublic !== false && !p.custom));
   /** Hay una operación de tarjeta en vuelo (abriendo Flow o confirmando el retorno). */
   const tarjetaEnCurso = busy === "card" || !!busy?.startsWith("card:");
 
@@ -424,6 +444,7 @@ export default function Cobros() {
             // En la prueba la recarga automática se elige al contratar (junto al botón de pago).
             ...(conFlow && !enPrueba ? [{ id: "recarga", label: "Recarga automática" }] : []),
             ...(conFlow ? [{ id: "pago", label: "Método de pago" }] : []),
+            ...(condicionesLista.length ? [{ id: "condiciones", label: "Condiciones" }] : []),
           ]}
         />
 
@@ -525,7 +546,14 @@ export default function Cobros() {
         {/* Comprar créditos */}
         {pkgs.length ? (
           <>
-            <h2 className="display" id="comprar" style={{ fontSize: 18, margin: "22px 0 12px" }} data-copilot="comprar-creditos">Comprar créditos</h2>
+            <h2 className="display" id="comprar" style={{ fontSize: 18, margin: "22px 0 4px" }} data-copilot="comprar-creditos">Comprar créditos</h2>
+            {/* La recarga es la de SU plan, y el precio cambia con el plan: dicho, no supuesto. */}
+            <p className="text-dim" style={{ fontSize: 13, margin: "0 0 12px" }}>
+              {s?.unit === "credit" ? "Esta es la recarga de tu plan: su precio depende del plan que tengas." : "Saldo adicional para tu cuenta."}
+              {recargaMasBarata && currency === "CLP" ? (
+                <> Con el plan {recargaMasBarata.planName} la recarga de {recargaMasBarata.credits.toLocaleString("es-CL")} créditos cuesta {money(recargaMasBarata.priceClp, 0)}.</>
+              ) : null}
+            </p>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 12 }}>
               {pkgs.map((p) => (
                 <div key={p.code} className="card" style={{ padding: 18, display: "flex", flexDirection: "column" }}>
@@ -537,7 +565,10 @@ export default function Cobros() {
                   {(p.bonoPct ?? 0) > 0 ? (
                     <p style={{ fontSize: 12, fontWeight: 700, color: "var(--ok-txt)", margin: "2px 0 0" }}>+{p.bonoPct}% de créditos extra</p>
                   ) : null}
-                  <p className="text-dim" style={{ fontSize: 12, margin: "0 0 12px" }}>créditos · {money(p.priceClp, p.priceUsd)} · IVA incluido</p>
+                  <p className="text-dim" style={{ fontSize: 12, margin: "0 0 12px" }}>
+                    créditos · {money(p.priceClp, p.priceUsd)} · IVA incluido
+                    {s?.unit === "credit" && condiciones ? ` · duran ${condiciones.mesesDeLoComprado} meses` : ""}
+                  </p>
                   <button className="btn-accent" onClick={() => buyPackage(p.code)} disabled={busy === "pkg:" + p.code} style={{ marginTop: "auto", opacity: busy === "pkg:" + p.code ? 0.6 : 1 }}>
                     {busy === "pkg:" + p.code ? "Abriendo pago…" : "Comprar"}
                   </button>
@@ -567,6 +598,8 @@ export default function Cobros() {
                 // El destacado del catálogo (`highlight`, hoy el Trimestral) se ve: la API lo
                 // marcaba y la pantalla lo ignoraba.
                 const destacado = Boolean(p.highlight) && !current;
+                const ficha = p.custom ? undefined : fichas[p.code];
+                const ventaja = ficha ? [ficha.porMes, ficha.ahorro].filter(Boolean).join(" · ") : "";
                 return (
                   <div
                     key={p.code}
@@ -587,8 +620,24 @@ export default function Cobros() {
                       {destacado ? <span style={{ fontSize: 11, fontWeight: 700, color: "var(--acc-ink)", background: "var(--acc)", borderRadius: 999, padding: "2px 8px" }}>Más conveniente</span> : null}
                     </div>
                     <p className="display" style={{ margin: "8px 0 0", fontSize: 24 }}>{p.custom ? "A medida" : price != null && price > 0 ? money(p.priceClp === 0 ? 0 : price, price) : "—"}</p>
-                    <p className="text-dim" style={{ fontSize: 12, margin: "2px 0 14px" }}>{p.custom ? "según tu caso" : duracionDelPlan(p)}</p>
-                    <div style={{ marginTop: "auto" }}>
+                    <p className="text-dim" style={{ fontSize: 12, margin: "2px 0 0" }}>{p.custom ? "según tu caso" : ficha ? ficha.duracion : duracionDelPlan(p)}</p>
+                    {ventaja ? (
+                      <p style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ok-txt)", margin: "4px 0 0" }}>{ventaja.charAt(0).toUpperCase() + ventaja.slice(1)}</p>
+                    ) : null}
+                    {/* LO QUE INCLUYE. Antes la tarjeta decía nombre, precio y «por 30 días»: ni
+                        los créditos, ni cuánto dura cada uno, ni el precio de SU recarga, que es
+                        distinto en cada plan (6-dic-2026). */}
+                    {ficha ? (
+                      <ul data-cobros-ficha={p.code} style={{ listStyle: "none", padding: 0, margin: "12px 0 0", display: "grid", gap: 7, fontSize: 13, lineHeight: 1.4 }}>
+                        {ficha.lineas.map((linea) => (
+                          <li key={linea} style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+                            <span aria-hidden style={{ color: "var(--acc-txt)", fontWeight: 700, flexShrink: 0 }}>✓</span>
+                            <span>{linea}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    <div style={{ marginTop: "auto", paddingTop: 16 }}>
                       {current ? (
                         <button disabled className="btn-accent" style={{ width: "100%", opacity: 0.5, cursor: "default" }}>Tu plan</button>
                       ) : p.custom ? (
@@ -623,6 +672,11 @@ export default function Cobros() {
                 <p style={{ margin: "0 0 12px", fontSize: 14.5 }}>
                   Vas a contratar el plan <b>{elegido.name}</b>: <b>{money(elegido.priceClp, elegido.priceUsd)}</b> {duracionDelPlan(elegido)}.
                 </p>
+                {fichaElegido ? (
+                  <p className="text-dim" style={{ margin: "-6px 0 12px", fontSize: 13 }} data-cobros-contratar-incluye>
+                    {fichaElegido.resumen}
+                  </p>
+                ) : null}
                 {elegido.consentTexto ? (
                   <label style={{ display: "flex", gap: 10, alignItems: "flex-start", fontSize: 13, cursor: "pointer", margin: "0 0 14px", minHeight: 40 }}>
                     <input
@@ -804,6 +858,27 @@ export default function Cobros() {
                 ) : null}
               </>
             )}
+          </div>
+        ) : null}
+
+        {/* LAS CONDICIONES, a la vista y no escondidas en pestañas: lo que el cliente necesita
+            saber antes de pagar (cuánto duran los créditos, qué pasa si se acaban, la recarga
+            automática, la renovación, lo que cobra Meta). Los números los manda el servidor. */}
+        {condicionesLista.length ? (
+          <div className="card" id="condiciones" data-copilot="cobros-condiciones" style={{ padding: 22, marginTop: 24 }}>
+            <h2 className="display" style={{ fontSize: 18, margin: "0 0 4px" }}>Condiciones</h2>
+            <p className="text-dim" style={{ fontSize: 13, margin: "0 0 14px" }}>Cómo funcionan tus créditos, las recargas y la renovación de tu plan.</p>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "14px 22px" }}>
+              {condicionesLista.map((x) => (
+                <div key={x.id} data-cobros-condicion={x.id}>
+                  <p style={{ margin: 0, fontWeight: 700, fontSize: 14 }}>{x.titulo}</p>
+                  <p className="text-dim" style={{ margin: "4px 0 0", fontSize: 13, lineHeight: 1.55 }}>{x.texto}</p>
+                </div>
+              ))}
+            </div>
+            <p className="text-dim" style={{ fontSize: 12.5, margin: "16px 0 0" }}>
+              Las condiciones completas están en los <a href="/legal/terminos">Términos del servicio</a>.
+            </p>
           </div>
         ) : null}
       </main>
