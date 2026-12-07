@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { leerCatalogo, multicanalAprobado } from "@/lib/precios-servidor";
-import { CREDITOS_POR_RESPUESTA } from "@/lib/calculadora-costo";
 import { clp, derivarPrecios, porMesQueSePuedeAnunciar } from "@/lib/precios-nucleo";
 import { Cabecera } from "@/components/publico/Cabecera";
 import { Pie } from "@/components/publico/Pie";
@@ -117,12 +116,9 @@ export default async function Precios() {
             <div className="lp-price-grid">
               {planes.map((plan) => {
                 const ahorro = plan.ahorroVsMensual;
-                // Respuestas al día, hacia abajo: es la cifra que el dueño compara con su día, y
-                // los créditos al día no le dicen nada a quien no sabe qué es un crédito.
-                const alDia =
-                  plan.creditos != null && plan.periodDays > 0
-                    ? Math.floor(plan.creditos / CREDITOS_POR_RESPUESTA / plan.periodDays)
-                    : null;
+                // Sin «≈ N respuestas» ni «≈ N al día» (dueño, 7-dic-2026): cuánto rinde un crédito
+                // varía mucho según lo que responda el asistente, así que esa cifra es ambigua. La
+                // tarjeta dice lo exacto —créditos, días y precio—; para estimar está la calculadora.
                 return (
                   <div key={plan.code} className={plan.destacado ? "lp-price card lp-price-feat" : "lp-price card"}>
                     {/* Las TRES tarjetas llevan cartel. Con cartel en una sola, los títulos
@@ -154,19 +150,12 @@ export default async function Precios() {
                     <ul className="lp-check lp-check-texto">
                       <li>
                         <b>{plan.creditos?.toLocaleString("es-CL")}</b> créditos incluidos
-                        {plan.respuestas ? (
-                          <>
-                            {" "}
-                            · ≈ {plan.respuestas.toLocaleString("es-CL")} respuestas de tu asistente
-                          </>
-                        ) : null}
                       </li>
                       <li>
                         Clientes y contactos <b>sin límite</b>: solo gasta lo que responde la IA
                       </li>
                       <li>
                         Válidos los {plan.periodDays} días del período
-                        {alDia ? <> (≈ {alDia.toLocaleString("es-CL")} respuestas al día)</> : null}
                       </li>
                       {plan.recarga ? (
                         <li>
@@ -247,16 +236,12 @@ export default async function Precios() {
                 .filter((x) => x.recarga)
                 .map((x) => {
                   const rec = x.recarga!;
-                  // `resp()` puede dar 0 con un catálogo raro, y dividir por eso imprimiría
-                  // "Infinity pesos por respuesta" en la página de precios.
-                  const respuestas = p.resp(rec.credits);
                   return (
                     <div key={x.code} className={x.destacado ? "lp-recarga card lp-price-feat" : "lp-recarga card"}>
                       <p className="lp-recarga-plan">Plan {x.name}</p>
                       <p className="lp-recarga-precio display">{clp(rec.priceClp)}</p>
                       <p className="lp-recarga-det">
                         por {rec.credits.toLocaleString("es-CL")} créditos
-                        {respuestas > 0 ? <> · {clp(rec.priceClp / respuestas)} por respuesta</> : null}
                       </p>
                     </div>
                   );

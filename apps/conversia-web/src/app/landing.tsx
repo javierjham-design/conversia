@@ -33,7 +33,7 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
   // `inicial` es el catálogo que ya leyó el servidor, así que el precio sale en el HTML y no
   // un instante después. `basePrice` es `null` cuando NO se pudo confirmar: en ese caso no se
   // muestra ningún precio (ver `precios-nucleo.ts`).
-  const { esCreditos, unidad, basePrice, baseName, baseIncluded, pruebaGratis, porConversacion, packs, planes, resp, aprox, destacado } = usarPrecios(inicial);
+  const { esCreditos, unidad, basePrice, baseName, baseIncluded, pruebaGratis, porConversacion, packs, planes, destacado } = usarPrecios(inicial);
   // El mes a mes: el plan de período más corto que no es el destacado (el Mensual en v3).
   const mesAMes = [...planes].filter((x) => x.code !== destacado?.code).sort((a, b) => a.periodDays - b.periodDays)[0] ?? null;
 
@@ -206,7 +206,7 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
             <span className="lp-price-tag lp-price-tag-free"><Gift size={14} /> Para empezar</span>
             <h3 className="display">Gratis</h3>
             <p className="lp-price-amount display">{pruebaGratis} <span>{unidad}</span></p>
-            {esCreditos ? <p className="lp-price-note">≈ {resp(pruebaGratis).toLocaleString("es-CL")} respuestas de tu asistente, sin límite de clientes.</p> : null}
+            {esCreditos ? <p className="lp-price-note">Créditos de regalo para tu asistente, sin límite de clientes.</p> : null}
             <p className="lp-price-note">Sin tarjeta. Pruébalo con clientes reales.</p>
             <ul className="lp-check">
               <li><Check size={15} /> Tu asistente completo</li>
@@ -228,7 +228,7 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
               </p>
               <ul className="lp-check">
                 {destacado.creditos ? (
-                  <li><Check size={15} /> {destacado.creditos.toLocaleString("es-CL")} créditos · ≈ {(destacado.respuestas ?? 0).toLocaleString("es-CL")} respuestas</li>
+                  <li><Check size={15} /> {destacado.creditos.toLocaleString("es-CL")} créditos incluidos</li>
                 ) : null}
                 <li><Check size={15} /> Clientes y contactos sin límite</li>
                 <li><Check size={15} /> Te avisamos antes de que se acabe el saldo</li>
@@ -242,7 +242,7 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
               <h3 className="display">{baseName ?? "El plan"}</h3>
               {basePrice ? <p className="lp-price-amount display">{basePrice}<span>/mes</span></p> : <p className="lp-price-amount display lp-price-sin-dato">Consulta el precio</p>}
               {baseIncluded !== null ? (
-                <p className="lp-price-note">{baseIncluded.toLocaleString("es-CL")} {unidad} {esCreditos ? "incluidos" : "incluidas"} al mes{aprox(baseIncluded)}{esCreditos ? " · IVA incluido" : ""}.</p>
+                <p className="lp-price-note">{baseIncluded.toLocaleString("es-CL")} {unidad} {esCreditos ? "incluidos" : "incluidas"} al mes{esCreditos ? " · IVA incluido" : ""}.</p>
               ) : (
                 <p className="lp-price-note">Escríbenos y te confirmamos el plan vigente.</p>
               )}
@@ -263,7 +263,7 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
               <p className="lp-price-note">Sin compromiso más largo{esCreditos ? " · IVA incluido" : ""}.</p>
               <ul className="lp-check">
                 {mesAMes.creditos ? (
-                  <li><Check size={15} /> {mesAMes.creditos.toLocaleString("es-CL")} créditos · ≈ {(mesAMes.respuestas ?? 0).toLocaleString("es-CL")} respuestas</li>
+                  <li><Check size={15} /> {mesAMes.creditos.toLocaleString("es-CL")} créditos incluidos</li>
                 ) : null}
                 <li><Check size={15} /> Clientes y contactos sin límite</li>
                 <li><Check size={15} /> Sin contrato: lo cancelas cuando quieras</li>
@@ -297,7 +297,7 @@ export function Landing({ inicial, multicanal = false }: { inicial: CatalogoInic
       <section className="lp-section" id="faq">
         <SectionHead eyebrow="Preguntas frecuentes" title={<>Lo que todos <span className="display-italic lp-accent">se preguntan</span></>} />
         <div className="lp-faq">
-          {faqs({ esCreditos, pruebaGratis, resp, unidad, porConversacion }).map((f, i) => (
+          {faqs({ esCreditos, pruebaGratis, unidad, porConversacion }).map((f, i) => (
             <div key={i} className={faq === i ? "lp-faq-item open" : "lp-faq-item"}>
               <button onClick={() => setFaq(faq === i ? null : i)} aria-expanded={faq === i}>
                 <span>{f.q}</span><ChevronDown size={18} />
@@ -374,22 +374,24 @@ function BuilderMock() {
 
 /**
  * Preguntas frecuentes. Es una FUNCIÓN y no una constante porque dos de las respuestas
- * dicen cifras: los créditos de regalo de la prueba y su equivalencia en respuestas.
+ * dicen cifras: los créditos de regalo de la prueba. (Su «equivalencia en respuestas» se sacó
+ * el 7-dic-2026: el dueño la considera ambigua —cuánto rinde un crédito varía mucho según lo
+ * que responda el asistente—; se dicen créditos, días y precio, nunca «≈ N respuestas».)
  * Mientras fue constante decía "30 conversaciones gratis" —el regalo del modelo viejo—
  * aunque la cuenta nueva reciba 200 créditos: una cifra equivocada en la pregunta que lee
  * justo quien está decidiendo si probar.
  */
-function faqs(ctx: { esCreditos: boolean; pruebaGratis: number; resp: (c: number) => number; unidad: string; porConversacion: number }) {
-  const { esCreditos, pruebaGratis, resp } = ctx;
+function faqs(ctx: { esCreditos: boolean; pruebaGratis: number; unidad: string; porConversacion: number }) {
+  const { esCreditos, pruebaGratis } = ctx;
   const regalo = esCreditos
-    ? `${pruebaGratis.toLocaleString("es-CL")} créditos gratis (≈ ${resp(pruebaGratis).toLocaleString("es-CL")} respuestas de tu asistente)`
+    ? `${pruebaGratis.toLocaleString("es-CL")} créditos gratis`
     : `${pruebaGratis} conversaciones gratis`;
   return [
     // M0 — se cayó "es la forma más justa y predecible de cobrar" (opinión disfrazada de
     // hecho) y la respuesta sigue al modelo activo: con Créditos IA la unidad de cobro ya no
     // es la conversación, así que explicarla como la unidad sería falso.
     esCreditos
-      ? { q: "¿Qué me cuesta atender a un cliente?", a: `Solo pagas los mensajes que responde tu asistente: una respuesta normal es 1 crédito, y las que consultan la agenda o arman un cobro usan un poco más. No hay límite de clientes ni de contactos, y lo que la IA no responde no gasta nada: si alguien te escribe y no sigue, o no contesta tu campaña, no te cuesta. ${pruebaGratis.toLocaleString("es-CL")} créditos son unas ${resp(pruebaGratis).toLocaleString("es-CL")} respuestas.` }
+      ? { q: "¿Qué me cuesta atender a un cliente?", a: `Solo pagas los mensajes que responde tu asistente: una respuesta normal es 1 crédito, y las que consultan la agenda o arman un cobro usan un poco más. No hay límite de clientes ni de contactos, y lo que la IA no responde no gasta nada: si alguien te escribe y no sigue, o no contesta tu campaña, no te cuesta.` }
       : { q: "¿Qué cuenta como una “conversación”?", a: "Toda la atención a un mismo cliente dentro de una ventana de 24 horas, sin importar cuántos mensajes se intercambien." },
     { q: "¿Necesito tarjeta para probar?", a: `No. Creas tu asistente y tienes ${regalo} para probarlo con clientes reales. La tarjeta se pide al activar un plan, no para probar.` },
     { q: "¿Cómo se paga?", a: "El plan y las recargas se cobran con Flow. Para el cobro automático necesitas una tarjeta de CRÉDITO: las de débito y prepago (incluida Redcompra) no permiten cargos automáticos, y con ellas se paga con un link cada vez." },

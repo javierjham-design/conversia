@@ -1,5 +1,12 @@
+import type { Metadata } from "next";
 import { leerCatalogo, multicanalAprobado } from "@/lib/precios-servidor";
 import { Landing } from "./landing";
+
+/** El título de la pestaña y del resultado de Google: «Conversia» a secas no decía qué es. */
+export const metadata: Metadata = {
+  title: "Conversia — Tu negocio atendido en WhatsApp con IA",
+  description: "Un asistente con IA que responde, agenda y cotiza por WhatsApp las 24 horas. Se arma solo en minutos. Pruébalo gratis, sin tarjeta.",
+};
 
 /**
  * Portada — componente de SERVIDOR, y lo único que hace es leer el catálogo activo antes de

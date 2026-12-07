@@ -226,3 +226,46 @@ test.describe("el tema con el que nace la vitrina", () => {
     }
   });
 });
+
+test.describe("los precios dicen créditos, días y precio — nunca «≈ N respuestas» (dueño, 7-dic-2026)", () => {
+  // El dueño sacó esas equivalencias: cuánto rinde un crédito varía mucho según lo que responda
+  // el asistente, y en una página pública se leen como una promesa. Se mira la SALIDA dibujada
+  // (no el código): así no engaña un comentario que las mencione.
+  //
+  // Sin API (como en CI) la portada cae al modelo viejo y NO dibuja la rama de créditos, que es
+  // donde vivían las equivalencias: la prueba salía verde sin mirar nada. Por eso se le sirve el
+  // catálogo v3 de producción a las llamadas del navegador.
+  const prohibido = /≈|respuestas? de tu asistente|por respuesta|respuestas al día/i;
+  const feats = (incluidos: number) => ({ aiCreditsWallet: true, aiCreditsIncluded: incluidos, v2SelfServe: true });
+  const rec = (plan: string, priceClp: number) => ({ code: `conversia-rec-${plan}`, name: `Recarga 400 créditos · ${plan}`, credits: 400, priceClp, priceUsd: 0 });
+  const PLANES = [
+    { code: "conversia_creditos_base", name: "Mensual", priceClp: 34_990, priceUsd: 37, interval: "monthly", periodDays: 30, highlight: false, order: 11, features: feats(400), recarga: rec("mensual", 34_990) },
+    { code: "conversia_creditos_bimestral", name: "Bimestral", priceClp: 69_990, priceUsd: 74, interval: "monthly", periodDays: 60, highlight: false, order: 12, features: feats(800), recarga: rec("bimestral", 34_990) },
+    { code: "conversia_creditos_trimestral", name: "Trimestral", priceClp: 74_990, priceUsd: 79, interval: "monthly", periodDays: 90, highlight: true, order: 13, features: feats(1_200), recarga: rec("trimestral", 24_990) },
+  ];
+  const PACKS = PLANES.map((p) => ({ ...p.recarga, unit: "credit", planCode: p.code, creditosPorConversacion: 4.5 }));
+  test.beforeEach(async ({ page }) => {
+    await page.route("**/public/plans*", (r) => r.fulfill({ json: PLANES, headers: { "access-control-allow-origin": "*" } }));
+    await page.route("**/public/conversation-packs*", (r) => r.fulfill({ json: PACKS, headers: { "access-control-allow-origin": "*" } }));
+  });
+
+  test("la portada: tarjetas de precio y preguntas", async ({ page }) => {
+    await page.goto("/");
+    // Primero, que de verdad esté dibujando el modelo de CRÉDITOS (si no, no prueba nada).
+    await expect(page.locator(".lp-price-grid")).toContainText("1.200 créditos");
+    const tarjetas = page.locator(".lp-price-grid");
+    await expect(tarjetas).toBeVisible();
+    expect(await tarjetas.innerText()).not.toMatch(prohibido);
+    expect(await page.locator("body").innerText()).not.toMatch(/≈/);
+  });
+
+  test("/precios: tarjetas y recargas (si hay catálogo)", async ({ page }) => {
+    await page.goto("/precios");
+    // `/precios` lee el catálogo EN EL SERVIDOR (no hay llamada del navegador que servirle): sin
+    // API muestra su aviso y no hay tarjetas que mirar. La rama de créditos la cubre la portada.
+    test.skip((await page.locator(".lp-price").count()) === 0, "sin catálogo en este entorno: lo cubre la prueba de la portada");
+    for (const sel of [".lp-price", ".lp-recarga"]) {
+      for (const t of await page.locator(sel).allInnerTexts()) expect(t, sel).not.toMatch(prohibido);
+    }
+  });
+});
