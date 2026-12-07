@@ -120,7 +120,9 @@ async function registrar(etiqueta) {
   const r = await api("/auth/register", {
     method: "POST",
     origin: ORIGIN_CV,
-    body: { email, password: PASSWORD, name: "Dueño Ensayo", organizationName: `Ensayo ${etiqueta} ${stamp}`, country: "CL", vertical: "barberia" },
+    // M3.3 — Conversia exige celular y el permiso de WhatsApp (igual que `registerAccount` de
+    // las jornadas del dueño); sin ellos el registro responde 400 y el ensayo no pasa del paso 1.
+    body: { email, password: PASSWORD, name: "Dueño Ensayo", organizationName: `Ensayo ${etiqueta} ${stamp}`, country: "CL", vertical: "barberia", phone: "+56912345678", whatsappConsent: true },
   });
   if (!r.ok) throw new Error(`register falló: ${r.status} ${r.txt.slice(0, 300)}`);
   return { token: r.json.token, organizationId: r.json.organizationId, email };
