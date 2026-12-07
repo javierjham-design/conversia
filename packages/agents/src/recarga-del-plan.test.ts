@@ -4,6 +4,7 @@ import {
   esLaRecargaDelCliente,
   explicarRecargaInvalida,
   normalizarRecarga,
+  planHabilitaRecarga,
   textoDeConsentimiento,
   VERSION_TEXTO_CONSENTIMIENTO,
   type FilaDeRecarga,
@@ -172,5 +173,30 @@ describe("el texto que el cliente acepta al activar la recarga automática", () 
 
   it("la versión del texto cambió con la redacción (quien aceptó la anterior aceptó OTRO texto)", () => {
     expect(VERSION_TEXTO_CONSENTIMIENTO).not.toBe("v3-2026-11");
+  });
+});
+
+describe("planHabilitaRecarga — la recarga solo con el plan contratado Y vigente (dueño, 7-dic)", () => {
+  const hoy = new Date("2026-12-07T12:00:00Z");
+  const en = (dias: number) => new Date(hoy.getTime() + dias * 86_400_000);
+
+  it.each([
+    ["plan activo que cubre hoy", { status: "ACTIVE", periodEnd: en(20) }, true],
+    ["plan activo sin fecha de fin (nada que vencer)", { status: "ACTIVE", periodEnd: null }, true],
+    ["la fecha llega como texto ISO (JSON)", { status: "ACTIVE", periodEnd: en(5).toISOString() }, true],
+    ["EL DEFECTO: plan ACTIVE con el período VENCIDO", { status: "ACTIVE", periodEnd: en(-1) }, false],
+    ["vence justo ahora: ya no cubre", { status: "ACTIVE", periodEnd: hoy }, false],
+    ["pago atrasado", { status: "PAST_DUE", periodEnd: en(20) }, false],
+    ["suspendida", { status: "SUSPENDED", periodEnd: en(20) }, false],
+    ["cancelada", { status: "CANCELLED", periodEnd: en(20) }, false],
+    ["fecha ilegible", { status: "ACTIVE", periodEnd: "no-es-fecha" }, false],
+    ["sin suscripción", null, false],
+  ] as const)("%s → %s", (_caso, sub, esperado) => {
+    expect(planHabilitaRecarga(sub as never, hoy)).toBe(esperado);
+  });
+
+  it("el mensaje al rechazar la compra le dice qué hacer si su plan venció", () => {
+    expect(explicarRecargaInvalida("sin_plan", null)).toMatch(/plan vigente/);
+    expect(explicarRecargaInvalida("sin_plan", null)).toMatch(/venció, renuévalo/);
   });
 });

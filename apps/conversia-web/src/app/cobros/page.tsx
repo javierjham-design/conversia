@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { EncabezadoSeccion } from "@/components/EncabezadoSeccion";
 import { api } from "@/lib/api";
-import { leerRetorno, type Retorno } from "@/lib/cobros-retorno";
+import { leerRetorno, pagoConfirmado, type FacturaReciente, type Retorno } from "@/lib/cobros-retorno";
 import { estaEnPrueba, planesParaCambiar, planesQueSeMuestran, textoDePrueba } from "@/lib/cobros-planes";
 import { condicionesParaMostrar, fichasDePlanes, type CondicionesDeCobro } from "@/lib/cobros-ficha";
 
@@ -175,6 +175,42 @@ export default function Cobros() {
     ]);
   }, []);
 
+  /**
+   * Al volver de pagar, espera la confirmación de la pasarela y refresca la pantalla sola: el
+   * plan pasa a activo y aparece el botón de recarga de SU plan sin que el cliente tenga que
+   * recargar (dueño, 7-dic-2026). Cada 4 s, hasta ~1 minuto; la regla está en `pagoConfirmado`.
+   */
+  const montada = useRef(true);
+  useEffect(() => {
+    // Se vuelve a poner en true al montar: en desarrollo React monta, desmonta y vuelve a montar.
+    montada.current = true;
+    return () => {
+      montada.current = false;
+    };
+  }, []);
+  async function esperarConfirmacion() {
+    const ultimaFactura = () =>
+      api<{ invoices?: FacturaReciente[] }>("/billing/me")
+        .then((m) => m.invoices?.[0] ?? null)
+        .catch(() => null);
+    const alVolver = await ultimaFactura();
+    for (let intento = 0; intento <= 15 && montada.current; intento++) {
+      if (intento > 0) await new Promise((r) => setTimeout(r, 4000));
+      const ahora = intento === 0 ? alVolver : await ultimaFactura();
+      if (pagoConfirmado(alVolver, ahora)) {
+        await load();
+        if (montada.current) setAviso({ kind: "ok", text: "Pago recibido y confirmado: tu plan y tus créditos ya están activos." });
+        return;
+      }
+    }
+    if (montada.current) {
+      setAviso({
+        kind: "warn",
+        text: "Pago recibido, pero la pasarela todavía no nos lo confirma. Si el cobro se hizo, se activa solo: vuelve a abrir esta pantalla en unos minutos.",
+      });
+    }
+  }
+
   // ───────────── Retorno de la pasarela (una sola vez por carga) ─────────────
   const retornoLeido = useRef(false);
   useEffect(() => {
@@ -192,6 +228,7 @@ export default function Cobros() {
         kind: "ok",
         text: "Pago recibido. Lo estamos confirmando con la pasarela: tu plan y tus créditos quedan activos en cuanto nos lo confirme (suele ser cuestión de segundos).",
       });
+      void esperarConfirmacion();
     } else {
       setAviso({ kind: "warn", text: "Cancelaste el pago, así que no te cobramos nada. Puedes volver a intentarlo cuando quieras." });
     }
