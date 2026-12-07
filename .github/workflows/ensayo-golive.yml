@@ -31,6 +31,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
 
+      # Los scripts del dueño (`creditos-golive.mjs` y compañía) corren desde el HOST, no dentro
+      # del contenedor: sin el cliente generado, `@prisma/client` es un esqueleto sin
+      # `PrismaClient` y el ensayo se cae en el paso 0. Lo cazó la primera corrida en Actions.
+      - name: Generar el cliente de Prisma (los scripts corren desde el host)
+        run: pnpm --filter @conversia/database db:generate
+
       - name: Levantar el stack de simulación
         run: pnpm sim:up
 

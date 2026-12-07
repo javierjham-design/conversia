@@ -17,6 +17,8 @@
  * la pantalla y otra en el cobro. Acá está la regla, PURA; cada app le pone su consulta.
  */
 
+import { ESTADOS_DE_SUSCRIPCION_VIVA } from "./vigencia.js";
+
 /** Lo que se necesita saber de una recarga para venderla y cobrarla. */
 export interface Recarga {
   code: string;
@@ -70,6 +72,32 @@ export function elegirRecarga(planCode: string | null | undefined, filas: FilaDe
 }
 
 /**
+ * ¿EL PLAN DE ESTA SUSCRIPCIÓN HABILITA LA RECARGA HOY? PURA.
+ *
+ * El dueño (7-dic-2026): «cuando se contrate el plan y esté habilitado, se le debe habilitar el
+ * botón de recarga con el monto de su plan». Habilitado son DOS condiciones, y antes solo se
+ * miraba la primera:
+ *   1. la suscripción está viva (ACTIVE o TRIALING), y
+ *   2. el período pagado CUBRE HOY.
+ *
+ * Un plan prepagado que no se renovó queda ACTIVE con el período vencido (en producción hay
+ * cuentas así), y con el período vencido el asistente deja de responder (`evaluarVigencia`).
+ * Ofrecerle la recarga ahí es venderle créditos que su asistente no puede gastar, y la recarga
+ * automática se los cobraría sola. Lo que le corresponde es renovar el plan.
+ *
+ * Sin fecha de fin no hay nada que vencer: cuenta como vigente, igual que en `evaluarVigencia`.
+ */
+export function planHabilitaRecarga(
+  sub: { status?: string | null; periodEnd?: Date | string | null } | null | undefined,
+  ahora: Date = new Date(),
+): boolean {
+  if (!sub?.status || !(ESTADOS_DE_SUSCRIPCION_VIVA as readonly string[]).includes(sub.status)) return false;
+  if (sub.periodEnd == null) return true;
+  const fin = new Date(sub.periodEnd).getTime();
+  return Number.isFinite(fin) && fin > ahora.getTime();
+}
+
+/**
  * ¿Es ésta la recarga de este cliente? PURA. Es la pregunta que hacen la compra y el webhook.
  *
  * Se compara el CÓDIGO y también el MONTO: un código correcto con un monto distinto del vigente
@@ -95,7 +123,7 @@ export function explicarRecargaInvalida(
   recarga: Recarga | null,
 ): string {
   if (motivo === "sin_plan") {
-    return "Para recargar créditos necesitas un plan contratado. Mientras estés en la prueba, los créditos de regalo no se recargan: elige un plan en Cobros.";
+    return "Para recargar créditos necesitas un plan vigente. Si estás en la prueba, elige un plan en Cobros; si tu plan venció, renuévalo ahí mismo y la recarga vuelve a aparecer.";
   }
   if (motivo === "otro_plan") {
     return recarga

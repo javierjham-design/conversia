@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { leerRetorno } from "./cobros-retorno";
+import { leerRetorno, pagoConfirmado } from "./cobros-retorno";
 
 /**
  * Lectura del retorno de la pasarela en /cobros. Los URLs los arma la API por marca
@@ -41,5 +41,29 @@ describe("leerRetorno", () => {
     expect(leerRetorno("?pago=rechazado")).toBeNull();
     expect(leerRetorno("?card=0")).toBeNull();
     expect(leerRetorno("?paid=0")).toBeNull();
+  });
+});
+
+describe("pagoConfirmado — el botón de recarga aparece solo al confirmarse el pago (dueño, 7-dic)", () => {
+  const ahora = new Date("2026-12-07T15:00:00Z");
+  const hace = (min: number) => ({ id: `f-${min}`, createdAt: new Date(ahora.getTime() - min * 60_000).toISOString() });
+
+  it("sin ninguna factura todavía → esperar", () => {
+    expect(pagoConfirmado(null, null, ahora)).toBe(false);
+  });
+  it("aparece la primera factura mientras espera → confirmado", () => {
+    expect(pagoConfirmado(null, hace(0), ahora)).toBe(true);
+  });
+  it("aparece una factura NUEVA (ya tenía otras) → confirmado", () => {
+    expect(pagoConfirmado(hace(40_000), hace(0), ahora)).toBe(true);
+  });
+  it("el webhook llegó ANTES que el cliente: la factura de hace 1 minuto → confirmado", () => {
+    expect(pagoConfirmado(hace(1), hace(1), ahora)).toBe(true);
+  });
+  it("la última factura es VIEJA (otro pago, otro día) → seguir esperando", () => {
+    expect(pagoConfirmado(hace(60 * 24 * 30), hace(60 * 24 * 30), ahora)).toBe(false);
+  });
+  it("una fecha ilegible no cuenta como reciente", () => {
+    expect(pagoConfirmado({ id: "x", createdAt: "?" }, { id: "x", createdAt: "?" }, ahora)).toBe(false);
   });
 });

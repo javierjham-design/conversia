@@ -1,5 +1,5 @@
 import { getAdminPrisma } from "@conversia/database";
-import { elegirRecarga, normalizarRecarga, type FilaDeRecarga, type Recarga } from "@conversia/agents";
+import { elegirRecarga, normalizarRecarga, planHabilitaRecarga, type FilaDeRecarga, type Recarga } from "@conversia/agents";
 
 /**
  * QUÉ RECARGA LE TOCA A CADA CLIENTE — una sola respuesta, en un solo lugar.
@@ -36,16 +36,19 @@ async function filasActivas(brand = "conversia"): Promise<FilaDeRecarga[]> {
   return filas as FilaDeRecarga[];
 }
 
-/** El código del plan vigente de una organización, o `null` si no tiene. */
+/**
+ * El código del plan vigente de una organización, o `null` si no tiene. Vigente = suscripción
+ * viva Y período que cubre hoy (`planHabilitaRecarga`): un plan vencido no habilita la recarga.
+ */
 async function planVigente(organizationId: string): Promise<string | null> {
   try {
     const db = getAdminPrisma();
     const sub = await db.subscription.findFirst({
       where: { organizationId, status: { in: ["ACTIVE", "TRIALING"] } },
       orderBy: { createdAt: "desc" },
-      select: { planId: true },
+      select: { planId: true, status: true, periodEnd: true },
     });
-    if (!sub?.planId) return null;
+    if (!sub?.planId || !planHabilitaRecarga(sub)) return null;
     const plan = await db.plan.findUnique({ where: { id: sub.planId }, select: { code: true } });
     return plan?.code ?? null;
   } catch {

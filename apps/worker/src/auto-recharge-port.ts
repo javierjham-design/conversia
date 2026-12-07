@@ -1,5 +1,5 @@
 import IORedis from "ioredis";
-import { AUTO_RECARGA_DEFAULTS, CREDIT_POLICY_SEED, elegirRecarga } from "@conversia/agents";
+import { AUTO_RECARGA_DEFAULTS, CREDIT_POLICY_SEED, elegirRecarga, planHabilitaRecarga } from "@conversia/agents";
 import { readCreditPolicy } from "./ai-credits";
 import { getEnv, brandOf } from "@conversia/config";
 import { getAdminPrisma, raiseException, withTenant } from "@conversia/database";
@@ -106,14 +106,16 @@ export function createDbAutoRechargePort(): AutoRechargePort {
       // v3 — se resuelve desde el PLAN con la MISMA función pura que usa la API
       // (`elegirRecarga` de @conversia/agents). Un espejo copiado a mano acá es como el tope de
       // recargas terminó valiendo una cosa en la pantalla y otra en el cobro.
+      // Y con el plan VENCIDO no hay recarga (`planHabilitaRecarga`): el asistente ya no
+      // responde, así que cobrarle créditos sería venderle algo que no puede gastar.
       const sub = await admin.subscription
         .findFirst({
           where: { organizationId, status: { in: ["ACTIVE", "TRIALING"] } },
           orderBy: { createdAt: "desc" },
-          select: { planId: true },
+          select: { planId: true, status: true, periodEnd: true },
         })
         .catch(() => null);
-      if (!sub?.planId) return null;
+      if (!sub?.planId || !planHabilitaRecarga(sub)) return null;
       const plan = await admin.plan.findUnique({ where: { id: sub.planId }, select: { code: true } }).catch(() => null);
       if (!plan?.code) return null;
       const filas = await admin.messagePackage

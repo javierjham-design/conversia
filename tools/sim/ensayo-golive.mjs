@@ -61,6 +61,23 @@ function correrScript(script, env = {}) {
   });
 }
 
+/**
+ * Una sentencia SQL contra la base del stack (nunca producción), con parámetros `$1, $2…`. Se usa
+ * para lo que un cliente no puede hacer desde la API, como dejar que su plan VENZA. Corre desde
+ * el host con el Prisma de `packages/database`, igual que `correrScript`.
+ */
+function sqlEnLaBase(sql, ...params) {
+  const codigo =
+    "const { PrismaClient } = require('@prisma/client'); const p = new PrismaClient();" +
+    "p.$executeRawUnsafe(process.env.ENSAYO_SQL, ...JSON.parse(process.env.ENSAYO_PARAMS))" +
+    ".then((n) => { console.log(n); return p.$disconnect(); }).catch((e) => { console.error(e.message); process.exit(1); });";
+  return execFileSync(process.execPath, ["-e", codigo], {
+    cwd: join(REPO, "packages", "database"),
+    encoding: "utf8",
+    env: { ...process.env, DATABASE_URL: DB_URL, ENSAYO_SQL: sql, ENSAYO_PARAMS: JSON.stringify(params) },
+  }).trim();
+}
+
 async function esperarApi(ms = 90_000) {
   const limite = Date.now() + ms;
   let ultimo = "";
@@ -103,7 +120,9 @@ async function registrar(etiqueta) {
   const r = await api("/auth/register", {
     method: "POST",
     origin: ORIGIN_CV,
-    body: { email, password: PASSWORD, name: "Dueño Ensayo", organizationName: `Ensayo ${etiqueta} ${stamp}`, country: "CL", vertical: "barberia" },
+    // M3.3 — Conversia exige celular y el permiso de WhatsApp (igual que `registerAccount` de
+    // las jornadas del dueño); sin ellos el registro responde 400 y el ensayo no pasa del paso 1.
+    body: { email, password: PASSWORD, name: "Dueño Ensayo", organizationName: `Ensayo ${etiqueta} ${stamp}`, country: "CL", vertical: "barberia", phone: "+56912345678", whatsappConsent: true },
   });
   if (!r.ok) throw new Error(`register falló: ${r.status} ${r.txt.slice(0, 300)}`);
   return { token: r.json.token, organizationId: r.json.organizationId, email };
@@ -287,18 +306,75 @@ async function main() {
   const costos = await api("/billing/meta-costs", { token: cta.token });
   check(costos.ok, `/billing/meta-costs responde ${costos.status}`);
 
-  // ───────────────────────── 7. Recarga de un pack de créditos ─────────────────────────
-  paso("7. Comprar una recarga acredita los LOTES (no la bolsa de plantillas)");
-  const pack = (Array.isArray(packs.json) ? packs.json : []).sort((a, b) => (a.order ?? 0) - (b.order ?? 0))[0];
-  if (!pack) check(false, "no hay pack de créditos para comprar");
-  else {
-    await api("/billing/buy-package", { method: "POST", token: cta.token, body: { code: pack.code } });
-    const mc = await api("/billing/mock-confirm", { method: "POST", token: cta.token, body: { planCode: `pkg:${pack.code}` } });
-    check(mc.ok, `mock-confirm ${pack.code} → ${mc.status}`, mc.txt.slice(0, 200));
-    const s4 = await saldo(cta.token);
-    check(s4.balance >= s3.balance + pack.credits - 5, `saldo ${s3.balance} → ${s4.balance} (pack de ${pack.credits})`);
-  }
+  // ───────────────────────── 7. La recarga: la de SU plan, solo con el plan vigente ─────────────────────────
+  // El dueño (7-dic-2026): «cuando se contrate el plan y esté habilitado se le debe habilitar el
+  // botón de recarga con el monto de su plan: es donde tenemos la ganancia». Antes este paso
+  // compraba «el primer pack público» desde la PRUEBA sin mirar la respuesta de `buy-package`
+  // (que lo rechaza) y lo acreditaba por `mock-confirm`: salía verde sin haber recorrido el
+  // camino que de verdad hace un cliente.
+  paso("7. La recarga: en la prueba no hay; con el plan contratado aparece la de SU plan, a SU precio");
+  const catalogoV3 = JSON.parse(readFileSync(join(REPO, "packages", "database", "seeds", "creditos-catalogo.json"), "utf-8")).planes;
+  const recargaDe = (planCode) => catalogoV3.find((p) => p.code === planCode)?.recarga ?? null;
+  const recMensual = recargaDe("conversia_creditos_base");
+  const recTrimestral = recargaDe("conversia_creditos_trimestral");
+  const billetera = async () => (await api("/billing/wallet", { token: cta.token })).json ?? {};
+  const comprar = (code) => api("/billing/buy-package", { method: "POST", token: cta.token, body: { code } });
+  const contratar = async (planCode) => {
+    const co = await api("/billing/checkout", { method: "POST", token: cta.token, body: { planCode } });
+    check(co.ok, `checkout del plan ${planCode} → ${co.status}`, co.txt.slice(0, 200));
+    const mc = await api("/billing/mock-confirm", { method: "POST", token: cta.token, body: { planCode } });
+    check(mc.ok, `pago del plan ${planCode} confirmado → ${mc.status}`, mc.txt.slice(0, 200));
+  };
 
+  // 7a. En la prueba gratis no hay recarga: lo que corresponde es contratar un plan.
+  const w0 = await billetera();
+  check(Array.isArray(w0.packages) && w0.packages.length === 0, `en la prueba no se ofrece recarga (packages = ${JSON.stringify((w0.packages ?? []).map((p) => p.code))})`);
+  check(w0.recarga == null, "en la prueba `recarga` es null");
+  const c0 = await comprar(recMensual.code);
+  check(c0.status === 400, `en la prueba, comprar una recarga se rechaza → ${c0.status}`, c0.txt.slice(0, 200));
+
+  // 7b. Contrata el Mensual: aparece SU recarga, a SU precio, y la más barata como sugerencia.
+  await contratar("conversia_creditos_base");
+  const me1 = await api("/billing/me", { token: cta.token });
+  check(me1.json?.plan?.code === "conversia_creditos_base", `plan activo = ${me1.json?.plan?.code}`);
+  const w1 = await billetera();
+  const codigos1 = (w1.packages ?? []).map((p) => p.code);
+  check(codigos1.length === 1 && codigos1[0] === recMensual.code, `con el Mensual se ofrece SOLO su recarga (${codigos1.join(", ") || "ninguna"})`);
+  check(w1.packages?.[0]?.priceClp === recMensual.priceClp, `a SU precio: $${w1.packages?.[0]?.priceClp} (esperaba $${recMensual.priceClp})`);
+  check(w1.packages?.[0]?.credits === recMensual.creditos, `de ${w1.packages?.[0]?.credits} créditos (esperaba ${recMensual.creditos})`);
+  check(w1.recargaMasBarata?.code === recTrimestral.code, `sugiere la del Trimestral como más barata (${w1.recargaMasBarata?.code})`);
+
+  // 7c. La recarga de OTRO plan no se puede comprar escribiendo el código a mano.
+  const cOtra = await comprar(recTrimestral.code);
+  check(cOtra.status === 400 && /otro plan/i.test(cOtra.txt), `la recarga del Trimestral se rechaza para el Mensual → ${cOtra.status}`, cOtra.txt.slice(0, 200));
+
+  // 7d. Comprar la suya cobra SU precio y acredita sus créditos en los LOTES.
+  const sAntesRecarga = await saldo(cta.token);
+  const c1 = await comprar(recMensual.code);
+  check(c1.ok && Number(c1.json?.amount) === recMensual.priceClp, `buy-package cobra $${c1.json?.amount} (esperaba $${recMensual.priceClp})`, c1.txt.slice(0, 200));
+  const mcRec = await api("/billing/mock-confirm", { method: "POST", token: cta.token, body: { planCode: `pkg:${recMensual.code}` } });
+  check(mcRec.ok, `pago de la recarga confirmado → ${mcRec.status}`, mcRec.txt.slice(0, 200));
+  const sDespuesRecarga = await saldo(cta.token);
+  // Margen de 5 por si entra tarde el débito de una respuesta de los pasos 5-6.
+  const esperado = sAntesRecarga.balance + recMensual.creditos;
+  check(
+    sDespuesRecarga.balance <= esperado && sDespuesRecarga.balance >= esperado - 5,
+    `saldo ${sAntesRecarga.balance} → ${sDespuesRecarga.balance} (+${recMensual.creditos} de la recarga)`,
+  );
+
+  // 7e. Plan VENCIDO (no se renovó): la recarga desaparece. Su asistente ya no responde, así que
+  // venderle créditos sería cobrarle algo que no puede gastar.
+  sqlEnLaBase(`UPDATE subscriptions SET period_end = now() - interval '1 day' WHERE organization_id = $1`, cta.organizationId);
+  const w2 = await billetera();
+  check((w2.packages ?? []).length === 0 && w2.recarga == null, `con el plan vencido no se ofrece recarga (${JSON.stringify((w2.packages ?? []).map((p) => p.code))})`);
+  const c2 = await comprar(recMensual.code);
+  check(c2.status === 400, `con el plan vencido, comprar la recarga se rechaza → ${c2.status}`, c2.txt.slice(0, 200));
+
+  // 7f. Renueva cambiándose al Trimestral: vuelve la recarga, ahora a $24.990.
+  await contratar("conversia_creditos_trimestral");
+  const w3 = await billetera();
+  check(w3.packages?.[0]?.code === recTrimestral.code && w3.packages?.[0]?.priceClp === recTrimestral.priceClp, `con el Trimestral, su recarga a $${w3.packages?.[0]?.priceClp} (esperaba $${recTrimestral.priceClp})`);
+  check(w3.recargaMasBarata == null, "y ya no le sugiere otra más barata: la suya es la mejor");
   // ───────────────────────── 8. Rollback ─────────────────────────
   paso("8. Rollback: vuelve el modelo por conversación sin borrar nada");
   const off = correrScript("creditos-golive.mjs", { OFF: "1" });
