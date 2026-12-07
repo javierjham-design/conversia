@@ -597,7 +597,7 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
         if (!appt) return "";
         const m = (appt.meta as Record<string, unknown> | null) ?? {};
         const tz = appt.timezone || "America/Santiago";
-        const cuando = appt.startsAt.toLocaleString("es-CL", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZone: tz });
+        const cuando = appt.startsAt.toLocaleString("es-CL", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: tz });
         const professionalName = typeof m.professionalName === "string" ? m.professionalName : null;
         // id LOCAL del profesional (el que entiende getAvailability). Las citas de Cláriva lo guardan
         // en meta.professionalId; caemos a la columna FK y, por último, al ref externo del meta.

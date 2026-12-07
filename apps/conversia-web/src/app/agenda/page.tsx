@@ -32,7 +32,7 @@ function dayKey(iso: string): string {
   return new Date(iso).toLocaleDateString("es-CL", { weekday: "long", day: "2-digit", month: "long" });
 }
 function hhmm(iso: string): string {
-  return new Date(iso).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 function contactName(c: ContactLite): string {
   return [c.firstName, c.lastName].filter(Boolean).join(" ").trim() || c.profileName || c.phone || "Sin nombre";
@@ -435,7 +435,7 @@ function ApptActions({ appt, onClose, onDone }: { appt: Appt; onClose: () => voi
           <button type="button" onClick={onClose} style={{ marginLeft: "auto", border: "none", background: "transparent", cursor: "pointer", color: "var(--ink-dim)" }} aria-label="Cerrar"><X size={20} /></button>
         </div>
         <p className="text-dim" style={{ fontSize: 13, margin: "0 0 6px" }}>
-          {new Date(appt.startsAt).toLocaleString("es-CL", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} · {[appt.serviceName, appt.professionalName].filter(Boolean).join(" · ") || "Cita"}
+          {new Date(appt.startsAt).toLocaleString("es-CL", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })} · {[appt.serviceName, appt.professionalName].filter(Boolean).join(" · ") || "Cita"}
         </p>
         {err ? <p style={{ color: "var(--danger-txt)", fontSize: 13 }}>{err}</p> : null}
 

@@ -25,7 +25,7 @@ function dayRange(tz?: string): { from: string; to: string } {
   return { from: new Date(from).toISOString(), to: new Date(from + 24 * 3600_000).toISOString() };
 }
 const clp = (n: number) => (n < 0 ? "−$" : "$") + Math.abs(Math.round(n)).toLocaleString("es-CL");
-const hhmm = (iso: string, tz?: string) => { try { return new Intl.DateTimeFormat("es-CL", { hour: "2-digit", minute: "2-digit", timeZone: tz || ZONA_POR_DEFECTO }).format(new Date(iso)); } catch { return ""; } };
+const hhmm = (iso: string, tz?: string) => { try { return new Intl.DateTimeFormat("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: tz || ZONA_POR_DEFECTO }).format(new Date(iso)); } catch { return ""; } };
 function ago(iso: string | null): string {
   if (!iso) return "";
   const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);

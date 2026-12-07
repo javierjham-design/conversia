@@ -220,7 +220,7 @@ export async function handleAppointmentResponse(
   const durMin = appt.endsAt ? Math.max(5, Math.round((appt.endsAt.getTime() - appt.startsAt.getTime()) / 60000)) : 30;
   const tz = appt.timezone || "America/Santiago";
   const fechaTxt = appt.startsAt.toLocaleString("es-CL", {
-    weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZone: tz,
+    weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: tz,
   });
 
   await cancelAppt("patient_reschedule");

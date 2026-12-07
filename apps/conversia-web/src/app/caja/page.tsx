@@ -181,7 +181,7 @@ export default function Caja() {
                 <span style={{ fontWeight: 700, fontSize: 15, color: e.amount < 0 ? "var(--danger-txt)" : "var(--ok-txt)", minWidth: 96 }}>{clp(e.amount)}</span>
                 <span style={{ flex: 1, minWidth: 0 }}>
                   <span style={{ fontSize: 13 }}>{e.concept || (e.type === "reversa" ? "Reversa" : e.type)}</span>
-                  <br /><span className="text-dim" style={{ fontSize: 11 }}>{METHOD_LABEL[e.method] ?? e.method} · {e.status === "conciliado" ? "conciliado" : "declarado"} · {new Date(e.createdAt).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })}</span>
+                  <br /><span className="text-dim" style={{ fontSize: 11 }}>{METHOD_LABEL[e.method] ?? e.method} · {e.status === "conciliado" ? "conciliado" : "declarado"} · {new Date(e.createdAt).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}</span>
                 </span>
                 {e.type !== "reversa" ? (
                   <button onClick={() => reverse(e.id)} title="Reversar" aria-label="Reversar este movimiento" className="boton-icono"><RotateCcw size={15} /></button>

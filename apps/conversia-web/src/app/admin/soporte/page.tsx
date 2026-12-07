@@ -23,7 +23,7 @@ type Detail = { id: string; organizationName: string; code: string | null; subje
 type Entrega = { enLaConversacion: boolean; aviso: boolean; correo: boolean; motivo?: string };
 
 function hhmm(iso: string): string {
-  return new Date(iso).toLocaleString("es-CL", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleString("es-CL", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
 const AUTOR: Record<string, string> = { team: "Equipo", agent: "Convi", user: "Cliente" };

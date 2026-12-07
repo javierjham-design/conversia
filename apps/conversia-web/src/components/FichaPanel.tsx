@@ -36,7 +36,7 @@ function fmtDate(iso: string): string {
   return conMayusculaInicial(new Date(iso).toLocaleDateString("es-CL", { weekday: "short", day: "2-digit", month: "short" }));
 }
 function fmtTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
 export function FichaPanel({ conversationId, narrow, onClose }: { conversationId: string; narrow: boolean; onClose: () => void }) {

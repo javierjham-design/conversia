@@ -227,7 +227,7 @@ const Burbuja = memo(
           <div className="text-dim" style={{ fontSize: 10, marginTop: media?.reactions?.length ? 12 : 2, textAlign: out ? "right" : "left" }}>
             {sugerida ? "Sugerencia del asistente · " : m.authorType === "AGENT" ? "IA · " : ""}
             {nota ? "Nota · " : ""}
-            {new Date(m.createdAt).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })}
+            {new Date(m.createdAt).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}
             {tick ? (
               <span title={tick.etiqueta} aria-label={tick.etiqueta} style={{ marginLeft: 4, color: tick.destacado ? "var(--acc)" : undefined }}>
                 {tick.simbolo}

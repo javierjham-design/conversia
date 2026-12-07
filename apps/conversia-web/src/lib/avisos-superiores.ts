@@ -7,7 +7,12 @@
  * orden de importancia:
  *
  *  1. El correo sin confirmar (es la seguridad de la cuenta y la vía para recuperarla).
- *  2. Face ID — solo cuando el del correo no corresponde o el dueño lo cerró por esta sesión.
+ *  2. Instalar la app — cuando el navegador lo permite y el dueño no lo cerró. Entró a la
+ *     regla en la revisión prelanzamiento (7-dic-2026): quedó fuera y salía JUNTO al del
+ *     correo, así que quien llegaba de un anuncio al teléfono veía dos avisos apilados más el
+ *     acceso de Convi, y le quedaba menos de media pantalla para el contenido. Va antes que
+ *     Face ID porque instalada la app le llegan los avisos de conversaciones nuevas.
+ *  3. Face ID — solo cuando no corresponde ninguno de los dos de arriba.
  *
  * Mientras no se sabe si el correo está confirmado, no se muestra NINGUNO: si no, el de Face ID
  * aparecería medio segundo y lo empujaría el del correo, que es el salto que se quería evitar.
@@ -17,11 +22,13 @@
  */
 
 export type EstadoCorreo = "cargando" | "sin_confirmar" | "confirmado" | "oculto";
-export type AvisoSuperior = "correo" | "passkey" | null;
+export type AvisoSuperior = "correo" | "instalar" | "passkey" | null;
 
-export function avisoQueToca(correo: EstadoCorreo): AvisoSuperior {
+/** `instalarDisponible`: el navegador ofrece instalar (o es iPhone sin instalar) y no se cerró. */
+export function avisoQueToca(correo: EstadoCorreo, instalarDisponible = false): AvisoSuperior {
   if (correo === "cargando") return null;
   if (correo === "sin_confirmar") return "correo";
+  if (instalarDisponible) return "instalar";
   return "passkey";
 }
 

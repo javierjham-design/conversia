@@ -222,7 +222,7 @@ describe("nada flotante tapa la barra de pestañas", () => {
     const shell = readFileSync(join(__dirname, "..", "components", "AppShell.tsx"), "utf8");
     const cuerpo = shell.indexOf('<div className="shell-body">');
     const cierre = shell.indexOf("</div>", shell.indexOf("{children}"));
-    const pwa = shell.indexOf("<PwaManager />");
+    const pwa = shell.indexOf("<PwaManager ");
     expect(pwa, "no se dibuja PwaManager").toBeGreaterThan(-1);
     expect(pwa > cuerpo && pwa < cierre, "PwaManager quedó fuera del cuerpo del panel").toBe(true);
   });

@@ -18,7 +18,7 @@ function hhmm(iso: string | null): string {
   if (!iso) return "";
   const d = new Date(iso);
   return d.toDateString() === new Date().toDateString()
-    ? d.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })
+    ? d.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     : d.toLocaleDateString("es-CL", { day: "2-digit", month: "2-digit" });
 }
 

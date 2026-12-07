@@ -61,7 +61,7 @@ export function nextBusinessOpen(from: Date, bh: BusinessHoursConfig, tz: string
 function tzOffsetMs(date: Date, tz: string): number {
   const dtf = new Intl.DateTimeFormat("en-US", {
     timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23", second: "2-digit", hour12: false,
   });
   const p = Object.fromEntries(dtf.formatToParts(date).map((x) => [x.type, x.value]));
   const asIfUtc = Date.UTC(+p.year, +p.month - 1, +p.day, +(p.hour === "24" ? 0 : p.hour), +p.minute, +p.second);

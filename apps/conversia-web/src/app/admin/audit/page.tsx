@@ -45,7 +45,7 @@ const ACTION_LABEL: Record<string, string> = {
 const ROLE_LABEL: Record<string, string> = { owner: "Super admin", admin: "Super admin", operator: "Operador" };
 
 function fecha(iso: string): string {
-  return new Date(iso).toLocaleString("es-CL", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleString("es-CL", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
 export default function AdminAudit() {

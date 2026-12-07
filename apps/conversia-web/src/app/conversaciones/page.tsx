@@ -73,7 +73,7 @@ function shortTime(iso: string | null): string {
   const now = new Date();
   const sameDay = d.toDateString() === now.toDateString();
   return sameDay
-    ? d.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })
+    ? d.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     : d.toLocaleDateString("es-CL", { day: "2-digit", month: "2-digit" });
 }
 // B2 — estilo de los chips de acción del redactor (activo = acento).
@@ -476,7 +476,9 @@ export default function Conversaciones() {
   // que no hay DOS barras de scroll peleando.
   const pantallaCompleta = narrow && !!sel;
   const contenedor: React.CSSProperties = pantallaCompleta
-    ? { display: "flex", position: "fixed", inset: 0, zIndex: 42, height: "100dvh", background: "var(--bg-tint)", overflow: "hidden" }
+    ? // En la app instalada en iPhone la pantalla empieza bajo la barra de estado: sin el inset,
+      // la cabecera del chat (volver, nombre) quedaba debajo de la hora y la batería.
+      { display: "flex", position: "fixed", inset: 0, zIndex: 42, height: "100dvh", boxSizing: "border-box", paddingTop: "env(safe-area-inset-top, 0px)", background: "var(--bg-tint)", overflow: "hidden" }
     : { display: "flex", flex: 1, minHeight: 0 };
 
   return (
@@ -951,7 +953,7 @@ function AgendarModal({ contactId, onClose, onCreated }: { contactId: string; on
       });
       const d = new Date(slot.start);
       const who = slot.professionalId ? ` con ${proName(slot.professionalId)}` : "";
-      const line = `Te agendé para el ${d.toLocaleDateString("es-CL", { weekday: "long", day: "2-digit", month: "long" })} a las ${d.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })}${who}.`;
+      const line = `Te agendé para el ${d.toLocaleDateString("es-CL", { weekday: "long", day: "2-digit", month: "long" })} a las ${d.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}${who}.`;
       onCreated(line);
     } catch (e) {
       setErr((e as Error).message);
@@ -986,7 +988,7 @@ function AgendarModal({ contactId, onClose, onCreated }: { contactId: string; on
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   {list.slice(0, 24).map((s) => (
                     <button key={s.start + s.professionalId} type="button" disabled={saving} onClick={() => book(s)} style={{ padding: "7px 11px", borderRadius: 999, border: "1px solid var(--line)", background: "transparent", color: "var(--ink)", cursor: "pointer", fontSize: 13, opacity: saving ? 0.5 : 1 }}>
-                      {new Date(s.start).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })}
+                      {new Date(s.start).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}
                     </button>
                   ))}
                 </div>
