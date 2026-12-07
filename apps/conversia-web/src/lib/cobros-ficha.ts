@@ -1,4 +1,3 @@
-import { CREDITOS_POR_RESPUESTA } from "@/lib/calculadora-costo";
 import { clp, derivarPrecios, porMesQueSePuedeAnunciar, type Plan as PlanDeCatalogo } from "@/lib/precios-nucleo";
 
 /**
@@ -14,6 +13,12 @@ import { clp, derivarPrecios, porMesQueSePuedeAnunciar, type Plan as PlanDeCatal
  * Todo sale de los datos: las cifras de cada plan con el MISMO cálculo que la página pública
  * (`derivarPrecios`), y los números de las condiciones del servidor (`GET /billing/condiciones`),
  * que los toma de las constantes que hacen cumplir esas reglas. Nada se escribe a mano.
+ *
+ * SIN EQUIVALENCIAS EN RESPUESTAS (7-dic-2026). La primera versión decía «400 créditos · ≈ 360
+ * respuestas» y «≈ 12 respuestas al día». El dueño la sacó: cuánto rinde un crédito depende de
+ * qué responda el asistente (consultar la agenda o armar un cobro gasta más), así que esa cifra es
+ * ambigua y varía mucho de un cliente a otro. La ficha dice lo que es exacto: créditos, días y
+ * precio. Lo que gasta un crédito lo explica la condición «¿Qué gasta un crédito?».
  */
 
 /** Lo que el panel recibe de `GET /billing/plans` y le importa a la ficha. */
@@ -60,13 +65,7 @@ export function fichasDePlanes(planes: PlanDelPanel[]): Record<string, FichaDePl
   const out: Record<string, FichaDePlan> = {};
   for (const d of derivarPrecios(null, [], catalogo).planes) {
     if (d.creditos == null) continue;
-    // Respuestas al día, hacia abajo: es la cifra que el dueño compara con su día (igual que la
-    // página pública). Los créditos al día no le dicen nada a quien no sabe qué es un crédito.
-    const alDia = d.periodDays > 0 ? Math.floor(d.creditos / CREDITOS_POR_RESPUESTA / d.periodDays) : 0;
-    const lineas = [
-      `${miles(d.creditos)} créditos incluidos${d.respuestas ? ` · ≈ ${miles(d.respuestas)} respuestas de tu asistente` : ""}`,
-      `Válidos los ${d.periodDays} días del período${alDia > 0 ? ` (≈ ${miles(alDia)} respuestas al día)` : ""}`,
-    ];
+    const lineas = [`${miles(d.creditos)} créditos incluidos`, `Válidos los ${d.periodDays} días del período`];
     if (d.recarga) {
       lineas.push(`Si se te acaban antes, la recarga de ${miles(d.recarga.credits)} créditos te sale ${clp(d.recarga.priceClp)}`);
     }

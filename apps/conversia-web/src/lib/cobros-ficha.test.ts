@@ -17,9 +17,9 @@ describe("fichasDePlanes — cada plan dice lo que incluye y SU recarga", () => 
   const f = fichasDePlanes(V3);
 
   it.each([
-    ["conversia_creditos_base", "400 créditos incluidos · ≈ 360 respuestas de tu asistente", "Válidos los 30 días del período (≈ 12 respuestas al día)", "$34.990"],
-    ["conversia_creditos_bimestral", "800 créditos incluidos · ≈ 720 respuestas de tu asistente", "Válidos los 60 días del período (≈ 12 respuestas al día)", "$34.990"],
-    ["conversia_creditos_trimestral", "1.200 créditos incluidos · ≈ 1.090 respuestas de tu asistente", "Válidos los 90 días del período (≈ 12 respuestas al día)", "$24.990"],
+    ["conversia_creditos_base", "400 créditos incluidos", "Válidos los 30 días del período", "$34.990"],
+    ["conversia_creditos_bimestral", "800 créditos incluidos", "Válidos los 60 días del período", "$34.990"],
+    ["conversia_creditos_trimestral", "1.200 créditos incluidos", "Válidos los 90 días del período", "$24.990"],
   ])("%s", (code, incluye, vigencia, recarga) => {
     expect(f[code].lineas[0]).toBe(incluye);
     expect(f[code].lineas[1]).toBe(vigencia);
@@ -31,6 +31,14 @@ describe("fichasDePlanes — cada plan dice lo que incluye y SU recarga", () => 
     expect(recargas.conversia_creditos_base).toContain("$34.990");
     expect(recargas.conversia_creditos_trimestral).toContain("$24.990");
     expect(JSON.stringify(f)).not.toContain("21.900");
+  });
+
+  it("EL DUEÑO (7-dic): ninguna tarjeta traduce créditos a respuestas — es ambiguo y varía mucho", () => {
+    // Sobre la SALIDA entera (líneas, resumen, ahorro), no sobre el código fuente: así no la
+    // engaña un comentario que mencione las respuestas.
+    const todo = JSON.stringify(f);
+    expect(todo).not.toMatch(/respuesta/i);
+    expect(todo).not.toContain("≈");
   });
 
   it("el ahorro y el «al mes» solo donde de verdad se ahorra (el bimestral es el señuelo)", () => {
