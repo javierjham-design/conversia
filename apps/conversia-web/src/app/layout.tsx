@@ -60,8 +60,21 @@ const inter = localFont({
 });
 
 export const metadata: Metadata = {
+  // Las URL de las etiquetas para compartir (og:image…) tienen que ser ABSOLUTAS: el dominio
+  // público de la vitrina, que es el que circula en las campañas.
+  metadataBase: new URL("https://conversia.cl"),
   title: "Conversia",
   description: "Tu negocio, atendido. Conversia — atención por WhatsApp con IA.",
+  // Lo que se ve al compartir un enlace (WhatsApp, Facebook, LinkedIn). La imagen la pone
+  // `opengraph-image.tsx`. Antes no había nada y el enlace salía pelado.
+  openGraph: {
+    type: "website",
+    siteName: "Conversia",
+    locale: "es_CL",
+    title: "Conversia — Tu negocio atendido en WhatsApp con IA",
+    description: "Un asistente con IA que responde, agenda y cotiza por WhatsApp las 24 horas. Pruébalo gratis, sin tarjeta.",
+  },
+  twitter: { card: "summary_large_image" },
   manifest: "/manifest.webmanifest",
   appleWebApp: { capable: true, title: "Conversia", statusBarStyle: "black-translucent" },
   icons: {

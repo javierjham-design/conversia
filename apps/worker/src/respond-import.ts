@@ -16,7 +16,7 @@ const BATCH_TX_OPTS = { timeout: 30_000, maxWait: 10_000 };
 /** Offset (ms) de una zona horaria en un instante dado — sin depender del TZ del server. */
 function tzOffsetMs(at: Date, timeZone: string): number {
   const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })
+    new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", second: "2-digit", hour12: false })
       .formatToParts(at)
       .map((p) => [p.type, p.value]),
   ) as Record<string, string>;

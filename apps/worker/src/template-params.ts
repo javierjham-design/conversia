@@ -51,7 +51,7 @@ export async function resolveTemplateParams(
     const tz = appointment?.timezone || org?.timezone || "America/Santiago";
     const fmtDate = (d: Date) =>
       d.toLocaleDateString("es-CL", { weekday: "long", day: "numeric", month: "long", timeZone: tz });
-    const fmtTime = (d: Date) => d.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", timeZone: tz });
+    const fmtTime = (d: Date) => d.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: tz });
 
     // Nombre del paciente de Cláriva (guardado en la cita): en un recordatorio se usa
     // ESE nombre, no el de perfil de WhatsApp del contacto. Solo aplica si hay cita

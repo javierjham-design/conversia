@@ -109,6 +109,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   // Un aviso arriba a la vez: mientras no se sabe si el correo está confirmado, ninguno.
   const [correo, setCorreo] = useState<EstadoCorreo>("cargando");
+  // ¿El navegador ofrece instalar la app? Lo cuenta PwaManager; entra a la regla del aviso único.
+  const [instalarDisponible, setInstalarDisponible] = useState(false);
 
   // Hidrata el ACENTO del usuario desde el servidor en TODA pantalla (no solo Ajustes) para
   // que la personalización de color persista cross-dispositivo (CONVERSIA_DISENO.md §3). La
@@ -178,10 +180,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         {avisoQueToca(correo) === "correo" ? <VerifyBanner onCerrar={() => setCorreo("oculto")} /> : null}
         {/* En el flujo y arriba, como el aviso de verificar el correo: flotando abajo tapaba
             la barra de pestañas (el menú entero) en teléfono, y subido tapaba el contenido. */}
-        <PwaManager />
+        <PwaManager mostrarInstalar={avisoQueToca(correo, instalarDisponible) === "instalar"} onInstalarDisponible={setInstalarDisponible} />
         {/* P4 — en el flujo y arriba, por la misma razón que los dos de encima. Y solo cuando
             no está el del correo: los dos juntos se comían ~210px del teléfono. */}
-        {avisoQueToca(correo) === "passkey" ? <SugerirPasskey /> : null}
+        {avisoQueToca(correo, instalarDisponible) === "passkey" ? <SugerirPasskey /> : null}
         {children}
       </div>
 

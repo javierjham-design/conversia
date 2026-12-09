@@ -14,6 +14,17 @@ describe("un aviso arriba a la vez", () => {
     it(`correo ${correo} → ${esperado ?? "ninguno"}`, () => expect(avisoQueToca(correo)).toBe(esperado));
   }
 
+  // Revisión prelanzamiento (7-dic): «Instala Conversia» salía junto al del correo.
+  const conInstalar: [EstadoCorreo, ReturnType<typeof avisoQueToca>][] = [
+    ["cargando", null],
+    ["sin_confirmar", "correo"], // el correo sigue mandando: instalar espera
+    ["confirmado", "instalar"], // antes que Face ID
+    ["oculto", "instalar"],
+  ];
+  for (const [correo, esperado] of conInstalar) {
+    it(`con instalar disponible, correo ${correo} → ${esperado ?? "ninguno"}`, () => expect(avisoQueToca(correo, true)).toBe(esperado));
+  }
+
   it("lo que dice /auth/me se traduce bien", () => {
     expect(estadoDelCorreo(false, false)).toBe("sin_confirmar");
     expect(estadoDelCorreo(false, true)).toBe("oculto");

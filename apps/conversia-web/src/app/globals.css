@@ -660,6 +660,10 @@ input[type="radio"] {
        ahí dos veces. Reservar el espacio lo arregla para TODAS las pantallas, en vez de
        ir corriendo elementos de a uno. Lo ata nada-tapa-la-barra.test.ts. */
     padding-bottom: calc(140px + env(safe-area-inset-bottom, 0px));
+    /* La APP INSTALADA en iPhone se dibuja DEBAJO de la barra de estado (`statusBarStyle:
+       black-translucent` en layout.tsx), así que sin esto el título de cada pantalla quedaba
+       bajo la hora y la batería. En el navegador el inset vale 0 y no cambia nada. */
+    padding-top: env(safe-area-inset-top, 0px);
   }
   .shell-tabs {
     position: fixed;

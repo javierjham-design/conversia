@@ -20,12 +20,21 @@ function isStandalone(): boolean {
   }
 }
 
-export function PwaManager() {
+/**
+ * `mostrarInstalar` lo decide el AppShell con `avisoQueToca()` (un aviso arriba a la vez), y
+ * `onInstalarDisponible` le cuenta si hay algo que ofrecer. El de «versión nueva» no entra en la
+ * regla: es corto y se resuelve con un toque.
+ */
+export function PwaManager({ mostrarInstalar = true, onInstalarDisponible }: { mostrarInstalar?: boolean; onInstalarDisponible?: (si: boolean) => void } = {}) {
   const router = useRouter();
   const [installEvt, setInstallEvt] = useState<any>(null);
   const [showIosHint, setShowIosHint] = useState(false);
   const [updateReg, setUpdateReg] = useState<ServiceWorkerRegistration | null>(null);
   const [dismissed, setDismissed] = useState(true);
+  const instalarDisponible = !dismissed && !updateReg && (Boolean(installEvt) || showIosHint);
+  useEffect(() => {
+    onInstalarDisponible?.(instalarDisponible);
+  }, [instalarDisponible, onInstalarDisponible]);
 
   // M2 — al tocar una notificación push, el SW manda {type:"navigate",link}; navegamos
   // dentro de la app (imprescindible en iOS, donde el SW no puede navegar el cliente).
@@ -188,7 +197,7 @@ export function PwaManager() {
       ) : null}
 
       {/* Instalación (Android/escritorio) */}
-      {!dismissed && !updateReg && installEvt ? (
+      {mostrarInstalar && !dismissed && !updateReg && installEvt ? (
         <div className="card pwa-barra" style={{ ...barBase, background: "var(--surface-solid)" }}>
           <Download size={18} style={{ color: "var(--acc-txt)", flexShrink: 0 }} />
           <span style={{ flex: 1, fontSize: 13.5 }}>Instala Conversia en tu {isMobile() ? "teléfono" : "equipo"} para abrirla como app y recibir avisos.</span>
@@ -198,7 +207,7 @@ export function PwaManager() {
       ) : null}
 
       {/* Instrucciones iOS */}
-      {!dismissed && !updateReg && !installEvt && showIosHint ? (
+      {mostrarInstalar && !dismissed && !updateReg && !installEvt && showIosHint ? (
         <div className="card pwa-barra" style={{ ...barBase, background: "var(--surface-solid)", alignItems: "flex-start" }}>
           <Share size={18} style={{ color: "var(--acc-txt)", flexShrink: 0, marginTop: 2 }} />
           <span style={{ flex: 1, fontSize: 13 }}>

@@ -526,6 +526,12 @@ export class PublicController {
     // Pública y cacheable: es una imagen de una página pública. El `serveImage` del panel usa
     // `private` porque ahí la misma ruta devuelve cosas distintas según quién pregunte.
     res.setHeader("cache-control", "public, max-age=300, stale-while-revalidate=86400");
+    // LA PÁGINA QUE LA MUESTRA VIVE EN OTRO SITIO (conversia.cl; la API, en su propio dominio).
+    // Helmet pone `Cross-Origin-Resource-Policy: same-site` a TODA la API, y con eso el navegador
+    // bloqueaba el `<img>` (ERR_BLOCKED_BY_RESPONSE.NotSameSite): el logo de CADA mini-sitio
+    // publicado salía roto en producción. Lo encontró la revisión prelanzamiento (7-dic-2026).
+    // Solo esta imagen —pública, de una página que el dueño publicó— se abre a otros sitios.
+    res.setHeader("cross-origin-resource-policy", "cross-origin");
     res.send(Buffer.from(file.content, "base64"));
   }
 
