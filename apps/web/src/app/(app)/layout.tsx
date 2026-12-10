@@ -423,6 +423,16 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               collapsed ? "md:w-[68px]" : "md:w-60",
               billingLocked && "!hidden",
             )}
+            // En PWA (standalone) el panel se dibuja de borde a borde (viewport-fit=cover): sin esto
+            // el logo y el SELECTOR DE ORGANIZACIÓN que van arriba del cajón quedaban DEBAJO de la
+            // barra de estado/notch y no se podían tocar en el teléfono (reporte del dueño, 10-dic);
+            // el pie (usuario/cerrar sesión) quedaba bajo el indicador de inicio. env() es 0 cuando
+            // no hay notch → en escritorio no cambia nada. El inset izquierdo cubre el notch en horizontal.
+            style={{
+              paddingTop: "env(safe-area-inset-top)",
+              paddingBottom: "env(safe-area-inset-bottom)",
+              paddingLeft: "env(safe-area-inset-left)",
+            }}
             aria-label="Navegación principal"
           >
             {/* Marca: wordmark compacto (una sola línea). La bajada de marketing
@@ -567,8 +577,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
           {/* ------------------------------ Contenido ------------------------------ */}
           <div className="flex min-w-0 flex-1 flex-col">
-            {/* Barra superior */}
-            <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-panel px-4 md:px-5">
+            {/* Barra superior — en móvil es el único chrome de arriba cuando el cajón está cerrado;
+                el inset superior evita que el botón de menú (☰) y las migas queden bajo la barra de
+                estado en PWA. `min-h` en vez de `h` para que el encabezado CREZCA con el inset en vez
+                de comprimir su contenido; en escritorio el inset es 0 y queda igual (56 px). */}
+            <header
+              className="flex min-h-14 shrink-0 items-center justify-between border-b border-line bg-panel px-4 md:px-5"
+              style={{ paddingTop: "env(safe-area-inset-top)" }}
+            >
               <div className="flex items-center gap-2">
                 {!billingLocked && (
                   <button onClick={() => setMobileOpen(true)} aria-label="Abrir menú" className="text-ink md:hidden">
