@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolRegistry, buildCoreTools } from "./index.js";
 
 // Reproduce el caso Margarita (23-oct-2026): el bot agendó 09:15, y un "ok" ~13 min después
@@ -54,7 +54,12 @@ function makeCtx(scheduling: ReturnType<typeof makeScheduling>, conversationId: 
   return { organizationId: "org1", conversationId, clinicId: "c", agentName: "RESP IMPLANTES", brandName: "Digital-Dent", services } as any;
 }
 
-const DAY = "2026-12-07"; // futuro (hoy = 2026-10-26), Chile UTC-3
+// El reloj se FIJA en cada bloque que usa fechas (ver beforeEach): así DAY/DAY2 son siempre
+// FUTUROS respecto de "ahora" y la prueba no caduca. Antes DAY estaba escrito a mano como futuro
+// "respecto de octubre"; al llegar diciembre quedó en el PASADO, getAvailability lo descartó
+// (ofrece desde hoy) y la prueba cayó tumbando main para TODOS los PR del día (10-dic-2026).
+const AHORA = new Date("2026-12-01T12:00:00-03:00"); // Chile UTC-3; antes de DAY y DAY2
+const DAY = "2026-12-07"; // futuro respecto de AHORA, Chile UTC-3
 
 async function offerAndGetIds(registry: ToolRegistry, ctx: any): Promise<{ id: string; cuando: string }[]> {
   const r = await registry.execute("getAvailability", { professionalId: "p1", fromDate: DAY, toDate: DAY }, ctx);
@@ -63,6 +68,9 @@ async function offerAndGetIds(registry: ToolRegistry, ctx: any): Promise<{ id: s
 }
 
 describe("createAppointment — guardia anti doble-agendamiento", () => {
+  beforeEach(() => vi.useFakeTimers({ now: AHORA })); // DAY/DAY2 siempre futuros → no caduca
+  afterEach(() => vi.useRealTimers());
+
   it("mueve la cita existente en vez de crear una segunda el mismo día (caso Margarita)", async () => {
     const scheduling = makeScheduling();
 
@@ -143,6 +151,9 @@ async function offerForDay(registry: ToolRegistry, ctx: any, day: string): Promi
 }
 
 describe("createAppointment — reagendar a otro día no duplica", () => {
+  beforeEach(() => vi.useFakeTimers({ now: AHORA })); // DAY/DAY2 siempre futuros → no caduca
+  afterEach(() => vi.useRealTimers());
+
   it("mueve la cita a OTRA semana con el MISMO profesional (caso Rubén), no crea una segunda", async () => {
     const scheduling = makeScheduling();
 
