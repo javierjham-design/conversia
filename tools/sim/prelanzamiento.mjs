@@ -15,6 +15,11 @@
  * host) y Redis con `redis-cli` dentro del suyo. Si el host tiene los dos, `SIM_PSQL=psql`
  * los usa directo (como `sim250`).
  *
+ * LATENCIA: en Windows, el proxy de puertos de Docker Desktop suma cientos de milisegundos bajo
+ * concurrencia (medido el 12-dic: p95 de 501 ms desde el host contra 266 ms desde la red del
+ * stack, mismo código y misma carga). Para medir la API y no ese proxy, correr el script DENTRO
+ * de la red con `bash tools/sim/prelanzamiento-en-red.sh e7` (pone `SIM_EN_RED=1`).
+ *
  * Cada ola termina con `OK <n> checks` o con la lista de CRITICO/ALTO que fallaron, y el
  * proceso sale con 1 si alguno falló.
  */
@@ -54,13 +59,16 @@ const sqlStr = (s) => `'${String(s).replace(/'/g, "''")}'`;
 const sqlIn = (ids) => `(${ids.map(sqlStr).join(",") || "NULL"})`;
 
 // ───────────────────────── base y redis del stack ─────────────────────────
+const EN_RED = process.env.SIM_EN_RED === "1"; // corriendo dentro de la red del stack
 function psql(sql) {
-  const usarHost = process.env.SIM_PSQL;
+  const usarHost = process.env.SIM_PSQL ?? (EN_RED ? "psql" : null);
   const args = usarHost
-    ? ["-h", process.env.SIM_PG_HOST ?? "localhost", "-p", process.env.SIM_PG_PORT ?? "5433", "-U", "postgres", "-d", PG_DB, "-t", "-A", "-v", "ON_ERROR_STOP=1", "-c", sql]
-    : ["exec", "-i", PG_CONTAINER, "psql", "-U", "postgres", "-d", PG_DB, "-t", "-A", "-v", "ON_ERROR_STOP=1", "-c", sql];
+    ? ["-h", process.env.SIM_PG_HOST ?? (EN_RED ? "postgres" : "localhost"), "-p", process.env.SIM_PG_PORT ?? (EN_RED ? "5432" : "5433"), "-U", "postgres", "-d", PG_DB, "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1"]
+    : ["exec", "-i", PG_CONTAINER, "psql", "-U", "postgres", "-d", PG_DB, "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1"];
   try {
-    return execFileSync(usarHost ? usarHost : "docker", args, { encoding: "utf8", env: { ...process.env, PGPASSWORD: process.env.SIM_PG_PASSWORD ?? "postgres" }, maxBuffer: 64 * 1024 * 1024 }).trim();
+    // El SQL va por la entrada estándar, no como argumento: una lista de miles de ids no cabe en
+    // la línea de comandos (ENAMETOOLONG en Windows).
+    return execFileSync(usarHost ? usarHost : "docker", args, { input: sql, encoding: "utf8", env: { ...process.env, PGPASSWORD: process.env.SIM_PG_PASSWORD ?? "postgres" }, maxBuffer: 64 * 1024 * 1024 }).trim();
   } catch (e) {
     throw new Error(`psql falló: ${sql.slice(0, 120)} → ${String(e.stderr || e.message).slice(0, 300)}`);
   }
@@ -68,18 +76,20 @@ function psql(sql) {
 const psqlNum = (sql) => Number(psql(sql) || 0);
 const psqlFilas = (sql) => psql(sql).split("\n").filter(Boolean).map((l) => l.split("|"));
 function redis(...args) {
-  const usarHost = process.env.SIM_REDIS_CLI;
+  const usarHost = process.env.SIM_REDIS_CLI ?? (EN_RED ? "redis-cli" : null);
+  const red = EN_RED ? ["-h", process.env.SIM_REDIS_HOST ?? "redis"] : [];
   try {
-    return execFileSync(usarHost ? usarHost : "docker", usarHost ? args : ["exec", "-i", REDIS_CONTAINER, "redis-cli", ...args], { encoding: "utf8" }).trim();
+    return execFileSync(usarHost ? usarHost : "docker", usarHost ? [...red, ...args] : ["exec", "-i", REDIS_CONTAINER, "redis-cli", ...args], { encoding: "utf8" }).trim();
   } catch (e) {
     return `ERR:${String(e.message).slice(0, 120)}`;
   }
 }
 /** Borra los contadores de antiabuso del registro/login (una sola IP da de alta decenas de cuentas). */
 function limpiarRateLimits() {
-  if (process.env.SIM_REDIS_CLI) return;
+  const borrar = (cli) => `${cli} --scan --pattern 'rl:*' | xargs -r ${cli} del >/dev/null`;
   try {
-    execFileSync("docker", ["exec", "-i", REDIS_CONTAINER, "sh", "-c", "redis-cli --scan --pattern 'rl:*' | xargs -r redis-cli del >/dev/null"], { encoding: "utf8" });
+    if (EN_RED) execFileSync("sh", ["-c", borrar(`redis-cli -h ${process.env.SIM_REDIS_HOST ?? "redis"}`)], { encoding: "utf8" });
+    else if (!process.env.SIM_REDIS_CLI) execFileSync("docker", ["exec", "-i", REDIS_CONTAINER, "sh", "-c", borrar("redis-cli")], { encoding: "utf8" });
   } catch {
     /* sin rate limits que borrar */
   }
@@ -462,7 +472,9 @@ async function e7() {
             const r = await http("POST", `/conversations/${conv}/attachments`, { token, body: { kind: "image", filename: "foto.jpg", mime: "image/jpeg", dataBase64: adjunto } });
             sumar(estadosAdjunto, r.status);
           } else {
-            const r = await http("POST", `/conversations/${conv}/messages`, { token, body: { text: `respuesta ${u}-${enviosDelUsuario}` } });
+            // La conversación a la que se le responde va en el texto: así la base dice sola si el
+            // mensaje quedó guardado en otra.
+            const r = await http("POST", `/conversations/${conv}/messages`, { token, body: { text: `respuesta ${u}-${enviosDelUsuario} [${conv}]` } });
             sumar(estadosEnvio, r.status);
             envios.push({ seleccionada: conv, mostrada: yo.mostrada, messageId: r.data?.id ?? null });
           }
@@ -478,11 +490,11 @@ async function e7() {
   // Mirando un hilo y guardando en otro: desde el cliente y desde la base.
   const mirandoOtro = envios.filter((e) => e.mostrada !== e.seleccionada).length;
   const conId = envios.filter((e) => e.messageId);
-  const guardados = conId.length
-    ? new Map(psqlFilas(`SELECT id, conversation_id FROM messages WHERE id IN ${sqlIn(conId.map((e) => e.messageId))};`).map(([id, c]) => [id, c]))
-    : new Map();
-  const enOtra = conId.filter((e) => guardados.get(e.messageId) !== e.seleccionada).length;
-  CHECK(envios.length > 0 && conId.length === envios.length, "CRITICO", "e7-hay-respuestas", `${envios.length} respuestas, ${conId.length} con id (estados ${JSON.stringify(Object.fromEntries(estadosEnvio))})`, "> 0 y todas guardadas");
+  const enOtra = psqlNum(
+    `SELECT count(*) FROM messages WHERE organization_id=${sqlStr(o.orgId)} AND direction='OUTBOUND' AND body LIKE 'respuesta %' AND position('[' || conversation_id || ']' in body) = 0;`,
+  );
+  const guardadosEnBase = psqlNum(`SELECT count(*) FROM messages WHERE organization_id=${sqlStr(o.orgId)} AND direction='OUTBOUND' AND body LIKE 'respuesta %';`);
+  CHECK(envios.length > 0 && conId.length === envios.length && guardadosEnBase === envios.length, "CRITICO", "e7-hay-respuestas", `${envios.length} respuestas, ${conId.length} con id, ${guardadosEnBase} en la base (estados ${JSON.stringify(Object.fromEntries(estadosEnvio))})`, "> 0 y todas guardadas");
   CHECK(mirandoOtro === 0 && enOtra === 0, "CRITICO", "e7-sin-respuestas-en-otra-conversacion", `${mirandoOtro} enviadas mirando otro hilo · ${enOtra} guardadas en otra conversación`, "0 y 0");
   CHECK(descartados > 0, "MEDIO", "e7-hubo-carrera", `${descartados} hilos llegaron tarde y se descartaron`, "> 0 (si no hubo carrera, la prueba no la ejercitó)");
   const n413 = (estadosAdjunto.get(413) ?? 0) + (estadosEnvio.get(413) ?? 0);
@@ -490,6 +502,13 @@ async function e7() {
   CHECK(nAdj > 0 && n413 === 0, "CRITICO", "e7-sin-413", `${nAdj} adjuntos de 4 MB → ${JSON.stringify(Object.fromEntries(estadosAdjunto))}`, "0 respuestas 413");
   const errores5xx = [...estadosGet.entries()].filter(([s]) => s >= 500).reduce((a, [, n]) => a + n, 0);
   CHECK(errores5xx === 0, "ALTO", "e7-sin-5xx-al-cargar-hilos", `${errores5xx} cargas con 5xx (estados ${JSON.stringify(Object.fromEntries(estadosGet))})`, "0");
+  // La lectura del hilo va en una transacción por lotes (no interactiva): RLS tiene que seguir
+  // aislando. Una conversación de OTRA org con el token de esta → 404, nunca su contenido.
+  const ajena = psql(`SELECT id FROM conversations WHERE organization_id <> ${sqlStr(o.orgId)} ORDER BY created_at DESC LIMIT 1;`);
+  if (ajena) {
+    const r = await http("GET", `/conversations/${ajena}/messages`, { token: tokens[0] });
+    CHECK(r.status === 404, "CRITICO", "e7-hilo-ajeno-404", `conversación de otra org → ${r.status}`, "404 (RLS sigue aislando con la lectura por lotes)");
+  }
   const p = p95(latGet);
   CHECK(p != null && p < 400, "ALTO", "e7-p95-get-messages", `p95 GET /conversations/:id/messages = ${p} ms (${latGet.length} cargas)`, "< 400 ms");
   writeFileSync(join(OUT_DIR, "prelanzamiento-e7.json"), JSON.stringify({ org: o.slug, cargas: latGet.length, descartados, envios: envios.length, mirandoOtro, enOtra, estadosGet: Object.fromEntries(estadosGet), estadosAdjunto: Object.fromEntries(estadosAdjunto), p95: p }, null, 1));

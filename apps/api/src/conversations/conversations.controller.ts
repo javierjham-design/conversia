@@ -823,41 +823,43 @@ export class ConversationsController {
   }
 
   @Get(":id/messages")
-  messages(@Param("id") id: string, @Query("full") full?: string) {
+  async messages(@Param("id") id: string, @Query("full") full?: string) {
     const ctx = requireContext();
-    return this.prisma.withTenant(ctx.organizationId, async (tx) => {
-      const conversation = await tx.conversation.findUnique({ where: { id }, include: { contact: true } });
-      if (!conversation) throw new NotFoundException("Conversación no encontrada");
-      // Por defecto, los ÚLTIMOS 300 en orden cronológico (abre rápido). Antes traía los
-      // primeros 300 (asc) → en conversaciones largas los mensajes nuevos no cargaban.
-      // Con ?full=1 el equipo pide TODA la conversación bajo demanda (tope alto 5000).
-      const wantFull = full === "1" || full === "true";
-      const rows = await tx.message.findMany({
-        where: { conversationId: id },
-        orderBy: { createdAt: "desc" },
-        take: wantFull ? 5000 : 300,
-      });
-      const messages = rows.reverse();
-      // Nombres de autores humanos (comentarios internos / envíos del panel)
-      const authorIds = [...new Set(messages.map((m) => m.authorUserId).filter(Boolean))] as string[];
-      const authors = await this.userNames(tx, authorIds);
-      // Marcar como leída al abrirla
-      if (conversation.unreadCount > 0) {
-        await tx.conversation.update({ where: { id }, data: { unreadCount: 0 } });
-      }
-      const contactAttrs = (conversation.contact.attributes as Record<string, unknown> | null) ?? {};
-      return {
-        conversation: { ...conversation, contact: { ...conversation.contact, avatarUrl: contactAttrs.avatarUrl ?? null } },
-        // D2.c — `media` DERIVADO: el payload crudo se sigue devolviendo (TuBot lo usa),
-        // pero cada panel ya no tiene que saber que una imagen entrante vive en
-        // `payload.image.id` y una saliente en `payload.mediaId`.
-        messages: messages.map((m) => ({
-          ...m,
-          authorName: m.authorUserId ? (authors.get(m.authorUserId) ?? null) : null,
-          media: derivarMedia(id, m),
-        })),
-      };
-    });
+    // Por defecto, los ÚLTIMOS 300 en orden cronológico (abre rápido). Antes traía los
+    // primeros 300 (asc) → en conversaciones largas los mensajes nuevos no cargaban.
+    // Con ?full=1 el equipo pide TODA la conversación bajo demanda (tope alto 5000).
+    const wantFull = full === "1" || full === "true";
+    // Es lo que más se pide en el panel (cada clic en la bandeja): va en UNA ida a la base, no en
+    // una transacción interactiva que retiene la conexión entre consulta y consulta. Bajo carga
+    // —20 personas en la bandeja— el pool entero quedaba «idle in transaction» y abrir un hilo
+    // pasaba de 13 ms a casi un segundo (prueba de carga de prelanzamiento, 12-dic-2026).
+    // Marcar como leída va en el mismo lote: `updateMany` con `unreadCount > 0` no toca nada si
+    // ya estaba leída, ni si la conversación no es de esta org (RLS).
+    const [conversation, rows] = await this.prisma.leerComoTenant(ctx.organizationId, (db) => [
+      db.conversation.findUnique({ where: { id }, include: { contact: true } }),
+      db.message.findMany({ where: { conversationId: id }, orderBy: { createdAt: "desc" }, take: wantFull ? 5000 : 300 }),
+      db.conversation.updateMany({ where: { id, unreadCount: { gt: 0 } }, data: { unreadCount: 0 } }),
+    ] as const);
+    if (!conversation) throw new NotFoundException("Conversación no encontrada");
+    const messages = rows.reverse();
+    // Nombres de autores humanos (comentarios internos / envíos del panel)
+    const authorIds = [...new Set(messages.map((m) => m.authorUserId).filter(Boolean))] as string[];
+    const authors = authorIds.length
+      ? await this.prisma.withTenant(ctx.organizationId, (tx) => this.userNames(tx, authorIds))
+      : new Map<string, string>();
+    const contactAttrs = (conversation.contact.attributes as Record<string, unknown> | null) ?? {};
+    return {
+      // La lectura salió ANTES de marcarla leída: se devuelve como queda después de abrirla.
+      conversation: { ...conversation, unreadCount: 0, contact: { ...conversation.contact, avatarUrl: contactAttrs.avatarUrl ?? null } },
+      // D2.c — `media` DERIVADO: el payload crudo se sigue devolviendo (TuBot lo usa),
+      // pero cada panel ya no tiene que saber que una imagen entrante vive en
+      // `payload.image.id` y una saliente en `payload.mediaId`.
+      messages: messages.map((m) => ({
+        ...m,
+        authorName: m.authorUserId ? (authors.get(m.authorUserId) ?? null) : null,
+        media: derivarMedia(id, m),
+      })),
+    };
   }
 
   /**

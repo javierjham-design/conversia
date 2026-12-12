@@ -22,6 +22,28 @@ arregla el duplicado para TODAS las excepciones. De paso: `modeloConTarifa` mira
 (un modelo llamado `constructor` cobraba `NaN`), y se fijó el reloj de `agenda-nativa.test.ts`, que
 caducó el 11-dic y tumbaba main.
 
+**Etapa 7 — bugs del panel.** (1) Los adjuntos de la bandeja de 1,5 a 5 MB volvían «Error 413»:
+`POST /conversations/:id/attachments` se sumó a las rutas con cuerpo de 7 MB
+(`common/body-limits.ts`, con prueba de requests reales) y un 413 se lee «El archivo es demasiado
+grande (máximo 5 MB).». (2) Con clics rápidos, el hilo de la conversación anterior pisaba al de la
+seleccionada: una carga se aplica solo si su conversación sigue seleccionada
+(`lib/hilo-vigente.ts`). (3) Reagendar una cita de las 21:00 o más tarde la movía al día siguiente
+(fecha en UTC, hora local): fecha y hora salen de la misma zona y hacen ida y vuelta exacta
+(`lib/agenda-hora.ts`). (4) Subir el tope de la recarga automática quedaba autorizado con el
+consentimiento viejo: la casilla de esa edición empieza sin marcar y el servidor guarda un
+`consentAt` nuevo al subir (compara con el tope GUARDADO, no con uno que mande el navegador).
+(5) `/registro` precarga negocio, correo y rubro del borrador de `/crear`
+(`GET /public/crear/:token`, 404 si venció, sin datos del sitio ni del prompt). (6) La falla de red
+se muestra «Sin conexión. Revisa tu internet e intenta de nuevo.» desde un solo lugar
+(`lib/api.ts`), en vez de «Failed to fetch». (7) `<html suppressHydrationWarning>`. (8) El éxito
+de «Cambiarme» en Inicio se ve 3 s antes de ocultarse. La ola e7 (20 personas, 2.000 conversaciones)
+destapó además que abrir un hilo bajo carga tardaba ~1 s (p95 926 ms con 13 ms en vacío): cada
+lectura abría una transacción interactiva y el pool entero quedaba «idle in transaction» con
+Postgres a un tercio. `GET /conversations/:id/messages` va ahora en una transacción por lotes
+(`leerComoTenant`, mismo `set_config` de RLS): p95 172 ms, y una conversación de otra org sigue
+dando 404. Las olas que miden latencia corren dentro de la red del stack
+(`tools/sim/prelanzamiento-en-red.sh`): desde Windows, el proxy de puertos de Docker suma cientos de ms.
+
 ## 2026-08-26 — Diseño etapa 2 (carácter y espacio) — EN CURSO
 
 Segunda etapa de diseño: la plataforma ya estaba ordenada (etapa 1); ahora se le
