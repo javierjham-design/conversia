@@ -82,6 +82,14 @@ describe("raiseException bajo concurrencia", () => {
     expect(sentencias[0]).toMatch(/pg_advisory_xact_lock\(hashtextextended\(\?, 0\)\)/);
   });
 
+  it("con un cliente de transacción (sin $transaction) igual crea la excepción y deduplica en serie", async () => {
+    const { admin, filas } = clienteFalso();
+    const enTx = { platformException: admin.platformException };
+    expect(await raiseException(enTx as never, exc("org-a"))).toBe(true);
+    expect(await raiseException(enTx as never, exc("org-a"))).toBe(true);
+    expect(filas).toHaveLength(1);
+  });
+
   it("sin dedupeKey crea siempre, sin transacción", async () => {
     const { admin, filas, sentencias } = clienteFalso();
     await raiseException(admin, { organizationId: "org-a", type: "t", title: "x" });
