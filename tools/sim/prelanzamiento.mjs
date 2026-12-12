@@ -19,6 +19,7 @@
  * proceso sale con 1 si alguno falló.
  */
 import { execFileSync } from "node:child_process";
+import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -231,7 +232,42 @@ async function crearOrg(etiqueta, vertical = "barberia") {
   return { etiqueta, orgId, slug, token, agentId, channelId: ch.data?.id ?? null };
 }
 
-/** Login del super admin de la marca Conversia (lo crea en el stack copiando el de TuBot del seed). */
+// TOTP (RFC 6238, SHA-1, 6 dígitos, 30 s) — el mismo que valida `apps/api/src/platform/totp.ts`.
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+function base32(buf) {
+  let bits = 0, valor = 0, out = "";
+  for (const b of buf) {
+    valor = (valor << 8) | b;
+    bits += 8;
+    while (bits >= 5) { out += B32[(valor >>> (bits - 5)) & 31]; bits -= 5; }
+  }
+  if (bits > 0) out += B32[(valor << (5 - bits)) & 31];
+  return out;
+}
+function desdeBase32(s) {
+  let bits = 0, valor = 0;
+  const out = [];
+  for (const ch of s) {
+    valor = (valor << 5) | B32.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) { out.push((valor >>> (bits - 8)) & 0xff); bits -= 8; }
+  }
+  return Buffer.from(out);
+}
+function codigoTotp(secreto) {
+  const contador = Buffer.alloc(8);
+  contador.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const h = createHmac("sha1", desdeBase32(secreto)).update(contador).digest();
+  const o = h[h.length - 1] & 0x0f;
+  const n = ((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3];
+  return String(n % 1_000_000).padStart(6, "0");
+}
+
+/**
+ * Login del super admin de la marca Conversia. Lo crea en el stack copiando el de TuBot del
+ * seed y, como el stack corre con NODE_ENV=production y ahí el 2FA es obligatorio, le activa uno
+ * con un secreto NUEVO en cada corrida (no queda ninguno escrito en el repo).
+ */
 async function loginSuperAdmin() {
   const envSim = readFileSync(join(AQUI, ".env.sim"), "utf8");
   const pass = /^PLATFORM_ADMIN_PASSWORD=(.*)$/m.exec(envSim)?.[1]?.trim();
@@ -243,8 +279,10 @@ async function loginSuperAdmin() {
        FROM platform_admins WHERE email=${sqlStr(email)} AND brand='tubot'
      ON CONFLICT (email, brand) DO NOTHING;`,
   );
+  const secreto = base32(randomBytes(20));
+  psql(`UPDATE platform_admins SET mfa_secret=${sqlStr(secreto)}, mfa_enabled_at=now() WHERE email=${sqlStr(email)} AND brand='conversia';`);
   limpiarRateLimits();
-  const r = await http("POST", "/platform/auth/login", { body: { email, password: pass } });
+  const r = await http("POST", "/platform/auth/login", { body: { email, password: pass, code: codigoTotp(secreto) } });
   if (r.status >= 300 || !r.data?.token) throw new Error(`login super admin: HTTP ${r.status} ${JSON.stringify(r.data).slice(0, 160)}`);
   return r.data.token;
 }

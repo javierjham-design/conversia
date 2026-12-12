@@ -15,7 +15,10 @@ en los tres caminos (modelo de la org, override por agente y borrador), y sus se
 solo modelos de la política. Si igual llega a responder uno, la excepción
 `modelo_sin_peso_de_credito` es `critical`, nombra la org y sale también por el canal de operación
 (`opsAlert`). `auditar-creditos.mjs` lista los agentes publicados y las orgs con modelo fuera de la
-política (en producción, el 12-dic: ninguno). De paso: `modeloConTarifa` mira solo claves propias
+política (en producción, el 12-dic: ninguno). La prueba de carga destapó que `raiseException` no
+deduplicaba bajo concurrencia (treinta turnos simultáneos creaban dos o tres excepciones iguales):
+ahora mira y crea dentro de una transacción con un cerrojo de aviso por (org, tipo, clave), lo que
+arregla el duplicado para TODAS las excepciones. De paso: `modeloConTarifa` mira solo claves propias
 (un modelo llamado `constructor` cobraba `NaN`), y se fijó el reloj de `agenda-nativa.test.ts`, que
 caducó el 11-dic y tumbaba main.
 
