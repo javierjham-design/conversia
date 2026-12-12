@@ -750,12 +750,27 @@ export class PublicController {
     res.redirect(302, `${web}/baja?ok=${ok ? "1" : "0"}`);
   }
 
+  /**
+   * El borrador del generador `/crear`, para retomarlo. Lo usa `/registro` para no pedir dos veces
+   * lo que el cliente ya escribió (recorrido QA, 12-dic-2026): nombre del negocio, correo y rubro.
+   * Nada más del borrador sale de acá (ni lo leído de su web, ni el prompt armado). 404 si venció.
+   */
   @Get("crear/:token")
   async crearGet(@Param("token") token: string) {
-    const d = await this.prisma.admin.draftSession.findUnique({ where: { token } });
-    if (!d || d.expiresAt < new Date()) throw new BadRequestException("Este borrador expiró. Crea tu asistente de nuevo.");
+    const limpio = String(token ?? "").trim();
+    const d = /^[A-Za-z0-9_-]{10,120}$/.test(limpio) ? await this.prisma.admin.draftSession.findUnique({ where: { token: limpio } }) : null;
+    if (!d || d.expiresAt < new Date()) throw new NotFoundException("Este borrador expiró. Crea tu asistente de nuevo.");
     const cfg = (d.config ?? {}) as Record<string, any>;
-    return { token: d.token, businessName: d.businessName, verticalName: cfg.verticalName ?? "Negocio", messagesUsed: d.messagesUsed, messagesLimit: 15, materialized: d.status === "materialized" };
+    return {
+      token: d.token,
+      businessName: d.businessName,
+      email: d.email ?? null,
+      vertical: d.vertical,
+      verticalName: cfg.verticalName ?? "Negocio",
+      messagesUsed: d.messagesUsed,
+      messagesLimit: 15,
+      materialized: d.status === "materialized",
+    };
   }
 
   @Post("crear/:token/simulate")

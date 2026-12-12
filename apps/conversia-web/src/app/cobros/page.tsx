@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { leerRetorno, pagoConfirmado, type FacturaReciente, type Retorno } from "@/lib/cobros-retorno";
 import { estaEnPrueba, planesParaCambiar, planesQueSeMuestran, textoDePrueba } from "@/lib/cobros-planes";
 import { condicionesParaMostrar, fichasDePlanes, type CondicionesDeCobro } from "@/lib/cobros-ficha";
+import { estadoDelTope } from "@/lib/recarga-tope";
 
 /**
  * COBROS — la pantalla de dinero del cliente de Conversia (su plan, sus créditos y su
@@ -1002,6 +1003,8 @@ function RecargaAutomatica({ tieneTarjeta }: { tieneTarjeta: boolean }) {
   // pantalla vuelve a pedir la casilla (y el servidor lo exige igual). Sin esto, el
   // consentimiento dado por $249.900 valía para cualquier cifra que se escribiera después.
   const [topeGuardado, setTopeGuardado] = useState<number | null>(null);
+  // La casilla de ESTA edición: la que cuenta cuando el tope sube (empieza sin marcar).
+  const [consentEstaEdicion, setConsentEstaEdicion] = useState(false);
 
   useEffect(() => {
     api<AutoRecargaCfg>("/billing/auto-recharge")
@@ -1014,11 +1017,15 @@ function RecargaAutomatica({ tieneTarjeta }: { tieneTarjeta: boolean }) {
   const pack = cfg.packs.find((p) => p.code === cfg.packCode) ?? cfg.packs[0] ?? null;
   const topeVeces = pack && pack.priceClp > 0 ? Math.floor(cfg.monthlyCapClp / pack.priceClp) : 0;
   const topeMaximo = pack?.topeMaximoClp ?? (pack ? pack.priceClp * (cfg.maxRecargasMes ?? 10) : 0);
-  const subeElTope = topeGuardado != null && cfg.monthlyCapClp > topeGuardado;
-  const sobreElTecho = topeMaximo > 0 && cfg.monthlyCapClp > topeMaximo;
-  // Para guardar hacen falta las tres: la casilla marcada, un tope dentro del techo, y —si
-  // el tope SUBE— la casilla marcada en ESTA edición.
-  const puedeGuardar = consent && !sobreElTecho && !(subeElTope && !consent);
+  // Si el tope SUBE, la casilla que cuenta es la de ESTA edición, que empieza sin marcar: antes
+  // seguía marcada desde el consentimiento anterior y Guardar quedaba habilitado.
+  const { subeElTope, sobreElTecho, casillaMarcada, puedeGuardar } = estadoDelTope({
+    topeGuardado,
+    topeNuevo: cfg.monthlyCapClp,
+    topeMaximo,
+    consent,
+    consentEstaEdicion,
+  });
 
   async function guardar(enabled: boolean, cambios: Partial<AutoRecargaCfg> = {}) {
     setBusy(true);
@@ -1026,7 +1033,7 @@ function RecargaAutomatica({ tieneTarjeta }: { tieneTarjeta: boolean }) {
     try {
       const body = {
         enabled,
-        consent,
+        consent: casillaMarcada,
         thresholdRemaining: cambios.thresholdRemaining ?? cfg!.thresholdRemaining,
         packCode: (cambios.packCode ?? cfg!.packCode ?? pack?.code) || undefined,
         monthlyCapClp: cambios.monthlyCapClp ?? cfg!.monthlyCapClp,
@@ -1034,6 +1041,9 @@ function RecargaAutomatica({ tieneTarjeta }: { tieneTarjeta: boolean }) {
       const r = await api<AutoRecargaCfg & { ok: boolean }>("/billing/auto-recharge", { method: "PUT", body: JSON.stringify(body) });
       setCfg({ ...cfg!, ...r });
       setTopeGuardado(r.monthlyCapClp ?? body.monthlyCapClp);
+      // Lo guardado ya es el tope autorizado: la próxima subida vuelve a pedir la casilla.
+      setConsent(Boolean((r as { consentAt?: string | null }).consentAt));
+      setConsentEstaEdicion(false);
       setMsg(enabled ? "Recarga automática activada." : "Recarga automática desactivada.");
     } catch (e) {
       setMsg((e as Error).message);
@@ -1058,7 +1068,13 @@ function RecargaAutomatica({ tieneTarjeta }: { tieneTarjeta: boolean }) {
       ) : !pack ? null : (
         <>
           <label style={{ display: "flex", gap: 10, alignItems: "flex-start", fontSize: 13.5, cursor: "pointer", marginBottom: 12 }}>
-            <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} disabled={busy} style={{ marginTop: 3 }} />
+            <input
+              type="checkbox"
+              checked={casillaMarcada}
+              onChange={(e) => (subeElTope ? setConsentEstaEdicion(e.target.checked) : setConsent(e.target.checked))}
+              disabled={busy}
+              style={{ marginTop: 3 }}
+            />
             <span>
               Autorizo a cobrar <b>{clpRec(pack.priceClp)}</b> a mi tarjeta cuando mis {unidad} se estén agotando,
               con un tope de <b>{clpRec(cfg.monthlyCapClp)}</b> al mes{topeVeces > 0 ? ` (hasta ${topeVeces} ${topeVeces === 1 ? "recarga" : "recargas"})` : ""}.

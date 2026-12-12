@@ -6,6 +6,7 @@ import { EncabezadoSeccion } from "@/components/EncabezadoSeccion";
 import { GoogleSyncButton } from "@/components/GoogleSyncButton";
 import { api } from "@/lib/api";
 import { conMayusculaInicial } from "@/lib/reloj-negocio";
+import { instanteDesdePartes, partesLocales } from "@/lib/agenda-hora";
 
 type Appt = {
   id: string;
@@ -386,8 +387,10 @@ function CalendarGrid({
 
 function ApptActions({ appt, onClose, onDone }: { appt: Appt; onClose: () => void; onDone: () => void }) {
   const [mode, setMode] = useState<"menu" | "reschedule">("menu");
-  const [date, setDate] = useState(appt.startsAt.slice(0, 10));
-  const [time, setTime] = useState(hhmm(appt.startsAt));
+  // Fecha y hora en la MISMA zona (la del navegador, la de la grilla): con la fecha en UTC, una
+  // cita de las 21:00 o más tarde abría con el día siguiente y guardar sin tocar nada la movía.
+  const [date, setDate] = useState(() => partesLocales(appt.startsAt).date);
+  const [time, setTime] = useState(() => partesLocales(appt.startsAt).time);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const durationMin = Math.max(5, Math.round((new Date(appt.endsAt).getTime() - new Date(appt.startsAt).getTime()) / 60000));
@@ -406,7 +409,7 @@ function ApptActions({ appt, onClose, onDone }: { appt: Appt; onClose: () => voi
 
   async function reschedule(e: React.FormEvent) {
     e.preventDefault();
-    const startsAt = new Date(`${date}T${time}`);
+    const startsAt = instanteDesdePartes(date, time);
     const endsAt = new Date(startsAt.getTime() + durationMin * 60000);
     await patch({ startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(), status: "RESCHEDULED" });
   }

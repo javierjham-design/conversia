@@ -195,16 +195,53 @@ async function tryRefresh(): Promise<boolean> {
   return refreshInFlight;
 }
 
+/**
+ * ERRORES QUE NO SON DEL SERVIDOR, EN ESPAÑOL Y CON ACCIÓN (recorrido QA, 12-dic-2026).
+ *
+ * Sin red, el navegador rechaza el `fetch` con un `TypeError` cuyo texto depende del navegador
+ * —«Failed to fetch» en Chrome, «Load failed» en Safari, «NetworkError when attempting…» en
+ * Firefox— y cada pantalla mostraba `e.message` tal cual: el cliente veía inglés en el login, el
+ * registro, Canales y Recuperar. Se traduce en UN lugar.
+ */
+export const SIN_CONEXION = "Sin conexión. Revisa tu internet e intenta de nuevo.";
+/** El 413 lo corta el parser antes de llegar al controlador: no trae mensaje propio. */
+export const ARCHIVO_DEMASIADO_GRANDE = "El archivo es demasiado grande (máximo 5 MB).";
+
+/** ¿Es la falla de red del navegador (no una respuesta del servidor)? */
+export function esFallaDeRed(e: unknown): boolean {
+  return e instanceof TypeError && /failed to fetch|load failed|networkerror|network request failed|fetch failed/i.test(e.message);
+}
+
+/** El texto que se le muestra al usuario para un error cualquiera: nunca el crudo del navegador. */
+export function textoDeError(e: unknown, respaldo = "Algo salió mal. Intenta de nuevo en un momento."): string {
+  if (esFallaDeRed(e)) return SIN_CONEXION;
+  const m = e instanceof Error ? e.message.trim() : "";
+  return m || respaldo;
+}
+
+/** El mensaje de una respuesta HTTP con error: el del servidor si lo trae; si no, uno con sentido. */
+export function mensajeDeRespuesta(status: number, body: { message?: unknown }): string {
+  if (status === 413) return ARCHIVO_DEMASIADO_GRANDE;
+  if (typeof body.message === "string" && body.message.trim()) return body.message;
+  return `Error ${status}`;
+}
+
 export async function api<T>(path: string, init?: RequestInit, _retried = false): Promise<T> {
   const token = getToken();
-  const res = await fetch(`${API}${path}`, {
-    ...init,
-    headers: {
-      "content-type": "application/json",
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API}${path}`, {
+      ...init,
+      headers: {
+        "content-type": "application/json",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (e) {
+    if (esFallaDeRed(e)) throw Object.assign(new Error(SIN_CONEXION), { status: 0 });
+    throw e;
+  }
 
   // 401 en una llamada AUTENTICADA (había token) y fuera de las rutas de auth → sesión vencida.
   // Bloque 3: intentamos renovar UNA vez con el refresh token y reintentamos. Bloque 1: si no se
@@ -221,7 +258,7 @@ export async function api<T>(path: string, init?: RequestInit, _retried = false)
     // burbuja del asistente en una cuenta que no es de la marca) de un fallo transitorio.
     // Y el `code` de negocio cuando la API lo manda (p. ej. `charging_not_configured`), para
     // que la pantalla no tenga que adivinar por el texto qué botón ofrecer.
-    const err = new Error(body.message ?? `Error ${res.status}`) as Error & { status?: number; code?: string };
+    const err = new Error(mensajeDeRespuesta(res.status, body)) as Error & { status?: number; code?: string };
     err.status = res.status;
     if (typeof body.code === "string") err.code = body.code;
     throw err;

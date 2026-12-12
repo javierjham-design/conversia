@@ -7,6 +7,7 @@ import { ArrowRight, Send, Sparkles } from "lucide-react";
 // Público (sin auth): habla directo a la API con fetch.
 
 import { apiBase } from "@/lib/api-base";
+import { textoDeError } from "@/lib/api";
 import { medirHito } from "@/lib/medicion-pagina";
 import { usarPrecios } from "@/lib/usar-precios";
 const API = apiBase();
@@ -95,7 +96,8 @@ export default function Crear() {
       setVerticalName(d.verticalName);
       setSteps(d.steps ?? ["Configurando tu asistente…", "Listo."]);
     } catch (e) {
-      setErr((e as Error).message);
+      // Sin red el fetch falla con el texto del navegador («Failed to fetch»): nunca crudo.
+      setErr(textoDeError(e, "No se pudo crear el asistente."));
       setStage("form");
     }
   }

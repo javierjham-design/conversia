@@ -188,6 +188,31 @@ export async function withTenant<T>(
 }
 
 /**
+ * LECTURAS DE TENANT EN UNA SOLA IDA A LA BASE (prelanzamiento, 12-dic-2026).
+ *
+ * `withTenant` abre una transacción INTERACTIVA: la conexión queda tomada mientras Node va y
+ * viene entre consulta y consulta. Bajo carga (20 personas abriendo conversaciones en la bandeja)
+ * el pool entero quedaba «idle in transaction» con Postgres a un tercio de su CPU, y abrir un hilo
+ * pasaba de 13 ms a casi un segundo. Para LECTURAS que no dependen unas de otras, esto manda todo
+ * de una vez en una transacción por lotes: el mismo `set_config('app.org_id', …, true)` primero
+ * —RLS rige igual, es la misma transacción— y la conexión se ocupa solo lo que tarda Postgres.
+ *
+ * Devuelve los resultados de `consultas` en el mismo orden. Solo para lecturas (o escrituras que no
+ * dependen de lo leído): lo que necesite decidir con un resultado va por `withTenant`.
+ */
+export async function leerComoTenant<T extends readonly Prisma.PrismaPromise<unknown>[]>(
+  orgId: string,
+  consultas: (db: PrismaClient) => readonly [...T],
+  client: PrismaClient = getPrisma(),
+): Promise<{ [K in keyof T]: Awaited<T[K]> }> {
+  if (!orgId || typeof orgId !== "string") {
+    throw new Error("leerComoTenant: organizationId requerido");
+  }
+  const [, ...resultados] = await client.$transaction([client.$queryRaw`SELECT set_config('app.org_id', ${orgId}, true)`, ...consultas(client)]);
+  return resultados as unknown as { [K in keyof T]: Awaited<T[K]> };
+}
+
+/**
  * ¿La conexión de tenant AÍSLA de verdad?
  *
  * `withTenant` no aísla por sí mismo: setea `app.org_id` y confía en que las políticas RLS

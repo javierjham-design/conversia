@@ -15,6 +15,11 @@
  * host) y Redis con `redis-cli` dentro del suyo. Si el host tiene los dos, `SIM_PSQL=psql`
  * los usa directo (como `sim250`).
  *
+ * LATENCIA: en Windows, el proxy de puertos de Docker Desktop suma cientos de milisegundos bajo
+ * concurrencia (medido el 12-dic: p95 de 501 ms desde el host contra 266 ms desde la red del
+ * stack, mismo código y misma carga). Para medir la API y no ese proxy, correr el script DENTRO
+ * de la red con `bash tools/sim/prelanzamiento-en-red.sh e7` (pone `SIM_EN_RED=1`).
+ *
  * Cada ola termina con `OK <n> checks` o con la lista de CRITICO/ALTO que fallaron, y el
  * proceso sale con 1 si alguno falló.
  */
@@ -54,13 +59,16 @@ const sqlStr = (s) => `'${String(s).replace(/'/g, "''")}'`;
 const sqlIn = (ids) => `(${ids.map(sqlStr).join(",") || "NULL"})`;
 
 // ───────────────────────── base y redis del stack ─────────────────────────
+const EN_RED = process.env.SIM_EN_RED === "1"; // corriendo dentro de la red del stack
 function psql(sql) {
-  const usarHost = process.env.SIM_PSQL;
+  const usarHost = process.env.SIM_PSQL ?? (EN_RED ? "psql" : null);
   const args = usarHost
-    ? ["-h", process.env.SIM_PG_HOST ?? "localhost", "-p", process.env.SIM_PG_PORT ?? "5433", "-U", "postgres", "-d", PG_DB, "-t", "-A", "-v", "ON_ERROR_STOP=1", "-c", sql]
-    : ["exec", "-i", PG_CONTAINER, "psql", "-U", "postgres", "-d", PG_DB, "-t", "-A", "-v", "ON_ERROR_STOP=1", "-c", sql];
+    ? ["-h", process.env.SIM_PG_HOST ?? (EN_RED ? "postgres" : "localhost"), "-p", process.env.SIM_PG_PORT ?? (EN_RED ? "5432" : "5433"), "-U", "postgres", "-d", PG_DB, "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1"]
+    : ["exec", "-i", PG_CONTAINER, "psql", "-U", "postgres", "-d", PG_DB, "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1"];
   try {
-    return execFileSync(usarHost ? usarHost : "docker", args, { encoding: "utf8", env: { ...process.env, PGPASSWORD: process.env.SIM_PG_PASSWORD ?? "postgres" }, maxBuffer: 64 * 1024 * 1024 }).trim();
+    // El SQL va por la entrada estándar, no como argumento: una lista de miles de ids no cabe en
+    // la línea de comandos (ENAMETOOLONG en Windows).
+    return execFileSync(usarHost ? usarHost : "docker", args, { input: sql, encoding: "utf8", env: { ...process.env, PGPASSWORD: process.env.SIM_PG_PASSWORD ?? "postgres" }, maxBuffer: 64 * 1024 * 1024 }).trim();
   } catch (e) {
     throw new Error(`psql falló: ${sql.slice(0, 120)} → ${String(e.stderr || e.message).slice(0, 300)}`);
   }
@@ -68,18 +76,20 @@ function psql(sql) {
 const psqlNum = (sql) => Number(psql(sql) || 0);
 const psqlFilas = (sql) => psql(sql).split("\n").filter(Boolean).map((l) => l.split("|"));
 function redis(...args) {
-  const usarHost = process.env.SIM_REDIS_CLI;
+  const usarHost = process.env.SIM_REDIS_CLI ?? (EN_RED ? "redis-cli" : null);
+  const red = EN_RED ? ["-h", process.env.SIM_REDIS_HOST ?? "redis"] : [];
   try {
-    return execFileSync(usarHost ? usarHost : "docker", usarHost ? args : ["exec", "-i", REDIS_CONTAINER, "redis-cli", ...args], { encoding: "utf8" }).trim();
+    return execFileSync(usarHost ? usarHost : "docker", usarHost ? [...red, ...args] : ["exec", "-i", REDIS_CONTAINER, "redis-cli", ...args], { encoding: "utf8" }).trim();
   } catch (e) {
     return `ERR:${String(e.message).slice(0, 120)}`;
   }
 }
 /** Borra los contadores de antiabuso del registro/login (una sola IP da de alta decenas de cuentas). */
 function limpiarRateLimits() {
-  if (process.env.SIM_REDIS_CLI) return;
+  const borrar = (cli) => `${cli} --scan --pattern 'rl:*' | xargs -r ${cli} del >/dev/null`;
   try {
-    execFileSync("docker", ["exec", "-i", REDIS_CONTAINER, "sh", "-c", "redis-cli --scan --pattern 'rl:*' | xargs -r redis-cli del >/dev/null"], { encoding: "utf8" });
+    if (EN_RED) execFileSync("sh", ["-c", borrar(`redis-cli -h ${process.env.SIM_REDIS_HOST ?? "redis"}`)], { encoding: "utf8" });
+    else if (!process.env.SIM_REDIS_CLI) execFileSync("docker", ["exec", "-i", REDIS_CONTAINER, "sh", "-c", borrar("redis-cli")], { encoding: "utf8" });
   } catch {
     /* sin rate limits que borrar */
   }
@@ -377,8 +387,135 @@ async function e1() {
   writeFileSync(join(OUT_DIR, "prelanzamiento-e1.json"), JSON.stringify({ orgs: orgs.map(({ token, ...o }) => o), dTypo, dNormal, pT, pN }, null, 1));
 }
 
+// ═════════════════════════ E7 — bandeja bajo carga ═════════════════════════
+/**
+ * 20 usuarios a la vez durante 5 min sobre una bandeja de 2.000 conversaciones. Cada usuario
+ * hace clic cada 200 ms SIN esperar a que cargue el hilo anterior (así es como aparece la
+ * carrera), y cada tanto responde en la conversación seleccionada; uno de cada 10 envíos es un
+ * adjunto de 4 MB.
+ *
+ * El usuario virtual aplica la MISMA regla que la bandeja (`lib/hilo-vigente.ts`): un hilo que
+ * llega cuando ya se seleccionó otra conversación se descarta, y al abrir una conversación el hilo
+ * se vacía hasta que llega el suyo. Se mide que nunca se responda mirando otro hilo y que el
+ * mensaje quede guardado en la conversación seleccionada.
+ *
+ * Los adjuntos en el stack responden 400 «El canal no tiene número de WhatsApp» (el canal es MOCK
+ * y el adjunto sube a Meta directo): lo que se mide es que el CUERPO entre (antes: 413).
+ */
+async function e7() {
+  console.log("\n== E7 — bandeja: carrera al cambiar de conversación, adjuntos de 4 MB, latencia ==");
+  const DUR_MS = Number(process.env.E7_MIN ?? 5) * 60_000;
+  const USUARIOS = Number(process.env.E7_USUARIOS ?? 20);
+  const N_CONV = Number(process.env.E7_CONVERSACIONES ?? 2000);
+  const CLIC_MS = Number(process.env.E7_CLIC_MS ?? 200);
+  const ENVIO_CADA_CLICS = Number(process.env.E7_ENVIO_CADA ?? 5);
+  const stamp = Date.now().toString(36);
+  const etiqueta = `e7-${stamp}`;
+  const o = await crearOrg(etiqueta, "dental");
+  const canal = psql(`SELECT id FROM channel_connections WHERE organization_id=${sqlStr(o.orgId)} AND type='MOCK' LIMIT 1;`);
+  const pre = `pre7_${stamp}_`;
+  psql(`INSERT INTO contacts (id, organization_id, phone, first_name, created_at, updated_at)
+        SELECT ${sqlStr(pre + "c")}||g, ${sqlStr(o.orgId)}, '+5698'||lpad(g::text,7,'0'), 'Cliente '||g, now(), now() FROM generate_series(1,${N_CONV}) g;`);
+  psql(`INSERT INTO conversations (id, organization_id, contact_id, channel_connection_id, status, ai_enabled, last_message_at, last_message_preview, created_at, updated_at)
+        SELECT ${sqlStr(pre + "v")}||g, ${sqlStr(o.orgId)}, ${sqlStr(pre + "c")}||g, ${sqlStr(canal)}, 'OPEN', false, now() - (g||' minutes')::interval, 'Hola, ¿tienen hora?', now(), now() FROM generate_series(1,${N_CONV}) g;`);
+  psql(`INSERT INTO messages (id, organization_id, conversation_id, direction, type, body, status, author_type, created_at)
+        SELECT ${sqlStr(pre + "m")}||g, ${sqlStr(o.orgId)}, ${sqlStr(pre + "v")}||g, 'INBOUND', 'TEXT', 'Hola, ¿tienen hora esta semana?', 'DELIVERED', 'CONTACT', now() - (g||' minutes')::interval FROM generate_series(1,${N_CONV}) g;`);
+  const ids = Array.from({ length: N_CONV }, (_, k) => `${pre}v${k + 1}`);
+  console.log(`  org ${o.slug}: ${psqlNum(`SELECT count(*) FROM conversations WHERE organization_id=${sqlStr(o.orgId)};`)} conversaciones · ${USUARIOS} usuarios · ${DUR_MS / 60000} min`);
+
+  // Una sesión por usuario (login real), no el mismo token para los veinte.
+  const cred = datosDeRegistro(etiqueta, "dental");
+  const tokens = [];
+  for (let u = 0; u < USUARIOS; u++) {
+    limpiarRateLimits();
+    const r = await http("POST", "/auth/login", { body: { email: cred.email, password: cred.password } });
+    if (!r.data?.token) throw new Error(`login usuario ${u}: HTTP ${r.status} ${JSON.stringify(r.data).slice(0, 120)}`);
+    tokens.push(r.data.token);
+  }
+
+  const adjunto = randomBytes(4 * 1024 * 1024).toString("base64");
+  const latGet = [];
+  const estadosGet = new Map();
+  const estadosEnvio = new Map();
+  const estadosAdjunto = new Map();
+  const envios = []; // { seleccionada, mostrada, messageId }
+  let descartados = 0;
+  const fin = Date.now() + DUR_MS;
+  const sumar = (m, k) => m.set(k, (m.get(k) ?? 0) + 1);
+
+  async function usuario(u) {
+    const token = tokens[u];
+    const yo = { sel: null, mostrada: null };
+    let clics = 0;
+    let enviosDelUsuario = 0;
+    let rnd = (u + 1) * 7919;
+    const azar = () => (rnd = (rnd * 48271) % 2147483647) / 2147483647;
+    while (Date.now() < fin) {
+      const id = ids[Math.floor(azar() * ids.length)];
+      // Clic: se selecciona YA y el hilo se vacía; la carga sale sin esperarla.
+      yo.sel = id;
+      yo.mostrada = null;
+      const carga = http("GET", `/conversations/${id}/messages`, { token }).then((r) => {
+        latGet.push(r.ms);
+        sumar(estadosGet, r.status);
+        if (yo.sel === id && r.status === 200) yo.mostrada = id; // la regla de la bandeja
+        else descartados++;
+      });
+      clics++;
+      if (clics % ENVIO_CADA_CLICS === 0) {
+        // Responder: el dueño escribe sobre el hilo que tiene delante, cuando ya cargó.
+        await carga;
+        if (yo.mostrada) {
+          enviosDelUsuario++;
+          const conv = yo.sel;
+          if (enviosDelUsuario % 10 === 0) {
+            const r = await http("POST", `/conversations/${conv}/attachments`, { token, body: { kind: "image", filename: "foto.jpg", mime: "image/jpeg", dataBase64: adjunto } });
+            sumar(estadosAdjunto, r.status);
+          } else {
+            // La conversación a la que se le responde va en el texto: así la base dice sola si el
+            // mensaje quedó guardado en otra.
+            const r = await http("POST", `/conversations/${conv}/messages`, { token, body: { text: `respuesta ${u}-${enviosDelUsuario} [${conv}]` } });
+            sumar(estadosEnvio, r.status);
+            envios.push({ seleccionada: conv, mostrada: yo.mostrada, messageId: r.data?.id ?? null });
+          }
+        }
+      }
+      await sleep(CLIC_MS);
+    }
+  }
+  const t0 = Date.now();
+  await Promise.all(tokens.map((_, u) => usuario(u)));
+  console.log(`  ${latGet.length} cargas de hilo (${descartados} descartadas por llegar tarde) · ${envios.length} respuestas · adjuntos ${JSON.stringify(Object.fromEntries(estadosAdjunto))} en ${((Date.now() - t0) / 1000) | 0}s`);
+
+  // Mirando un hilo y guardando en otro: desde el cliente y desde la base.
+  const mirandoOtro = envios.filter((e) => e.mostrada !== e.seleccionada).length;
+  const conId = envios.filter((e) => e.messageId);
+  const enOtra = psqlNum(
+    `SELECT count(*) FROM messages WHERE organization_id=${sqlStr(o.orgId)} AND direction='OUTBOUND' AND body LIKE 'respuesta %' AND position('[' || conversation_id || ']' in body) = 0;`,
+  );
+  const guardadosEnBase = psqlNum(`SELECT count(*) FROM messages WHERE organization_id=${sqlStr(o.orgId)} AND direction='OUTBOUND' AND body LIKE 'respuesta %';`);
+  CHECK(envios.length > 0 && conId.length === envios.length && guardadosEnBase === envios.length, "CRITICO", "e7-hay-respuestas", `${envios.length} respuestas, ${conId.length} con id, ${guardadosEnBase} en la base (estados ${JSON.stringify(Object.fromEntries(estadosEnvio))})`, "> 0 y todas guardadas");
+  CHECK(mirandoOtro === 0 && enOtra === 0, "CRITICO", "e7-sin-respuestas-en-otra-conversacion", `${mirandoOtro} enviadas mirando otro hilo · ${enOtra} guardadas en otra conversación`, "0 y 0");
+  CHECK(descartados > 0, "MEDIO", "e7-hubo-carrera", `${descartados} hilos llegaron tarde y se descartaron`, "> 0 (si no hubo carrera, la prueba no la ejercitó)");
+  const n413 = (estadosAdjunto.get(413) ?? 0) + (estadosEnvio.get(413) ?? 0);
+  const nAdj = [...estadosAdjunto.values()].reduce((a, b) => a + b, 0);
+  CHECK(nAdj > 0 && n413 === 0, "CRITICO", "e7-sin-413", `${nAdj} adjuntos de 4 MB → ${JSON.stringify(Object.fromEntries(estadosAdjunto))}`, "0 respuestas 413");
+  const errores5xx = [...estadosGet.entries()].filter(([s]) => s >= 500).reduce((a, [, n]) => a + n, 0);
+  CHECK(errores5xx === 0, "ALTO", "e7-sin-5xx-al-cargar-hilos", `${errores5xx} cargas con 5xx (estados ${JSON.stringify(Object.fromEntries(estadosGet))})`, "0");
+  // La lectura del hilo va en una transacción por lotes (no interactiva): RLS tiene que seguir
+  // aislando. Una conversación de OTRA org con el token de esta → 404, nunca su contenido.
+  const ajena = psql(`SELECT id FROM conversations WHERE organization_id <> ${sqlStr(o.orgId)} ORDER BY created_at DESC LIMIT 1;`);
+  if (ajena) {
+    const r = await http("GET", `/conversations/${ajena}/messages`, { token: tokens[0] });
+    CHECK(r.status === 404, "CRITICO", "e7-hilo-ajeno-404", `conversación de otra org → ${r.status}`, "404 (RLS sigue aislando con la lectura por lotes)");
+  }
+  const p = p95(latGet);
+  CHECK(p != null && p < 400, "ALTO", "e7-p95-get-messages", `p95 GET /conversations/:id/messages = ${p} ms (${latGet.length} cargas)`, "< 400 ms");
+  writeFileSync(join(OUT_DIR, "prelanzamiento-e7.json"), JSON.stringify({ org: o.slug, cargas: latGet.length, descartados, envios: envios.length, mirandoOtro, enOtra, estadosGet: Object.fromEntries(estadosGet), estadosAdjunto: Object.fromEntries(estadosAdjunto), p95: p }, null, 1));
+}
+
 // ═════════════════════════ main ═════════════════════════
-const OLAS = { e1 };
+const OLAS = { e1, e7 };
 const pedido = process.argv[2] ?? "all";
 const aCorrer = pedido === "all" ? Object.keys(OLAS) : pedido.split(",");
 for (const o of aCorrer) if (!OLAS[o]) {
