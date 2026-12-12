@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { computeNativeSlots } from "@conversia/scheduling";
 import { bloquesDeTrabajo, ocupadasDeCitas, profesionalDeCita, profesionalesQueAtienden } from "./agenda-nativa";
 
@@ -37,6 +37,13 @@ describe("lo ocupado incluye las citas que agendó el bot", () => {
   });
 
   it("y el motor deja de ofrecer esa hora", () => {
+    // El reloj se FIJA antes del día de la cita: el motor solo ofrece horas futuras, y con la
+    // fecha escrita a mano la prueba caducó el 11-dic-2026 y tumbó main para todos los PR (la
+    // misma trampa que #701 arregló en scheduling-dedup).
+    vi.useFakeTimers({ now: new Date("2026-12-01T12:00:00-03:00") });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     // De punta a punta con el motor real: la hora agendada por el bot ya no sale como libre.
     const base = { fromDate: "2026-12-10", toDate: "2026-12-10", workBlocks: [{ day: 4, start: "15:00", end: "17:00" }], durationMin: 30, slotStepMin: 30, minAdvanceMin: 0, timeZone: "America/Santiago" };
     // El motor devuelve la hora con su desfase local ("…T16:00:00-03:00"): se compara el instante.

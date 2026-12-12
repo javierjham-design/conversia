@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { computeNativeSlots } from "./availability";
 import { mapDentalinkCita } from "./dentalink";
 import { MockSchedulingProvider, NativeSchedulingProvider } from "./index";
@@ -141,6 +141,12 @@ describe("los proveedores de agenda heredan la zona", () => {
   });
 
   it("el MOCK (probador de agentes y demos) también muestra la hora de Chile", async () => {
+    // Reloj FIJO antes de las dos fechas: el mock solo ofrece horas futuras, y con la fecha de
+    // verano escrita a mano la prueba caducó el 11-dic-2026 y tumbó main para todos los PR.
+    vi.useFakeTimers({ now: new Date("2026-12-01T12:00:00-03:00") });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const p = new MockSchedulingProvider({
       clinics: [{ id: "c1", name: "Local", timezone: ZONA_POR_DEFECTO }],
       professionals: [{ id: "p1", name: "Barbero" }],

@@ -89,10 +89,19 @@ describe("auditar un turno contra sus asientos", () => {
     expect(a.asientos).toBe(2);
   });
 
-  it("un modelo desconocido se audita como premium (igual que se cobra)", () => {
-    const a = auditarTurno(turno({ model: "modelo-que-nadie-definio" }), { deltas: [-50] }, CREDIT_POLICY_SEED);
-    expect(a.esperado).toBe(50);
+  it("un modelo desconocido se audita con el peso de respaldo (igual que se cobra desde el 12-dic)", () => {
+    const a = auditarTurno(turno({ model: "modelo-que-nadie-definio" }), { deltas: [-1] }, CREDIT_POLICY_SEED);
+    expect(a.esperado).toBe(1);
     expect(a.veredicto).toBe("ok");
+  });
+
+  it("un turno VIEJO cobrado premium (50) con su peso anotado sigue cuadrando, y se informa como peso cambiado", () => {
+    // Antes del 12-dic un modelo sin tarifa se cobraba 50. Con el peso aplicado en
+    // `usage_events.meta`, la auditoría lo juzga contra lo que se aplicó, no contra la regla de hoy.
+    const a = auditarTurno(turno({ model: "modelo-que-nadie-definio" }), { deltas: [-50], aplicado: { weight: 50, tokensPerCredit: 20_000 } }, CREDIT_POLICY_SEED);
+    expect(a.veredicto).toBe("ok");
+    expect(a.esperadoVigente).toBe(1);
+    expect(a.pesoCambiado).toBe(true);
   });
 
   it("tokens negativos o basura no hacen que el turno salga gratis", () => {

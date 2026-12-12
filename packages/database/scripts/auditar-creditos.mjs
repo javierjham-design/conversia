@@ -44,6 +44,7 @@ import {
   creditsForTurn,
   costoPorCreditoClp,
   margenSobreCostoPct,
+  modeloConTarifa,
   parseCreditPolicy,
   resumirAuditoria,
   verificarMonedero,
@@ -403,6 +404,45 @@ async function comoSi(ids, desde, hasta, cat) {
   console.log("");
 }
 
+/**
+ * Agentes PUBLICADOS con `config.model` fuera de la política y orgs con `settings.ai.model`
+ * fuera de la política. Lista org, agente y modelo. Conversia suma a `problemas` (es lo que se
+ * cobra); TuBot va como aviso.
+ */
+async function modelosFueraDePolitica(policy) {
+  const agentes = await prisma.$queryRawUnsafe(
+    `SELECT o.id AS org_id, o.slug, coalesce(o.brand,'tubot') AS brand, a.name AS agente, v.config->>'model' AS modelo
+       FROM agents a
+       JOIN organizations o ON o.id = a.organization_id
+       JOIN agent_versions v ON v.id = a.current_version_id
+      WHERE a.deleted_at IS NULL AND coalesce(v.config->>'model','') <> ''`,
+  );
+  const orgs = await prisma.$queryRawUnsafe(
+    `SELECT id AS org_id, slug, coalesce(brand,'tubot') AS brand, settings->'ai'->>'model' AS modelo
+       FROM organizations
+      WHERE coalesce(settings->'ai'->>'model','') <> ''`,
+  );
+  const fuera = (filas) => filas.filter((f) => (!ORG || f.org_id === ORG) && !modeloConTarifa(f.modelo, policy));
+  const malosAgentes = fuera(agentes);
+  const malasOrgs = fuera(orgs);
+  console.log("── MODELOS FUERA DE LA POLÍTICA");
+  if (malosAgentes.length === 0 && malasOrgs.length === 0) {
+    console.log(`   ✔ ningún agente publicado (${agentes.length} con modelo propio) ni org (${orgs.length} con modelo propio) fuera de la política.\n`);
+    return;
+  }
+  for (const f of malosAgentes) {
+    console.log(`   ✖ ${f.brand} · org ${f.slug} · agente «${f.agente}» publicado con modelo «${f.modelo}» (sin tarifa)`);
+    if (f.brand === "conversia") problemas++;
+    else avisos.push(`TuBot · org ${f.slug}: el agente «${f.agente}» apunta a «${f.modelo}», que no está en la política.`);
+  }
+  for (const f of malasOrgs) {
+    console.log(`   ✖ ${f.brand} · org ${f.slug} · modelo de TODA la org «${f.modelo}» (sin tarifa)`);
+    if (f.brand === "conversia") problemas++;
+    else avisos.push(`TuBot · org ${f.slug}: el modelo de la org es «${f.modelo}», que no está en la política.`);
+  }
+  console.log("   Cámbialo desde el Super Admin (el selector solo ofrece modelos con tarifa) o agrega su peso a platform_settings.aiCredits.\n");
+}
+
 let _pol = null;
 async function politicaCache() {
   if (!_pol) _pol = (await politicaVigente()).policy;
@@ -455,6 +495,14 @@ async function main() {
     );
   }
   console.log("");
+
+  // ───────────── modelos fuera de la política (prelanzamiento, 12-dic-2026) ─────────────
+  // Un agente o una org apuntando a un modelo SIN TARIFA es el error que vació saldos: antes se
+  // cobraba premium (50 créditos por respuesta). Hoy se cobra con el peso de respaldo y el Super
+  // Admin ya no deja guardarlo, pero lo que quedó escrito de antes —o lo que alguien ponga a mano
+  // en la base— solo se ve mirando. En Conversia es plata (problema); en TuBot no se cobran
+  // créditos, pero el agente igual está mal configurado (aviso).
+  await modelosFueraDePolitica(policy);
 
   if (COMO_SI.length > 0) {
     const d = VENTANA_DESDE ? new Date(VENTANA_DESDE) : desde;

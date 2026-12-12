@@ -335,17 +335,38 @@ export async function raiseException(
   admin: PrismaClient,
   input: { organizationId: string; type: string; title: string; severity?: "info" | "warning" | "critical"; detail?: string; dedupeKey?: string },
 ): Promise<boolean> {
+  const data = { organizationId: input.organizationId, type: input.type, title: input.title, severity: input.severity ?? "warning", detail: input.detail ?? null, dedupeKey: input.dedupeKey ?? null };
   try {
-    if (input.dedupeKey) {
+    // Un cliente de TRANSACCIÓN no tiene `$transaction`: ahí se deduplica como antes (sin
+    // cerrojo) en vez de fallar y quedarse sin excepción, que es peor que una repetida.
+    if (input.dedupeKey && typeof (admin as { $transaction?: unknown }).$transaction !== "function") {
       const open = await admin.platformException.findFirst({
         where: { organizationId: input.organizationId, type: input.type, dedupeKey: input.dedupeKey, status: { in: ["open", "assigned"] } },
         select: { id: true },
       });
-      if (open) return true; // ya hay una abierta igual
+      if (open) return true;
+      await admin.platformException.create({ data });
+      return true;
     }
-    await admin.platformException.create({
-      data: { organizationId: input.organizationId, type: input.type, title: input.title, severity: input.severity ?? "warning", detail: input.detail ?? null, dedupeKey: input.dedupeKey ?? null },
-    });
+    if (input.dedupeKey) {
+      // «Mirar y después crear» no deduplica bajo concurrencia: treinta turnos simultáneos del
+      // mismo cliente miraban todos a la vez, ninguno veía la excepción abierta y se creaban
+      // varias (prueba de carga de prelanzamiento, 12-dic-2026). El cerrojo de aviso de la
+      // transacción serializa SOLO a los que levantan la misma (org, tipo, clave); se suelta
+      // solo al terminar la transacción.
+      const clave = `exc:${input.organizationId}:${input.type}:${input.dedupeKey}`;
+      return await admin.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${clave}, 0))`;
+        const open = await tx.platformException.findFirst({
+          where: { organizationId: input.organizationId, type: input.type, dedupeKey: input.dedupeKey, status: { in: ["open", "assigned"] } },
+          select: { id: true },
+        });
+        if (open) return true; // ya hay una abierta igual
+        await tx.platformException.create({ data });
+        return true;
+      });
+    }
+    await admin.platformException.create({ data });
     return true;
   } catch (e) {
     console.error(`✖ raiseException (${input.type}/${input.organizationId}):`, (e as Error).message);

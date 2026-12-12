@@ -97,7 +97,10 @@ describe("el camino de TODA la organización usa esa decisión", () => {
   });
 
   it("y el mensaje dice el impacto en créditos y cómo seguir", () => {
-    const pide = bloque![0].match(/throw new BadRequestException\([\s\S]*?\);/);
+    // El throw de la rama de ACEPTACIÓN: desde el 12-dic el bloque abre con otro (el del modelo
+    // sin tarifa), así que el primero del bloque ya no es este.
+    const rama = bloque![0].match(/if \(accion === "pedir_aceptacion"\) \{[\s\S]*?\n      \}/);
+    const pide = rama![0].match(/throw new BadRequestException\([\s\S]*?\);/);
     expect(pide![0]).toContain("creditsPerReply");
     expect(pide![0]).toContain("conversations");
     expect(pide![0]).toContain("forceModel");

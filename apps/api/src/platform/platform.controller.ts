@@ -52,7 +52,7 @@ import {
   planChargesAiCredits,
   savePendingModelChange,
 } from "../agents/model-change";
-import { readAiModelPolicy } from "../agents/model-policy";
+import { readAiModelPolicy, rechazoModeloSinTarifa } from "../agents/model-policy";
 // Configurador de Convi: la decisión de proveedor/modelo del copiloto (platform_settings.assistant).
 import {
   configEfectiva,
@@ -735,7 +735,10 @@ export class PlatformController {
       },
       // Modelo por-agente (override) + modelo efectivo, editable desde el Super Admin.
       agents: agentsList,
-      availableModels: Object.keys(MODEL_PRICING),
+      // Solo los modelos de la POLÍTICA de Créditos IA (con precio, para que el override por
+      // agente también los acepte): el selector no puede ofrecer algo que el servidor rechaza
+      // ni algo que se cobraría sin tarifa. Ordenados del más barato al más caro.
+      availableModels: (await modelOptions()).map((o) => o.model).filter((m) => MODEL_PRICING[m]),
       availablePlans: plans.map((p) => ({ code: p.code, name: p.name })),
       templates: {
         used: tmplUsed,
@@ -1005,6 +1008,10 @@ export class PlatformController {
         (typeof (settings.ai ?? {}).model === "string" ? ((settings.ai as Record<string, unknown>).model as string) : null) ??
         (await defaultAgentModel());
       const policy = await readAiModelPolicy();
+      // Un nombre fuera de la política no se guarda (prelanzamiento 12-dic): antes este camino
+      // aceptaba cualquier texto y un typo se cobraba premium en cada respuesta.
+      const sinTarifa = rechazoModeloSinTarifa(pedido, policy);
+      if (sinTarifa) throw new BadRequestException(sinTarifa);
       const accion = decideModelChange({
         current: actual,
         requested: pedido,
@@ -1088,6 +1095,8 @@ export class PlatformController {
       })
       .safeParse(body);
     if (!parsed.success) throw new BadRequestException("model requerido (o null para heredar del tenant)");
+    const sinTarifa = rechazoModeloSinTarifa(parsed.data.model, await readAiModelPolicy());
+    if (sinTarifa) throw new BadRequestException(sinTarifa);
     if (parsed.data.model && !MODEL_PRICING[parsed.data.model]) {
       throw new BadRequestException("Modelo no reconocido");
     }
@@ -1386,6 +1395,12 @@ export class PlatformController {
     const parsed = draftSchema.safeParse(body);
     if (!parsed.success) throw new BadRequestException(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
     const input = parsed.data;
+    // El modelo del borrador también es un modelo que se va a cobrar al publicar.
+    const modeloDelBorrador = (input.config as Record<string, unknown> | undefined)?.model;
+    if (typeof modeloDelBorrador === "string") {
+      const sinTarifa = rechazoModeloSinTarifa(modeloDelBorrador, await readAiModelPolicy());
+      if (sinTarifa) throw new BadRequestException(sinTarifa);
+    }
     const result = await this.prisma.withTenant(id, async (tx) => {
       const agent = await tx.agent.findFirst({ where: { id: agentId, deletedAt: null } });
       if (!agent) throw new NotFoundException("Agente no encontrado");
