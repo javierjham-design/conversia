@@ -189,11 +189,17 @@ describe("el cableado del turno", () => {
   });
 
   it("el cuerpo de ESA ruta admite más, y el resto de la API no cambia", () => {
-    const main = leer("src/main.ts");
-    expect(main).toMatch(/app\.use\("\/assistant\/message", json\(\{ limit: "7mb" \}\)\)/);
+    // Desde el 12-dic las rutas con archivos viven en `common/body-limits.ts` (la bandeja se
+    // sumó a Convi); el comportamiento con requests reales lo prueba `test/body-limits.spec.ts`.
+    const limites = leer("src/common/body-limits.ts");
+    expect(limites).toMatch(/RUTAS_CON_ARCHIVOS = \["\/assistant\/message"/);
+    expect(limites).toMatch(/LIMITE_CON_ARCHIVOS = "7mb"/);
     // El tope global sigue donde estaba: subirlo para todos sería abrir un DoS barato.
-    expect(main).toMatch(/useBodyParser\("json", \{ limit: "2mb" \}\)/);
+    expect(limites).toMatch(/LIMITE_GENERAL = "2mb"/);
+    const main = leer("src/main.ts");
+    expect(main).toMatch(/useBodyParser\("json", \{ limit: LIMITE_GENERAL \}\)/);
     // Y va ANTES del global, que es lo único que hace que gane.
-    expect(main.indexOf('app.use("/assistant/message"')).toBeLessThan(main.indexOf('useBodyParser("json"'));
+    expect(main.indexOf("montarCuerposConArchivos(app)")).toBeGreaterThan(-1);
+    expect(main.indexOf("montarCuerposConArchivos(app)")).toBeLessThan(main.indexOf('useBodyParser("json"'));
   });
 });

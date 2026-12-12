@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // api.ts fija `const API = apiBase()` al importar → mockeamos api-base antes del import.
 vi.mock("./api-base", () => ({ apiBase: () => "http://api.test" }));
 
-import { api, clearToken, getSessionDeadline, jwtExp, plazoVencido, sessionActive, setSession } from "./api";
+import { ARCHIVO_DEMASIADO_GRANDE, SIN_CONEXION, api, clearToken, getSessionDeadline, jwtExp, plazoVencido, sessionActive, setSession, textoDeError } from "./api";
 
 /** JWT de juguete: header.payload.firma, payload = base64url({exp}). No se verifica la firma. */
 function makeJwt(expSeconds: number): string {
@@ -173,5 +173,42 @@ describe("api() — manejo de sesión vencida (Bloque 1 + 3)", () => {
     expect(replaceSpy).not.toHaveBeenCalled(); // sin bucle de redirección
     expect(store[TOKEN_KEY]).toBeDefined(); // no tocó la sesión
     expect(fetchMock).toHaveBeenCalledTimes(1); // no intentó refrescar
+  });
+});
+
+/**
+ * ERRORES EN ESPAÑOL (recorrido QA, 12-dic-2026): sin red el navegador rechaza con su propio texto
+ * en inglés, y un 413 lo corta el parser sin mensaje. El cliente veía «Failed to fetch» y «Error 413».
+ */
+describe("api() — errores que no son del servidor, en español", () => {
+  it.each([
+    ["Chrome", "Failed to fetch"],
+    ["Safari", "Load failed"],
+    ["Firefox", "NetworkError when attempting to fetch resource."],
+  ])("sin red (%s: «%s») → «Sin conexión…», con status 0", async (_nav, texto) => {
+    fetchMock.mockRejectedValueOnce(new TypeError(texto));
+    await expect(api("/channels")).rejects.toMatchObject({ message: SIN_CONEXION, status: 0 });
+  });
+
+  it("un 413 (el parser lo corta sin mensaje) dice que el archivo es demasiado grande", async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 413, json: async () => { throw new Error("no es JSON"); } });
+    await expect(api("/conversations/c1/attachments", { method: "POST", body: "{}" })).rejects.toMatchObject({ message: ARCHIVO_DEMASIADO_GRANDE, status: 413 });
+  });
+
+  it("el mensaje del servidor, cuando lo trae, se respeta tal cual", async () => {
+    fetchMock.mockResolvedValueOnce(res(400, { message: "El archivo supera 5 MB" }));
+    await expect(api("/x")).rejects.toMatchObject({ message: "El archivo supera 5 MB", status: 400 });
+  });
+
+  it("otro error que no es de red sigue su camino (no se disfraza de «sin conexión»)", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("abortado"));
+    await expect(api("/x")).rejects.toThrow("abortado");
+  });
+
+  it("textoDeError: la falla de red traducida, el resto con su mensaje o el respaldo", () => {
+    expect(textoDeError(new TypeError("Failed to fetch"))).toBe(SIN_CONEXION);
+    expect(textoDeError(new Error("Correo ya registrado"))).toBe("Correo ya registrado");
+    expect(textoDeError(new Error(""), "No se pudo crear el asistente.")).toBe("No se pudo crear el asistente.");
+    expect(textoDeError("cualquier cosa", "Respaldo")).toBe("Respaldo");
   });
 });

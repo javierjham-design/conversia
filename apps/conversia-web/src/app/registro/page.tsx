@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, setSession, type SesionDelServidor } from "@/lib/api";
 import { medirHito } from "@/lib/medicion-pagina";
+import { camposDesdeBorrador, type BorradorPublico } from "@/lib/borrador-registro";
 // El texto del consentimiento es el MISMO que guarda el servidor. Una copia redactada aca y
 // otra alla significaria mostrar una cosa y guardar otra, y ante un reclamo vale la que se vio.
 import { TEXTO_CONSENTIMIENTO_WHATSAPP } from "@/lib/consentimiento-whatsapp";
@@ -108,7 +109,20 @@ export default function Register() {
     if (v) setVertical(v);
     // V2-3: viene del generador /crear → materializa el draft (rubro + 30 conversaciones gratis).
     const dt = qs.get("draftToken");
-    if (dt) draftTokenRef.current = dt;
+    if (dt) {
+      draftTokenRef.current = dt;
+      // Precarga lo que ya escribió en /crear (nombre del negocio, correo y rubro) sin pisar lo
+      // que haya tecleado mientras tanto. Si el borrador venció, el formulario queda como siempre.
+      api<BorradorPublico>(`/public/crear/${encodeURIComponent(dt)}`)
+        .then((b) => {
+          const c = camposDesdeBorrador(b);
+          if (!c) return;
+          if (c.organizationName) setOrg((prev) => prev || c.organizationName);
+          if (c.email) setEmail((prev) => prev || c.email);
+          if (c.vertical) setVertical(c.vertical);
+        })
+        .catch(() => undefined);
+    }
     const c = qs.get("country")?.toUpperCase();
     if (c && COUNTRIES.some((x) => x.code === c)) {
       setCountry(c);

@@ -1841,7 +1841,9 @@ export class BillingController {
     // autorizarnos a cobrarle a su tarjeta sin que él vuelva a apretar nada, así que queda
     // la fecha y el usuario. Si ya lo había dado, no se vuelve a pedir; al apagarla se
     // borra, para que volver a encenderla exija aceptar de nuevo.
-    const consentAt = resolveConsent({ enabled: d.enabled, previo: prevAr.consentAt, consent: d.consent });
+    const topePrevio = Number(prevAr.monthlyCapClp);
+    const subeElTope = typeof d.monthlyCapClp === "number" && Number.isFinite(topePrevio) && d.monthlyCapClp > topePrevio;
+    const consentAt = resolveConsent({ enabled: d.enabled, previo: prevAr.consentAt, consent: d.consent, subeElTope });
     if (d.enabled && !consentAt) {
       throw new BadRequestException("Para activar la recarga automática tienes que aceptar que cobremos el pack a tu tarjeta cuando tus créditos se estén agotando.");
     }
@@ -1861,7 +1863,8 @@ export class BillingController {
         prevAr.monthlyCapClp ??
         (unitPut === "credit" ? topeMensualPorDefecto(precioPackClp ?? 0) : AUTO_RECARGA_DEFAULTS.conversaciones.topeMensualClp),
       consentAt,
-      ...(consentAt && !prevAr.consentAt ? { consentBy: ctx.userId } : prevAr.consentBy ? { consentBy: prevAr.consentBy } : {}),
+      // Quien aceptó ESTE consentimiento: el que lo dio la primera vez o el que subió el tope.
+      ...(consentAt && consentAt !== prevAr.consentAt ? { consentBy: ctx.userId } : prevAr.consentBy ? { consentBy: prevAr.consentBy } : {}),
     };
     await this.prisma.admin.organization.update({ where: { id: ctx.organizationId }, data: { settings: { ...prev, autoRecharge: nextAr } as object } });
     await this.prisma.withTenant(ctx.organizationId, (tx) =>

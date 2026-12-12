@@ -33,6 +33,20 @@ describe("§6 — consentimiento de la recarga automática", () => {
     expect(resolveConsent({ enabled: false, previo: AYER, consent: true, now: AHORA })).toBeNull();
   });
 
+  it("SUBIR el tope con la casilla de ESTA edición renueva la fecha (12-dic-2026)", () => {
+    // El consentimiento viejo autorizaba menos plata: el que respalda los cobros que vienen es
+    // el nuevo, y tiene que quedar con su propia fecha.
+    expect(resolveConsent({ enabled: true, previo: AYER, consent: true, subeElTope: true, now: AHORA })).toBe(AHORA.toISOString());
+  });
+
+  it("subir el tope SIN marcar no renueva nada (y `revisarTope` lo rechaza con 400)", () => {
+    expect(resolveConsent({ enabled: true, previo: AYER, consent: false, subeElTope: true, now: AHORA })).toBe(AYER);
+  });
+
+  it("bajar el tope o dejarlo igual conserva la fecha original aunque venga la casilla", () => {
+    expect(resolveConsent({ enabled: true, previo: AYER, consent: true, subeElTope: false, now: AHORA })).toBe(AYER);
+  });
+
   it("un valor guardado basura no vale como consentimiento", () => {
     for (const previo of ["", "   ", 1, true, {}, null, undefined]) {
       expect(resolveConsent({ enabled: true, previo, consent: false, now: AHORA })).toBeNull();

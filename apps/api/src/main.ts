@@ -1,26 +1,25 @@
 import "reflect-metadata";
 import helmet from "helmet";
-import { json } from "express";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { getEnv, allowedOriginsOf } from "@conversia/config";
 import { AppModule } from "./app.module";
 import { AllExceptionsFilter } from "./common/all-exceptions.filter";
+import { LIMITE_GENERAL, montarCuerposConArchivos } from "./common/body-limits";
 
 async function bootstrap() {
   const env = getEnv();
   // rawBody: necesario para verificar la firma HMAC de los webhooks de Meta
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
 
-  // Convi recibe fotos, notas de voz y PDF en base64 (que infla 4/3), y con el tope de 2mb
-  // un pantallazo de un teléfono moderno se rechazaba con un 413 crudo. Va ANTES del
-  // parser global y acotado a ESA ruta: el que corre primero deja `req.body` puesto y el
-  // global se saltea solo, así que ninguna otra ruta —ni las de TuBot— cambia de límite.
-  app.use("/assistant/message", json({ limit: "7mb" }));
+  // Convi y los adjuntos de la bandeja reciben archivos en base64 (que infla 4/3): con el tope
+  // de 2mb se rechazaban con un 413 crudo. Van ANTES del parser global y acotados a esas
+  // rutas (ver `common/body-limits.ts`).
+  montarCuerposConArchivos(app);
 
   // Límites de tamaño de cuerpo (anti-DoS por payloads gigantes) sin doble
   // parseo. 2mb: el import CSV de contactos admite hasta 10 000 filas por POST.
-  app.useBodyParser("json", { limit: "2mb" });
+  app.useBodyParser("json", { limit: LIMITE_GENERAL });
   app.useBodyParser("urlencoded", { limit: "512kb", extended: false });
 
   // Detrás del proxy de Railway/Next: honra X-Forwarded-* (IP, proto)

@@ -4,7 +4,9 @@ import { ArrowLeft, Bot, BotOff, CalendarPlus, CheckCircle2, CreditCard, Lock, M
 import { AppShell } from "@/components/AppShell";
 import { OperationBar, Avatar, type OpState, type OpStage } from "@/components/OperationBar";
 import { FichaPanel } from "@/components/FichaPanel";
-import { api } from "@/lib/api";
+import { api, textoDeError } from "@/lib/api";
+import { adjuntoDeBandejaNoCabe } from "@/lib/adjuntos";
+import { cargarSiSigueSeleccionada } from "@/lib/hilo-vigente";
 import { openRealtime, type RealtimeEvent } from "@/lib/sse";
 import type { MessageMedia } from "@/lib/message-media";
 import { MessageList } from "@/components/chat/MessageList";
@@ -223,33 +225,38 @@ export default function Conversaciones() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Con clics rápidos, la carga de la conversación ANTERIOR puede llegar después de la de la
+  // actual: solo se aplica si la que se pidió sigue seleccionada (`lib/hilo-vigente.ts`).
   const loadThread = useCallback(async (id: string) => {
     try {
-      const t = await api<Thread>(`/conversations/${id}/messages`);
-      setThread(t);
-      setItems((prev) => prev.map((c) => (c.id === id ? { ...c, unreadCount: 0 } : c)));
-      // Baja el HILO, no la ventana: `scrollIntoView` corre todos los contenedores con scroll
-      // hasta el último, incluida la página, y el encabezado del chat se iba para arriba.
-      setTimeout(() => {
-        const hilo = bottomRef.current?.parentElement;
-        if (hilo) hilo.scrollTop = hilo.scrollHeight;
-      }, 50);
+      await cargarSiSigueSeleccionada(id, () => selRef.current, (x) => api<Thread>(`/conversations/${x}/messages`), (t) => {
+        setThread(t);
+        setItems((prev) => prev.map((c) => (c.id === id ? { ...c, unreadCount: 0 } : c)));
+        // Baja el HILO, no la ventana: `scrollIntoView` corre todos los contenedores con scroll
+        // hasta el último, incluida la página, y el encabezado del chat se iba para arriba.
+        setTimeout(() => {
+          const hilo = bottomRef.current?.parentElement;
+          if (hilo) hilo.scrollTop = hilo.scrollHeight;
+        }, 50);
+      });
     } catch (e) {
-      setError((e as Error).message);
+      if (selRef.current === id) setError(textoDeError(e));
     }
   }, []);
 
   // B1 — contexto del chat (etiquetas del contacto) para la barra de operación.
   const loadContext = useCallback(async (id: string) => {
     try {
-      const c = await api<ConvContext>(`/conversations/${id}/context`);
-      setCtx({ tags: c.tags ?? [] });
+      await cargarSiSigueSeleccionada(id, () => selRef.current, (x) => api<ConvContext>(`/conversations/${x}/context`), (c) => setCtx({ tags: c.tags ?? [] }));
     } catch {
-      setCtx({ tags: [] }); // la barra sigue operable aunque falle la carga de etiquetas
+      if (selRef.current === id) setCtx({ tags: [] }); // la barra sigue operable aunque falle la carga de etiquetas
     }
   }, []);
 
   function openConv(id: string) {
+    // La referencia se mueve YA, no en el próximo render: la carga que sale ahora tiene que
+    // encontrarla apuntando a esta conversación.
+    selRef.current = id;
     setSel(id);
     setThread(null);
     setCtx(null);
@@ -303,8 +310,9 @@ export default function Conversaciones() {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file || !sel) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setError("El archivo supera 5 MB.");
+    const noCabe = adjuntoDeBandejaNoCabe(file.size);
+    if (noCabe) {
+      setError(noCabe);
       return;
     }
     setSending(true);

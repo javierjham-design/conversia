@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CalendarPlus, ChevronRight, Moon, Sun, Sparkles, Zap, ArrowRight } from "lucide-react";
 import { api, getToken } from "@/lib/api";
 import { AppShell } from "@/components/AppShell";
@@ -8,6 +8,7 @@ import { EncabezadoSeccion } from "@/components/EncabezadoSeccion";
 import { ConviCartel } from "@/components/ConviCartel";
 import { BASE_RESPALDO } from "@/lib/precios-respaldo";
 import { iniciales } from "@/lib/iniciales";
+import { mostrarAvisoTemporal } from "@/lib/aviso-temporal";
 import { estadoDelAsistente, textosDeHoy, type AgenteResumen, type CanalResumen } from "@/lib/estado-asistente";
 import { ZONA_POR_DEFECTO, partesDeAhora, saludoPorHora } from "@/lib/reloj-negocio";
 /** Límites del día [00:00, 24:00) en la zona del negocio, como ISO UTC. */
@@ -496,6 +497,10 @@ function V2Banner() {
   const [sim, setSim] = useState<V2Sim | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  // El éxito del cambio de plan sobrevive a que el banner se oculte: se ve 3 s y se va.
+  const [exito, setExito] = useState<string | null>(null);
+  const cancelarExito = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelarExito.current?.(), []);
 
   useEffect(() => {
     if (!getToken()) return;
@@ -526,13 +531,19 @@ function V2Banner() {
       const u = r?.unit ?? st?.grandfather?.targetUnit;
       const cortesia = typeof r?.courtesyCredits === "number" ? r.courtesyCredits : null;
       const regalo = cortesia !== null ? ` Te regalamos ${cortesia.toLocaleString("es-CL")} ${u === "credit" ? "créditos" : "conversaciones"} del primer mes.` : "";
-      setMsg(`¡Te cambiaste al plan ${u === "credit" ? "de Créditos IA" : "por conversación"}!${regalo}`);
+      cancelarExito.current = mostrarAvisoTemporal(setExito, `¡Te cambiaste al plan ${u === "credit" ? "de Créditos IA" : "por conversación"}!${regalo}`);
       setSt(null);
     }
     catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
   }
 
-  if (!st) return null;
+  if (!st) {
+    return exito ? (
+      <div className="card" role="status" style={{ padding: 18, marginBottom: 18, borderColor: "var(--ok, var(--acc))" }}>
+        <p style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>{exito}</p>
+      </div>
+    ) : null;
+  }
   const clpN = (n: number) => "$" + Math.round(n).toLocaleString("es-CL");
 
   // Caso A — org V1 elegible a migrar (grandfathering): banner + simulador.

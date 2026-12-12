@@ -87,3 +87,13 @@ export function soloBase64(dataUrl: string): string {
   const i = dataUrl.indexOf(",");
   return i >= 0 ? dataUrl.slice(i + 1) : dataUrl;
 }
+
+/**
+ * ADJUNTOS DE LA BANDEJA (lo que el dueño le manda a SU cliente por WhatsApp). Tope 5 MB, el
+ * mismo que valida `POST /conversations/:id/attachments`. Se ataja ANTES de leer el archivo, con
+ * la misma frase que el 413 del servidor (`ARCHIVO_DEMASIADO_GRANDE` en `lib/api.ts`).
+ */
+export const MAX_BYTES_ADJUNTO_BANDEJA = 5 * 1024 * 1024;
+export function adjuntoDeBandejaNoCabe(bytes: number): string | null {
+  return bytes > MAX_BYTES_ADJUNTO_BANDEJA ? "El archivo es demasiado grande (máximo 5 MB)." : null;
+}

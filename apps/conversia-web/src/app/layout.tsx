@@ -103,7 +103,11 @@ const bootstrap = guionDeArranque();
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="es" data-accent="menta" className={`${fraunces.variable} ${inter.variable}`}>
+    // `suppressHydrationWarning`: el script en línea de abajo fija `data-theme`/`data-accent` en
+    // <html> ANTES de que React hidrate (para que no parpadee el tema), así que el atributo del
+    // servidor y el del navegador difieren a propósito. Solo afecta a los atributos de ESTE
+    // elemento, no a sus hijos (recorrido QA, 12-dic-2026: un error de hidratación por página).
+    <html lang="es" data-accent="menta" className={`${fraunces.variable} ${inter.variable}`} suppressHydrationWarning>
       <head>
         {API_ORIGIN ? (
           <>

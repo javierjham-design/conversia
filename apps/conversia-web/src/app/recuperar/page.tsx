@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api } from "@/lib/api";
+import { api, textoDeError } from "@/lib/api";
 
 /**
  * §10.5 — Recuperar el acceso (autoservicio).
@@ -64,8 +64,9 @@ export default function Recuperar() {
       await api("/auth/forgot", { method: "POST", body: JSON.stringify({ email }) });
       setEnviado(true);
     } catch (err) {
-      // Solo errores de transporte o 429 llegan acá; el backend no distingue cuentas.
-      setError((err as Error).message || "No pudimos enviar el enlace. Intenta de nuevo.");
+      // Solo errores de transporte o 429 llegan acá; el backend no distingue cuentas. `api()` ya
+      // los trae en español (la falla de red incluida): el respaldo local nunca corría.
+      setError(textoDeError(err));
     } finally {
       setCargando(false);
     }
@@ -84,7 +85,7 @@ export default function Recuperar() {
       setListo(true);
       setTimeout(() => router.push("/login"), 2200);
     } catch (err) {
-      setError((err as Error).message || "No pudimos cambiar la contraseña.");
+      setError(textoDeError(err, "No pudimos cambiar la contraseña."));
     } finally {
       setCargando(false);
     }

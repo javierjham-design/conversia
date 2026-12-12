@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  adjuntoDeBandejaNoCabe,
   MAX_ADJUNTOS,
   MAX_BYTES_ADJUNTO,
   medidaReducida,
@@ -169,5 +170,13 @@ describe("la política de permisos del sitio", () => {
 
   it("y la cámara sigue apagada (las fotos entran por el selector de archivos)", () => {
     expect(politica).toMatch(/camera=\(\)/);
+  });
+});
+
+describe("adjuntos de la bandeja (tope 5 MB, recorrido QA 12-dic-2026)", () => {
+  it("4,9 MB se manda; 5,1 MB se ataja ANTES de enviar con la frase en español", () => {
+    expect(adjuntoDeBandejaNoCabe(4.9 * 1024 * 1024)).toBeNull();
+    expect(adjuntoDeBandejaNoCabe(5 * 1024 * 1024)).toBeNull();
+    expect(adjuntoDeBandejaNoCabe(5.1 * 1024 * 1024)).toBe("El archivo es demasiado grande (máximo 5 MB).");
   });
 });
