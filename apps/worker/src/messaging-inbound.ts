@@ -7,6 +7,7 @@ import { notifyHumanAttendedMessage } from "./notifications/human-message";
 import { cancelTimersOnReply, dispatchEvent, handlePendingObjective } from "./workflow-runtime";
 import { runAgentTurn } from "./agent-turn";
 import { pageToken } from "./messaging-send";
+import { estadoAlRecibir } from "./canal-atiende";
 
 // Ingesta de Messenger / Instagram Direct: mismo pipeline que WhatsApp
 // (identidad → conversación → mensaje idempotente → triggers → turno del
@@ -231,6 +232,12 @@ export async function processMessagingEvent(e: MessagingEvent): Promise<void> {
         data: { organizationId, contactId: contact.id, channelConnectionId: channel.id, activeAgentId: channel.defaultAgentId ?? null, status: "OPEN" },
       });
       started = true;
+    }
+    // Canal inactivo o en error: el mensaje se guarda igual (el cliente no pierde historial),
+    // nadie responde solo, y la conversación queda PENDIENTE para que la bandeja la muestre.
+    const estado = estadoAlRecibir(channel.status, conversation.status);
+    if (estado !== conversation.status) {
+      conversation = await tx.conversation.update({ where: { id: conversation.id }, data: { status: estado as never } });
     }
 
     const body = e.text ?? descripcionDeAdjunto(e.attachmentType);

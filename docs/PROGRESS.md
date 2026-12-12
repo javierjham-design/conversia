@@ -44,6 +44,17 @@ Postgres a un tercio. `GET /conversations/:id/messages` va ahora en una transacc
 dando 404. Las olas que miden latencia corren dentro de la red del stack
 (`tools/sim/prelanzamiento-en-red.sh`): desde Windows, el proxy de puertos de Docker suma cientos de ms.
 
+**Etapa 6 — un canal inactivo o en error no responde ni cobra.** Después de desautorizar la app en
+Meta (canal `inactive`) o de apagar el canal, el turno usaba `defaultAgentId` sin mirar el estado y
+el asistente seguía contestando y cobrando. Ahora `runAgentTurn` corta antes de cargar el agente si
+el canal no está `active` (ni modelo ni débito) y deja un evento `channel.inactive_no_reply` por
+conversación y hora; las dos ingestas (WhatsApp e IG/Messenger) guardan el mensaje igual y dejan la
+conversación en `PENDING` (`canal-atiende.ts`). `connectPage` guarda el `metaUserId` en el `config`
+de los canales IG/Messenger y `deauthorize` también los apaga y desconecta la conexión de Meta CRM
+(sin migración: `deauthorize` busca por el `config` del canal; la columna en `meta_crm_connections`
+va con la migración de la etapa 5). Ola e6: 1.000 mensajes guardados, 0 turnos, 0 débitos, 0 envíos,
+1.000 conversaciones pendientes, y al reactivar el canal el asistente vuelve a responder.
+
 ## 2026-08-26 — Diseño etapa 2 (carácter y espacio) — EN CURSO
 
 Segunda etapa de diseño: la plataforma ya estaba ordenada (etapa 1); ahora se le

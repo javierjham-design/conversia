@@ -36,6 +36,7 @@ import { observeTurnModel } from "./ai-health";
 import { buildAssistedSetupStatusBlock, buildToolServices } from "./tool-services";
 import { buildUpcomingAppointmentBlock } from "./appointment-prompt";
 import { decidirCobroDelTurno, type ConfigDeCobro } from "./cobro-del-turno";
+import { canalAtiende } from "./canal-atiende";
 
 const registry = new ToolRegistry();
 for (const tool of buildCoreTools()) registry.register(tool);
@@ -127,6 +128,36 @@ async function cortarPorServicio(organizationId: string, conversationId: string,
     }),
   ).catch((err) => console.error(`✖ No se pudo registrar ${corte.tipo} (${organizationId}):`, (err as Error).message));
   await pauseAiWithFallback(organizationId, conversationId, corte.motivo);
+}
+
+/**
+ * Un mensaje llegó por un canal inactivo o en error: no se le respondió ni se cobró. Queda un
+ * evento `info` en Integraciones, uno por conversación y hora (si el cliente escribe diez veces
+ * seguidas no son diez avisos). Best-effort: el registro no puede tumbar la ingesta.
+ */
+export async function registrarCanalSinRespuesta(organizationId: string, conversationId: string, canalStatus: string): Promise<void> {
+  await withTenant(organizationId, async (tx) => {
+    const reciente = await tx.integrationEvent.findFirst({
+      where: {
+        organizationId,
+        type: "channel.inactive_no_reply",
+        createdAt: { gte: new Date(Date.now() - 3_600_000) },
+        payload: { path: ["conversationId"], equals: conversationId },
+      },
+      select: { id: true },
+    });
+    if (reciente) return;
+    await tx.integrationEvent.create({
+      data: {
+        organizationId,
+        provider: "channel",
+        type: "channel.inactive_no_reply",
+        status: "info",
+        message: `Canal ${canalStatus === "error" ? "con error" : "inactivo"}: el mensaje quedó guardado y el asistente no respondió. Actívalo desde Canales.`,
+        payload: { conversationId, channelStatus: canalStatus } as object,
+      },
+    });
+  }).catch((err) => console.error(`✖ No se pudo registrar el canal sin respuesta (${organizationId}):`, (err as Error).message));
 }
 
 /**
@@ -291,12 +322,24 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
   const depth = opts.depth ?? 0;
 
   // 1. Cargar contexto (transacción corta; la llamada al modelo va fuera)
+  const canal: { noAtiende: string | null } = { noAtiende: null };
   const loaded = await withTenant(organizationId, async (tx) => {
     const conversation = await tx.conversation.findUnique({
       where: { id: conversationId },
       include: { contact: true },
     });
     if (!conversation || !conversation.aiEnabled) return null;
+
+    // Un canal inactivo o en error NO responde ni cobra (prelanzamiento 12-dic-2026): después
+    // de desautorizar la app en Meta o de apagar el canal, el asistente seguía contestando y
+    // debitando créditos. El mensaje del cliente ya quedó guardado por la ingesta.
+    const channel = conversation.channelConnectionId
+      ? await tx.channelConnection.findUnique({ where: { id: conversation.channelConnectionId }, select: { status: true, defaultAgentId: true } })
+      : null;
+    if (channel && !canalAtiende(channel.status)) {
+      canal.noAtiende = channel.status;
+      return null;
+    }
 
     let agent = null;
     if (opts.agentSlug) {
@@ -306,11 +349,8 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
     } else if (conversation.activeAgentId) {
       agent = await tx.agent.findUnique({ where: { id: conversation.activeAgentId } });
     }
-    if (!agent && conversation.channelConnectionId) {
-      const channel = await tx.channelConnection.findUnique({ where: { id: conversation.channelConnectionId } });
-      if (channel?.defaultAgentId) {
-        agent = await tx.agent.findUnique({ where: { id: channel.defaultAgentId } });
-      }
+    if (!agent && channel?.defaultAgentId) {
+      agent = await tx.agent.findUnique({ where: { id: channel.defaultAgentId } });
     }
     if (!agent || !agent.active) return null;
 
@@ -338,6 +378,11 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
     return { conversation, agent, version, org, clinic, rawMessages: rawMessages.reverse() };
   });
 
+  // Canal que no atiende: ni modelo ni cobro; queda el rastro (uno por conversación y hora).
+  if (canal.noAtiende) {
+    await registrarCanalSinRespuesta(organizationId, conversationId, canal.noAtiende);
+    return;
+  }
   if (!loaded) return;
   const { conversation, agent, version, org, clinic, rawMessages } = loaded;
 
