@@ -1,5 +1,24 @@
 # Registro de progreso
 
+## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
+
+Origen: recorrido QA como cliente nuevo + auditoría de código de los flujos de canales
+(12-dic-2026). Cada etapa trae su ola en `tools/sim/prelanzamiento.mjs`, que corre SOLO contra
+el stack de simulación.
+
+**Etapa 1 — créditos: un modelo sin tarifa ya no cuesta 50 por respuesta.** Un agente apuntando
+a un nombre de modelo fuera de `platform_settings.aiCredits` se cobraba premium (50 créditos): el
+plan mensual se iba en 8 mensajes. Ahora el cobro de un modelo sin tarifa usa el peso del modelo
+configurado y, si tampoco lo tiene, el del `defaultModel` (`pesoDeRespaldo`); `unknownModel` queda
+en el tipo solo por compatibilidad. El Super Admin rechaza con 400 un modelo fuera de la política
+en los tres caminos (modelo de la org, override por agente y borrador), y sus selectores ofrecen
+solo modelos de la política. Si igual llega a responder uno, la excepción
+`modelo_sin_peso_de_credito` es `critical`, nombra la org y sale también por el canal de operación
+(`opsAlert`). `auditar-creditos.mjs` lista los agentes publicados y las orgs con modelo fuera de la
+política (en producción, el 12-dic: ninguno). De paso: `modeloConTarifa` mira solo claves propias
+(un modelo llamado `constructor` cobraba `NaN`), y se fijó el reloj de `agenda-nativa.test.ts`, que
+caducó el 11-dic y tumbaba main.
+
 ## 2026-08-26 — Diseño etapa 2 (carácter y espacio) — EN CURSO
 
 Segunda etapa de diseño: la plataforma ya estaba ordenada (etapa 1); ahora se le

@@ -35,7 +35,11 @@ export interface CreditPolicy {
   tokensPerCredit: number;
   /** Peso por modelo exacto (el que respondió, no el configurado). */
   models: Record<string, ModelCreditWeight>;
-  /** Modelo sin nivel conocido: se cobra como premium y se alerta al super admin (§4). */
+  /**
+   * HISTÓRICO, ya NO se usa para cobrar (prelanzamiento, 12-dic-2026). Se conserva en el tipo
+   * y en la fila de `platform_settings` por compatibilidad. Un modelo fuera de `models` se
+   * cobra con el peso del configurado o del `defaultModel` (ver `pesoDeRespaldo`).
+   */
   unknownModel: ModelCreditWeight;
   /** Créditos de gracia: el bot sigue respondiendo en negativo hasta acá (§6). */
   graceCredits: number;
@@ -200,16 +204,42 @@ export function topeMensualPorDefecto(precioRecargaClp: number): number {
 export const MAX_RECARGAS_MES = 10;
 
 export interface ModelWeightLookup extends ModelCreditWeight {
-  /** false = el modelo no está en la política: se cobró como premium y hay que alertar. */
+  /** false = el modelo no está en la política: se cobra con el peso de respaldo y hay que alertar. */
   known: boolean;
 }
 
-/** Peso del modelo que RESPONDIÓ. Desconocido → premium, y el caller alerta (§4). */
+/**
+ * ¿El modelo tiene tarifa (peso en créditos) en la política?
+ *
+ * Solo cuentan las claves PROPIAS de `models`: con un `policy.models[clave]` a secas, un
+ * modelo llamado `constructor` o `toString` «existía» —devolvía la función heredada de
+ * Object— y el turno se cobraba `NaN` créditos.
+ */
+export function modeloConTarifa(model: string | null | undefined, policy: CreditPolicy = CREDIT_POLICY_SEED): boolean {
+  const key = (model ?? "").trim();
+  return key !== "" && Object.prototype.hasOwnProperty.call(policy.models, key);
+}
+
+/**
+ * Peso con el que se cobra un modelo SIN TARIFA: el del `defaultModel` de la política (hoy
+ * gpt-4o-mini, 1 crédito). Si la fila trae un `defaultModel` que tampoco está en `models`,
+ * el estándar de la semilla: nunca un número inventado ni el premium.
+ *
+ * Antes era `unknownModel` = premium, 50 créditos: un nombre mal escrito en el Super Admin o
+ * un modelo nuevo del proveedor le vaciaba los 400 créditos del plan mensual a un cliente en
+ * 8 respuestas, y la única señal era una excepción que llegaba después del cobro.
+ */
+export function pesoDeRespaldo(policy: CreditPolicy = CREDIT_POLICY_SEED): ModelCreditWeight {
+  const def = (policy.defaultModel ?? "").trim();
+  if (modeloConTarifa(def, policy)) return { ...policy.models[def]! };
+  return { ...CREDIT_POLICY_SEED.models[CREDIT_POLICY_SEED.defaultModel]! };
+}
+
+/** Peso de un modelo. Sin tarifa → el peso de respaldo con `known: false`, y el caller alerta. */
 export function weightOfModel(model: string, policy: CreditPolicy = CREDIT_POLICY_SEED): ModelWeightLookup {
   const key = (model ?? "").trim();
-  const hit = policy.models[key];
-  if (hit) return { ...hit, known: true };
-  return { ...policy.unknownModel, known: false };
+  if (modeloConTarifa(key, policy)) return { ...policy.models[key]!, known: true };
+  return { ...pesoDeRespaldo(policy), known: false };
 }
 
 export interface TurnCredits {
@@ -220,7 +250,7 @@ export interface TurnCredits {
   level: AiLevel;
   /** Peso del modelo (créditos por bloque). */
   weight: number;
-  /** false → alerta al super admin: modelo sin peso definido, cobrado como premium. */
+  /** false → alerta al super admin: el modelo que respondió no tiene peso en la política. */
   modelKnown: boolean;
 }
 
@@ -255,6 +285,12 @@ export interface TurnCreditsConRespaldo extends TurnCredits {
    * El sobrecosto lo absorbemos nosotros: se cobra con el peso del configurado.
    */
   respaldo: boolean;
+  /**
+   * ¿El modelo CONFIGURADO tiene tarifa? `null` = no vino configurado. `false` también es
+   * alerta: un agente apuntando a un modelo sin tarifa es justo lo que hay que corregir, aunque
+   * el router haya terminado respondiendo con otro.
+   */
+  configuredKnown: boolean | null;
 }
 
 /**
@@ -271,10 +307,20 @@ export interface TurnCreditsConRespaldo extends TurnCredits {
  * que el que tiene configurado, paga el barato). Los tokens y el costo en dólares se
  * registran REALES: lo que se ajusta es el precio al cliente, no la contabilidad.
  *
- * LA EXCEPCIÓN: si el modelo que respondió NO está en la política, se mantiene premium y se
- * alerta. Un modelo que no sabemos tasar no puede abaratarse por la etiqueta configurada —
- * ahí no sabemos si fue nuestro respaldo o un agente apuntando a algo que nadie revisó, y
- * entre regalar y cobrar de más con una alerta encima, la alerta.
+ * MODELO SIN TARIFA (prelanzamiento, 12-dic-2026). Hasta acá, si el que respondió no estaba
+ * en la política se cobraba PREMIUM (50 créditos) y se alertaba: «entre regalar y cobrar de
+ * más con una alerta encima, la alerta». Pero la alerta llegaba DESPUÉS del cobro, y el cobro
+ * de más lo paga un cliente que no eligió el modelo —lo fija la plataforma—: con un nombre mal
+ * escrito en el Super Admin, el plan mensual se le iba en 8 respuestas. Ahora:
+ *
+ *   - Respondió un modelo sin tarifa → se cobra con el peso del CONFIGURADO si lo tiene; si
+ *     tampoco, con el del `defaultModel` de la política (`pesoDeRespaldo`).
+ *   - El configurado no tiene tarifa → para la regla del menor vale como el `defaultModel`.
+ *   - `modelKnown` / `configuredKnown` siguen en `false` para que la excepción salga igual: lo
+ *     que se corrige es el modelo del agente, no el cobro.
+ *
+ * El nombre fuera de la política además se rechaza al configurarlo (Super Admin), así que
+ * esto es la red de abajo, no la primera defensa.
  */
 export function creditsForTurnConRespaldo(input: {
   /** Modelo que el agente tiene configurado. Vacío o ausente = no se sabe (no se ajusta). */
@@ -285,18 +331,25 @@ export function creditsForTurnConRespaldo(input: {
   policy?: CreditPolicy;
 }): TurnCreditsConRespaldo {
   const policy = input.policy ?? CREDIT_POLICY_SEED;
+  // Sin tarifa, `weightOfModel` ya devuelve el peso de respaldo (el del defaultModel).
   const respondio = weightOfModel(input.respondedModel, policy);
   const configurado = input.configuredModel?.trim() ? weightOfModel(input.configuredModel, policy) : null;
-  const ajusta = respondio.known && configurado?.known === true && configurado.credits < respondio.credits;
   const base = creditsForTurn({ model: input.respondedModel, tokens: input.tokens, policy });
-  if (!ajusta || base.credits <= 0) return { ...base, respaldo: false };
-  return {
+  const configuredKnown = configurado ? configurado.known : null;
+  const conPeso = (w: ModelCreditWeight, respaldo: boolean): TurnCreditsConRespaldo => ({
     ...base,
-    credits: configurado!.credits * base.blocks,
-    level: configurado!.level,
-    weight: configurado!.credits,
-    respaldo: true,
-  };
+    credits: w.credits * base.blocks,
+    level: w.level,
+    weight: w.credits,
+    respaldo,
+    configuredKnown,
+  });
+  if (base.credits <= 0 || !configurado) return { ...base, respaldo: false, configuredKnown };
+  // Lo que respondió no se sabe tasar: manda el configurado (o el respaldo, si tampoco tiene).
+  if (!respondio.known) return conPeso(configurado, false);
+  // El peso MENOR de los dos: el respaldo del router no lo paga el cliente.
+  if (configurado.credits < respondio.credits) return conPeso(configurado, true);
+  return { ...base, respaldo: false, configuredKnown };
 }
 
 function positiveInt(v: unknown, fallback: number): number {

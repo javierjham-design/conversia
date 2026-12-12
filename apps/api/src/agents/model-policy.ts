@@ -1,4 +1,4 @@
-import { CREDIT_POLICY_SEED, CREDITOS_POR_CONVERSACION_POR_DEFECTO, parseCreditPolicy, weightOfModel, type CreditPolicy } from "@conversia/agents";
+import { CREDIT_POLICY_SEED, CREDITOS_POR_CONVERSACION_POR_DEFECTO, modeloConTarifa, parseCreditPolicy, weightOfModel, type CreditPolicy } from "@conversia/agents";
 import { brandOf } from "@conversia/config";
 import { getAdminPrisma } from "@conversia/database";
 
@@ -40,6 +40,23 @@ export async function readAiModelPolicy(): Promise<CreditPolicy> {
 /** Solo para los tests. */
 export function resetAiModelPolicyCache(): void {
   cache = null;
+}
+
+/**
+ * UN MODELO SIN TARIFA NO SE PUEDE CONFIGURAR (prelanzamiento, 12-dic-2026). PURA.
+ *
+ * Devuelve el mensaje del 400 si `model` no está en `policy.models`, o `null` si se puede usar.
+ * `null`/vacío también pasan: significan «heredar» (del tenant o de la plataforma), no un modelo.
+ *
+ * Antes el modelo de TODA la organización aceptaba cualquier texto, y un nombre mal escrito se
+ * cobraba premium —50 créditos por respuesta, el plan mensual en 8 mensajes— hasta que alguien
+ * mirara las excepciones. El cobro ahora tiene su red (`pesoDeRespaldo`), pero el lugar donde se
+ * arregla es acá, antes de guardar.
+ */
+export function rechazoModeloSinTarifa(model: string | null | undefined, policy: CreditPolicy): string | null {
+  const nombre = (model ?? "").trim();
+  if (!nombre || modeloConTarifa(nombre, policy)) return null;
+  return `Modelo "${nombre}" sin peso de créditos: agrégalo a la política de Créditos IA antes de usarlo`;
 }
 
 /** Modelo con el que nace un bot nuevo. Sale de configuración, nunca de una constante. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CREDIT_POLICY_SEED, creditsForTurn, creditsForTurnConRespaldo, parseCreditPolicy, weightOfModel } from "./credit-formula";
+import { CREDIT_POLICY_SEED, creditsForTurn, creditsForTurnConRespaldo, modeloConTarifa, parseCreditPolicy, pesoDeRespaldo, weightOfModel } from "./credit-formula";
 import { MODEL_PRICING } from "./pricing";
 
 /**
@@ -66,12 +66,43 @@ describe("§4 — fórmula: peso × máx(1, techo(tokens / 20.000))", () => {
   });
 });
 
-describe("§4 — modelo sin nivel: se cobra como premium y se avisa", () => {
-  it("un modelo desconocido cae a premium y queda marcado para alertar", () => {
+describe("§4 — modelo sin tarifa: se cobra con el peso del defaultModel y se avisa (prelanzamiento 12-dic)", () => {
+  it("un modelo desconocido cobra el peso del defaultModel (1), NO premium, y queda marcado para alertar", () => {
     const r = creditsForTurn({ model: "modelo-que-nadie-dio-de-alta", tokens: 1_000 });
-    expect(r.level).toBe("premium");
-    expect(r.credits).toBe(CREDIT_POLICY_SEED.unknownModel.credits);
+    expect(r.credits).toBe(1);
+    expect(r.level).toBe("standard");
     expect(r.modelKnown).toBe(false);
+    // El campo histórico sigue en la política, pero ya no decide el cobro.
+    expect(r.credits).not.toBe(CREDIT_POLICY_SEED.unknownModel.credits);
+  });
+
+  it("el respaldo sigue al defaultModel de la política vigente, no a la semilla", () => {
+    const p = parseCreditPolicy({ defaultModel: "claude-haiku-4-5" });
+    expect(creditsForTurn({ model: "gpt-4o-mini-typo", tokens: 1_000, policy: p }).credits).toBe(4);
+  });
+
+  it("un defaultModel que tampoco tiene tarifa cae al estándar de la semilla, nunca a premium", () => {
+    const p = parseCreditPolicy({ defaultModel: "otro-typo" });
+    expect(pesoDeRespaldo(p)).toEqual({ level: "standard", credits: 1 });
+    expect(creditsForTurn({ model: "gpt-4o-mini-typo", tokens: 1_000, policy: p }).credits).toBe(1);
+  });
+
+  it("los nombres heredados de Object no cuentan como modelo (antes cobraban NaN)", () => {
+    for (const model of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      expect(modeloConTarifa(model)).toBe(false);
+      const r = creditsForTurn({ model, tokens: 1_000 });
+      expect(r.credits).toBe(1);
+      expect(r.modelKnown).toBe(false);
+    }
+  });
+
+  it("modeloConTarifa: los de la política sí, el resto no", () => {
+    expect(modeloConTarifa("gpt-4o-mini")).toBe(true);
+    expect(modeloConTarifa(" gpt-4o-mini ")).toBe(true);
+    expect(modeloConTarifa("gpt-4o-mini-typo")).toBe(false);
+    expect(modeloConTarifa("")).toBe(false);
+    expect(modeloConTarifa(null)).toBe(false);
+    expect(modeloConTarifa("modelo-nuevo", parseCreditPolicy({ models: { "modelo-nuevo": { level: "plus", credits: 3 } } }))).toBe(true);
   });
 
   it("un modelo conocido NO levanta alerta", () => {
@@ -191,13 +222,39 @@ describe("§6 — el peso menor entre el configurado y el que respondió", () =>
     expect(r.respaldo).toBe(false);
   });
 
-  it("modelo DESCONOCIDO: se mantiene premium y no se abarata por la etiqueta configurada", () => {
-    // Un modelo que no sabemos tasar puede ser nuestro respaldo o un agente apuntando a algo
-    // que nadie revisó. Entre regalar el servicio y cobrar premium con una alerta, la alerta.
-    const r = creditsForTurnConRespaldo({ configuredModel: "gpt-4o-mini", respondedModel: "modelo-raro-v9", tokens: 1_000 });
-    expect(r.credits).toBe(50);
-    expect(r.modelKnown).toBe(false);
-    expect(r.respaldo).toBe(false);
+  /**
+   * MODELO SIN TARIFA (prelanzamiento, 12-dic-2026). Antes: premium, 50 créditos por bloque —
+   * el plan mensual (400) se iba en 8 respuestas por un nombre mal escrito en el Super Admin.
+   */
+  it.each([
+    // [configurado, respondió, créditos esperados, modelKnown, configuredKnown]
+    ["gpt-4o-mini", "modelo-raro-v9", 1, false, true], // desconocido + configurado conocido → el del configurado
+    ["claude-haiku-4-5", "modelo-raro-v9", 4, false, true], // ídem, con otro peso
+    ["gpt-4o-mini-typo", "gpt-4o-mini-typo", 1, false, false], // los dos sin tarifa → el del defaultModel
+    [null, "gpt-4o-mini-typo", 1, false, null], // turno viejo sin configurado → el del defaultModel
+    ["gpt-4o-mini-typo", "claude-haiku-4-5", 1, true, false], // configurado sin tarifa vale como defaultModel para el menor
+    ["gpt-4o-mini", "gpt-4o-mini", 1, true, true], // conocido: igual que siempre
+    ["gpt-4o", "gpt-4o", 12, true, true], // conocido caro: igual que siempre
+  ] as const)("configurado %s y respondió %s → %i crédito(s)", (configuredModel, respondedModel, creditos, modelKnown, configuredKnown) => {
+    const r = creditsForTurnConRespaldo({ configuredModel, respondedModel, tokens: 1_000 });
+    expect(r.credits).toBe(creditos);
+    expect(r.modelKnown).toBe(modelKnown);
+    expect(r.configuredKnown).toBe(configuredKnown);
+  });
+
+  it("modelo DESCONOCIDO con respuesta larga: el peso de respaldo también multiplica los bloques", () => {
+    const r = creditsForTurnConRespaldo({ configuredModel: "gpt-4o-mini-typo", respondedModel: "gpt-4o-mini-typo", tokens: 45_000 });
+    expect(r.blocks).toBe(3);
+    expect(r.credits).toBe(3);
+  });
+
+  it("ningún turno con un modelo sin tarifa cuesta más que el configurado o el defaultModel", () => {
+    // La invariante de la prueba de carga e1: nunca −50 por turno.
+    for (const configuredModel of [null, "gpt-4o-mini", "gpt-4o-mini-typo", "x"]) {
+      for (const respondedModel of ["gpt-4o-mini-typo", "claude-opus-9", "", "constructor"]) {
+        expect(creditsForTurnConRespaldo({ configuredModel, respondedModel, tokens: 9_660 }).credits).toBeLessThanOrEqual(1);
+      }
+    }
   });
 
   it("sin modelo configurado (turno viejo, recuperado) se cobra el que respondió", () => {

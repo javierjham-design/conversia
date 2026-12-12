@@ -113,7 +113,7 @@ vi.mock("@conversia/database", () => ({
     return fn(tx);
   },
   getAdminPrisma: () => ({
-    organization: { findUnique: async () => ({ brand: store.brand }) },
+    organization: { findUnique: async () => ({ brand: store.brand, slug: "org-o" }) },
     subscription: { findFirst: async () => ({ planId: store.planId, periodStart: new Date() }) },
     plan: { findUnique: async () => ({ features: store.planFeatures }) },
     platformSetting: { findUnique: async () => store.policyRow },
@@ -121,7 +121,11 @@ vi.mock("@conversia/database", () => ({
   raiseException: async (_admin: unknown, input: any) => void store.excepciones.push(input),
 }));
 
+const opsAlertMock = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => undefined));
+vi.mock("./ops-alert.js", () => ({ opsAlert: opsAlertMock }));
+
 import {
+  alertaModeloSinTarifa,
   aiCreditsGate,
   debitAiCreditsForTurn,
   getAiCreditsSummary,
@@ -172,6 +176,7 @@ beforeEach(() => {
   store.seq = 0;
   store.fallarBase = false;
   resetCreditPolicyCache();
+  opsAlertMock.mockClear();
 });
 
 describe("Etapa 1 — débito por respuesta del bot", () => {
@@ -398,21 +403,87 @@ describe("§6 — el respaldo del modelo no lo paga el cliente", () => {
     if (r.charged) expect(r.credits).toBe(4);
   });
 
-  it("si respondió un modelo DESCONOCIDO sigue siendo premium (y con alerta)", async () => {
+  it("si respondió un modelo DESCONOCIDO se cobra el peso del configurado, no premium (y con alerta)", async () => {
     lote(100);
     const r = await turno("t1", { model: "modelo-raro-v9", configuredModel: "gpt-4o-mini" });
-    if (r.charged) expect(r.credits).toBe(50);
-    expect(store.excepciones.map((e) => e.type)).toContain("modelo_sin_peso_de_credito");
+    expect(r.charged).toBe(true);
+    if (r.charged) expect(r.credits).toBe(1);
+    expect(store.lots[0].remaining).toBe(99);
+    expect(store.excepciones.map((e) => e.type)).toEqual(["modelo_sin_peso_de_credito"]);
   });
 });
 
-describe("Etapa 1 — modelo sin peso definido", () => {
-  it("se cobra como premium y levanta excepción al super admin", async () => {
+describe("Etapa 1 — modelo sin tarifa (prelanzamiento 12-dic: antes premium = 50 por respuesta)", () => {
+  it("configurado y respondido sin tarifa: cobra el peso del defaultModel (1) y levanta excepción CRÍTICA", async () => {
+    lote(400);
+    const r = await turno("t1", { model: "gpt-4o-mini-typo", configuredModel: "gpt-4o-mini-typo" });
+    expect(r.charged).toBe(true);
+    if (r.charged) expect(r.credits).toBe(1);
+    expect(store.lots[0].remaining).toBe(399);
+    expect(store.excepciones).toHaveLength(1);
+    expect(store.excepciones[0]).toMatchObject({
+      type: "modelo_sin_peso_de_credito",
+      severity: "critical",
+      dedupeKey: "gpt-4o-mini-typo",
+      title: "Agente respondiendo con un modelo sin tarifa: gpt-4o-mini-typo (org org-o)",
+    });
+  });
+
+  it("los 400 créditos del plan mensual ya NO se van en 8 respuestas", async () => {
+    lote(400);
+    for (let i = 1; i <= 8; i++) await turno(`t${i}`, { model: "gpt-4o-mini-typo", configuredModel: "gpt-4o-mini-typo" });
+    expect(store.lots[0].remaining).toBe(392);
+  });
+
+  it("sin modelo configurado (turno viejo) y respondido sin tarifa: peso del defaultModel", async () => {
     lote(100);
     const r = await turno("t1", { model: "modelo-nuevo-sin-alta" });
-    if (r.charged) expect(r.credits).toBe(50);
+    expect(r.charged).toBe(true);
+    if (r.charged) expect(r.credits).toBe(1);
     expect(store.excepciones).toHaveLength(1);
-    expect(store.excepciones[0]).toMatchObject({ type: "modelo_sin_peso_de_credito", dedupeKey: "modelo-nuevo-sin-alta" });
+    expect(store.excepciones[0]).toMatchObject({ type: "modelo_sin_peso_de_credito", dedupeKey: "modelo-nuevo-sin-alta", severity: "critical" });
+  });
+
+  it("avisa al super admin por el canal de operación (crítica), una sola alerta por turno", async () => {
+    lote(100);
+    await turno("t1", { model: "gpt-4o-mini-typo", configuredModel: "gpt-4o-mini-typo" });
+    expect(opsAlertMock).toHaveBeenCalledTimes(1);
+    expect(opsAlertMock.mock.calls[0]![0]).toMatchObject({ severity: "critical", summary: expect.stringContaining("gpt-4o-mini-typo") });
+    expect(opsAlertMock.mock.calls[0]![1]).toMatchObject({ dedupeKey: "modelo-sin-tarifa:o:gpt-4o-mini-typo" });
+  });
+
+  it("un modelo conocido no avisa por el canal de operación", async () => {
+    lote(10);
+    await turno("t1", { configuredModel: "gpt-4o-mini" });
+    expect(opsAlertMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    // [respondió, configurado, modelKnown, configuredKnown, modelo que nombra | null]
+    ["gpt-4o-mini", "gpt-4o-mini", true, true, null],
+    ["gpt-4o-mini", null, true, null, null],
+    ["typo-r", "gpt-4o-mini", false, true, "typo-r"],
+    ["typo-r", "typo-c", false, false, "typo-r"],
+    ["claude-haiku-4-5", "typo-c", true, false, "typo-c"],
+    ["", null, false, null, "(sin nombre)"],
+  ] as const)("alertaModeloSinTarifa(%s, %s) nombra %s", (respondedModel, configuredModel, modelKnown, configuredKnown, nombra) => {
+    const a = alertaModeloSinTarifa({ respondedModel, configuredModel, modelKnown, configuredKnown, weight: 1, org: "barberia-x" });
+    if (nombra === null) {
+      expect(a).toBeNull();
+    } else {
+      expect(a).not.toBeNull();
+      expect(a!.model).toBe(nombra);
+      expect(a!.title).toBe(`Agente respondiendo con un modelo sin tarifa: ${nombra} (org barberia-x)`);
+      expect(a!.detail).not.toMatch(/premium \(/); // ya no dice que se cobró premium
+    }
+  });
+
+  it("configurado sin tarifa aunque el router haya respondido con uno conocido: también alerta, por el configurado", async () => {
+    lote(100);
+    const r = await turno("t1", { model: "claude-haiku-4-5", configuredModel: "gpt-4o-mini-typo" });
+    expect(r.charged).toBe(true);
+    if (r.charged) expect(r.credits).toBe(1); // el configurado sin tarifa vale como el defaultModel
+    expect(store.excepciones[0]).toMatchObject({ dedupeKey: "gpt-4o-mini-typo", severity: "critical" });
   });
 
   it("un modelo conocido no molesta a nadie", async () => {

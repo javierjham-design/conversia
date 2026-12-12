@@ -19,6 +19,7 @@ import {
   lockOrg,
   planFeatures,
 } from "./conversation-credits";
+import { opsAlert } from "./ops-alert.js";
 
 /**
  * CRE 1 — MOTOR DE CRÉDITOS IA. Cobra POR RESPUESTA DEL BOT, ajustada por los tokens
@@ -64,6 +65,47 @@ export async function readCreditPolicy(): Promise<CreditPolicy> {
 /** Solo para los tests: olvida la política cacheada. */
 export function resetCreditPolicyCache(): void {
   policyCache = null;
+}
+
+/**
+ * LA ALERTA DE UN MODELO SIN TARIFA (prelanzamiento, 12-dic-2026). PURA.
+ *
+ * Sale si el modelo que RESPONDIÓ o el CONFIGURADO no están en la política. Nombra el que
+ * falta y la org, porque el arreglo es por agente: el super admin tiene que saber a quién
+ * entrar sin abrir la base. `null` = los dos tienen tarifa (o no vino configurado y el que
+ * respondió sí la tiene).
+ */
+export function alertaModeloSinTarifa(input: {
+  respondedModel: string;
+  configuredModel: string | null;
+  modelKnown: boolean;
+  configuredKnown: boolean | null;
+  weight: number;
+  org: string;
+}): { model: string; title: string; detail: string } | null {
+  const respondioSinTarifa = !input.modelKnown;
+  const model = respondioSinTarifa ? input.respondedModel : input.configuredKnown === false ? (input.configuredModel ?? "") : null;
+  if (model === null) return null;
+  const nombre = model.trim() || "(sin nombre)";
+  const como = respondioSinTarifa ? "respondió con" : "tiene configurado";
+  return {
+    model: nombre,
+    title: `Agente respondiendo con un modelo sin tarifa: ${nombre} (org ${input.org})`,
+    detail:
+      `Un agente de la org ${input.org} ${como} "${nombre}", que no está en la política de Créditos IA ` +
+      `(platform_settings.${POLICY_KEY}). Se cobró con el peso de respaldo (${input.weight} crédito(s) por bloque), no premium. ` +
+      `Agrégalo a la política o cambia el modelo del agente desde el Super Admin.`,
+  };
+}
+
+/** Slug de la org para nombrarla en la alerta. Si no se puede leer, el id: la alerta sale igual. */
+async function slugDeLaOrg(organizationId: string): Promise<string> {
+  try {
+    const org = await getAdminPrisma().organization.findUnique({ where: { id: organizationId }, select: { slug: true } });
+    return org?.slug || organizationId;
+  } catch {
+    return organizationId;
+  }
 }
 
 /** ¿El plan vigente de la org cobra Créditos IA (unidad nueva)? Doble guarda. */
@@ -185,20 +227,30 @@ export async function debitAiCreditsForTurn(organizationId: string, usage: TurnU
   // Turno sin llamada a la IA (proveedor caído, modo degradado): no se cobra nada.
   if (detail.credits <= 0) return { charged: false, reason: "sin_tokens" };
 
-  // Modelo sin peso definido: se cobró como premium y el super admin tiene que enterarse
-  // (§4). Dedupe por modelo: una excepción por modelo nuevo, no una por respuesta.
-  if (!detail.modelKnown) {
+  // Modelo sin tarifa: se cobró con el peso de respaldo (nunca premium) y el super admin tiene
+  // que enterarse YA, porque lo que está mal es el modelo del agente. Dedupe por org y modelo:
+  // una excepción por agente mal configurado, no una por respuesta.
+  const alerta = alertaModeloSinTarifa({
+    respondedModel: usage.model,
+    configuredModel: usage.configuredModel ?? null,
+    modelKnown: detail.modelKnown,
+    configuredKnown: detail.configuredKnown,
+    weight: detail.weight,
+    org: await slugDeLaOrg(organizationId),
+  });
+  if (alerta) {
     await raiseException(getAdminPrisma(), {
       organizationId,
       type: "modelo_sin_peso_de_credito",
-      severity: "warning",
-      title: `Modelo sin peso de créditos: ${usage.model}`,
-      detail:
-        `El agente respondió con "${usage.model}", que no está en la política de Créditos IA ` +
-        `(platform_settings.${POLICY_KEY}). Se cobró como premium (${detail.weight} créditos por bloque). ` +
-        `Definí su peso o cambiá el modelo del agente.`,
-      dedupeKey: usage.model,
+      severity: "critical",
+      title: alerta.title,
+      detail: alerta.detail,
+      dedupeKey: alerta.model,
     }).catch(() => undefined);
+    await opsAlert(
+      { summary: alerta.title, description: alerta.detail, severity: "critical" },
+      { dedupeKey: `modelo-sin-tarifa:${organizationId}:${alerta.model}` },
+    ).catch(() => undefined);
   }
 
   const now = new Date();
