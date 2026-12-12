@@ -239,7 +239,8 @@ async function crearOrg(etiqueta, vertical = "barberia") {
   if (!agentId) throw new Error(`org ${slug}: sin agente publicado`);
   const ch = await http("POST", "/channels", { token, body: { type: "MOCK", name: `Canal ${etiqueta}`, defaultAgentId: agentId } });
   if (ch.status >= 300) throw new Error(`org ${slug}: no se pudo crear el canal MOCK (HTTP ${ch.status} ${JSON.stringify(ch.data).slice(0, 160)})`);
-  return { etiqueta, orgId, slug, token, agentId, channelId: ch.data?.id ?? null };
+  const channelId = ch.data?.id ?? psql(`SELECT id FROM channel_connections WHERE organization_id=${sqlStr(orgId)} AND type='MOCK' ORDER BY created_at DESC LIMIT 1;`);
+  return { etiqueta, orgId, slug, token, agentId, channelId };
 }
 
 // TOTP (RFC 6238, SHA-1, 6 dígitos, 30 s) — el mismo que valida `apps/api/src/platform/totp.ts`.
@@ -514,8 +515,68 @@ async function e7() {
   writeFileSync(join(OUT_DIR, "prelanzamiento-e7.json"), JSON.stringify({ org: o.slug, cargas: latGet.length, descartados, envios: envios.length, mirandoOtro, enOtra, estadosGet: Object.fromEntries(estadosGet), estadosAdjunto: Object.fromEntries(estadosAdjunto), p95: p }, null, 1));
 }
 
+// ═════════════════════════ E6 — canal inactivo ═════════════════════════
+/**
+ * 10 orgs con su canal MOCK apagado por `PATCH /channels/:id` (el mismo camino que la pantalla).
+ * 100 inbounds a cada una, de contactos distintos: los 1.000 mensajes se guardan, nadie responde,
+ * no hay turnos de IA ni débitos, y las conversaciones quedan PENDIENTES. Al volver a encender el
+ * canal, el siguiente mensaje sí se responde.
+ */
+async function e6() {
+  console.log("\n== E6 — un canal inactivo no responde ni cobra ==");
+  const N_ORGS = Number(process.env.E6_ORGS ?? 10);
+  const N_IN = Number(process.env.E6_INBOUNDS ?? 100);
+  const stamp = Date.now().toString(36);
+  const orgs = [];
+  for (let k = 0; k < N_ORGS; k++) orgs.push(await crearOrg(`e6-${stamp}-${k}`, ["barberia", "dental", "estetica"][k % 3]));
+  for (const o of orgs) {
+    const r = await http("PATCH", `/channels/${o.channelId}`, { token: o.token, body: { status: "inactive" } });
+    if (r.status >= 300) throw new Error(`no se pudo apagar el canal de ${o.slug}: HTTP ${r.status} ${JSON.stringify(r.data).slice(0, 120)}`);
+  }
+  const ids = orgs.map((o) => o.orgId);
+  const apagados = psqlNum(`SELECT count(*) FROM channel_connections WHERE organization_id IN ${sqlIn(ids)} AND type='MOCK' AND status='inactive';`);
+  console.log(`  ${apagados}/${N_ORGS} canales MOCK apagados · ${N_IN} inbounds por org`);
+
+  const nonce = String(Date.now()).slice(-4);
+  const envios = [];
+  orgs.forEach((o, k) => {
+    for (let c = 0; c < N_IN; c++) envios.push({ o, phone: `569${nonce}${String(k).padStart(2, "0")}${String(c).padStart(3, "0")}` });
+  });
+  const estados = await enParalelo(envios, 20, ({ o, phone }) => inbound(o.slug, phone, "Hola, ¿siguen atendiendo?"));
+  console.log(`  ${estados.filter((s) => s >= 200 && s < 300).length}/${envios.length} inbounds aceptados`);
+  await esperarQuieto(`SELECT count(*) FROM messages WHERE organization_id IN ${sqlIn(ids)};`, { etiqueta: "mensajes e6", estable: 5 });
+  await sleep(8000); // margen para turnos rezagados que NO deberían existir
+
+  const guardados = psqlNum(`SELECT count(*) FROM messages WHERE organization_id IN ${sqlIn(ids)} AND direction='INBOUND';`);
+  const salientes = psqlNum(`SELECT count(*) FROM messages WHERE organization_id IN ${sqlIn(ids)} AND direction='OUTBOUND';`);
+  const turnos = psqlNum(`SELECT count(*) FROM ai_requests WHERE organization_id IN ${sqlIn(ids)};`);
+  const debitos = psqlNum(`SELECT count(*) FROM conversation_credit_ledger WHERE organization_id IN ${sqlIn(ids)} AND reason='ai_credit_debit';`);
+  const pendientes = psqlNum(`SELECT count(*) FROM conversations WHERE organization_id IN ${sqlIn(ids)} AND status='PENDING';`);
+  const conversaciones = psqlNum(`SELECT count(*) FROM conversations WHERE organization_id IN ${sqlIn(ids)};`);
+  const rastros = psqlNum(`SELECT count(*) FROM integration_events WHERE organization_id IN ${sqlIn(ids)} AND type='channel.inactive_no_reply';`);
+  CHECK(guardados === N_ORGS * N_IN, "CRITICO", "e6-mensajes-guardados", `${guardados} mensajes entrantes guardados`, `${N_ORGS * N_IN} (el cliente no pierde historial)`);
+  CHECK(turnos === 0, "CRITICO", "e6-cero-turnos-ia", `${turnos} turnos de IA`, "0");
+  CHECK(debitos === 0, "CRITICO", "e6-cero-debitos", `${debitos} débitos de créditos`, "0");
+  CHECK(salientes === 0, "CRITICO", "e6-cero-envios", `${salientes} mensajes salientes`, "0");
+  CHECK(conversaciones > 0 && pendientes === conversaciones, "ALTO", "e6-conversaciones-pendientes", `${pendientes}/${conversaciones} conversaciones en PENDING`, "todas pendientes (la bandeja las muestra)");
+  CHECK(rastros === conversaciones, "MEDIO", "e6-un-rastro-por-conversacion", `${rastros} eventos channel.inactive_no_reply`, `${conversaciones} (uno por conversación y hora)`);
+
+  // Se vuelve a encender: el siguiente mensaje sí se responde.
+  const o = orgs[0];
+  const r = await http("PATCH", `/channels/${o.channelId}`, { token: o.token, body: { status: "active" } });
+  CHECK(r.status < 300, "ALTO", "e6-reactivar-canal", `PATCH status=active → ${r.status}`, "2xx");
+  await inbound(o.slug, `569${nonce}99001`, "Hola de nuevo");
+  let respondio = 0;
+  for (let t = 0; t < 30 && respondio === 0; t++) {
+    await sleep(2000);
+    respondio = psqlNum(`SELECT count(*) FROM messages WHERE organization_id=${sqlStr(o.orgId)} AND direction='OUTBOUND';`);
+  }
+  CHECK(respondio > 0, "CRITICO", "e6-activo-responde", `${respondio} respuesta(s) del asistente tras reactivar`, "≥ 1");
+  writeFileSync(join(OUT_DIR, "prelanzamiento-e6.json"), JSON.stringify({ orgs: orgs.map(({ token, ...x }) => x), guardados, turnos, debitos, salientes, pendientes, conversaciones, rastros }, null, 1));
+}
+
 // ═════════════════════════ main ═════════════════════════
-const OLAS = { e1, e7 };
+const OLAS = { e1, e7, e6 };
 const pedido = process.argv[2] ?? "all";
 const aCorrer = pedido === "all" ? Object.keys(OLAS) : pedido.split(",");
 for (const o of aCorrer) if (!OLAS[o]) {

@@ -327,6 +327,10 @@ export class MetaCrmController {
     const soloMensajeria = z.object({ purpose: z.enum(["messaging", "leads"]).optional() }).safeParse(body ?? {}).data?.purpose === "messaging";
     const token = await this.crmToken(ctx.organizationId);
     const page = await this.graph(`${encodeURIComponent(pageId)}?fields=id,name,access_token,instagram_business_account`, token);
+    // Quién autorizó: va en el `config` de los canales IG/Messenger para que `deauthorize` los
+    // encuentre (sin esto, desautorizar la app en Meta no apagaba Instagram ni Messenger).
+    const yo = await this.graph("me?fields=id", token).catch(() => null);
+    const metaUserId: string | null = yo?.id ? String(yo.id) : null;
     // URL pública ESTABLE de la foto de página (no caduca como las firmadas de scontent)
     const pagePictureUrl = `https://graph.facebook.com/${getEnv().META_GRAPH_VERSION}/${encodeURIComponent(String(page.id))}/picture?width=240&height=240`;
     const pageToken: string | undefined = page.access_token;
@@ -404,14 +408,17 @@ export class MetaCrmController {
             type: "MESSENGER" as any,
             name: `Messenger · ${page.name ?? pageId}`,
             status: "active",
-            config: { pageId: String(page.id), ...(pagePictureUrl ? { pictureUrl: pagePictureUrl } : {}) } as object,
+            config: { pageId: String(page.id), ...(pagePictureUrl ? { pictureUrl: pagePictureUrl } : {}), ...(metaUserId ? { metaUserId } : {}) } as object,
           },
         });
-      } else if (pagePictureUrl && (existingMsgr.config as any)?.pictureUrl !== pagePictureUrl) {
-        // Re-conectar refresca la foto de perfil de la página (pages_read_engagement)
+      } else if (
+        (pagePictureUrl && (existingMsgr.config as any)?.pictureUrl !== pagePictureUrl) ||
+        (metaUserId && (existingMsgr.config as any)?.metaUserId !== metaUserId)
+      ) {
+        // Re-conectar refresca la foto de perfil de la página (pages_read_engagement) y quién la autorizó
         await tx.channelConnection.update({
           where: { id: existingMsgr.id },
-          data: { config: { ...((existingMsgr.config as any) ?? {}), pictureUrl: pagePictureUrl } as object },
+          data: { config: { ...((existingMsgr.config as any) ?? {}), ...(pagePictureUrl ? { pictureUrl: pagePictureUrl } : {}), ...(metaUserId ? { metaUserId } : {}) } as object },
         });
       }
       if (igId) {
@@ -424,18 +431,19 @@ export class MetaCrmController {
               type: "INSTAGRAM" as any,
               name: igChanName,
               status: "active",
-              config: { pageId: String(page.id), igId, ...(igPictureUrl ? { pictureUrl: igPictureUrl } : {}) } as object,
+              config: { pageId: String(page.id), igId, ...(igPictureUrl ? { pictureUrl: igPictureUrl } : {}), ...(metaUserId ? { metaUserId } : {}) } as object,
             },
           });
         } else if (
           existingIg.name !== igChanName ||
           String((existingIg.config as any)?.igId ?? "") !== igId ||
-          (igPictureUrl && (existingIg.config as any)?.pictureUrl !== igPictureUrl)
+          (igPictureUrl && (existingIg.config as any)?.pictureUrl !== igPictureUrl) ||
+          (metaUserId && (existingIg.config as any)?.metaUserId !== metaUserId)
         ) {
-          // Re-conectar corrige nombre, igId y foto de perfil de la cuenta
+          // Re-conectar corrige nombre, igId, foto de perfil y quién la autorizó
           await tx.channelConnection.update({
             where: { id: existingIg.id },
-            data: { name: igChanName, config: { ...((existingIg.config as any) ?? {}), pageId: String(page.id), igId, ...(igPictureUrl ? { pictureUrl: igPictureUrl } : {}) } as object },
+            data: { name: igChanName, config: { ...((existingIg.config as any) ?? {}), pageId: String(page.id), igId, ...(igPictureUrl ? { pictureUrl: igPictureUrl } : {}), ...(metaUserId ? { metaUserId } : {}) } as object },
           });
         }
       }
