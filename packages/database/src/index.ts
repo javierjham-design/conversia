@@ -337,6 +337,17 @@ export async function raiseException(
 ): Promise<boolean> {
   const data = { organizationId: input.organizationId, type: input.type, title: input.title, severity: input.severity ?? "warning", detail: input.detail ?? null, dedupeKey: input.dedupeKey ?? null };
   try {
+    // Un cliente de TRANSACCIÓN no tiene `$transaction`: ahí se deduplica como antes (sin
+    // cerrojo) en vez de fallar y quedarse sin excepción, que es peor que una repetida.
+    if (input.dedupeKey && typeof (admin as { $transaction?: unknown }).$transaction !== "function") {
+      const open = await admin.platformException.findFirst({
+        where: { organizationId: input.organizationId, type: input.type, dedupeKey: input.dedupeKey, status: { in: ["open", "assigned"] } },
+        select: { id: true },
+      });
+      if (open) return true;
+      await admin.platformException.create({ data });
+      return true;
+    }
     if (input.dedupeKey) {
       // «Mirar y después crear» no deduplica bajo concurrencia: treinta turnos simultáneos del
       // mismo cliente miraban todos a la vez, ninguno veía la excepción abierta y se creaban
