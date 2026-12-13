@@ -25,6 +25,7 @@ import { cancelTimersOnReply, dispatchEvent, handlePendingObjective, handleWaitR
 import { handleAppointmentResponse } from "./appointment-responses";
 import { observeSendFailure, observeSendSuccess } from "./sending-health";
 import { resolveAdContext } from "./meta-ads-sync";
+import { estadoAlRecibir } from "./canal-atiende";
 
 // Ventana para REABRIR una conversación cerrada cuando el paciente vuelve a escribir, en vez de
 // crear una nueva (evita "conversaciones duplicadas"). Dentro de la ventana = mismo hilo; más
@@ -141,7 +142,7 @@ export function parseWebhook(raw: any): { messages: ParsedInbound[]; statuses: P
  */
 async function resolveTenant(
   phoneNumberId: string,
-): Promise<{ organizationId: string; channelConnectionId: string | null; clinicId: string | null } | null> {
+): Promise<{ organizationId: string; channelConnectionId: string | null; clinicId: string | null; channelStatus: string | null } | null> {
   const prisma = getAdminPrisma();
   if (phoneNumberId.startsWith("mock:")) {
     const slug = phoneNumberId.slice(5);
@@ -154,14 +155,19 @@ async function resolveTenant(
     // bastaba el slug para enrutar a cualquier org (defensa en profundidad del fix
     // del webhook: aunque algo pase el borde, sin canal de simulación no entra).
     if (!channel) return null;
-    return { organizationId: org.id, channelConnectionId: channel.id, clinicId: channel.clinicId ?? null };
+    return { organizationId: org.id, channelConnectionId: channel.id, clinicId: channel.clinicId ?? null, channelStatus: channel.status };
   }
   const number = await prisma.whatsappPhoneNumber.findUnique({ where: { phoneNumberId } });
   if (!number) return null;
+  // El estado del canal decide si el asistente atiende (un canal inactivo no responde ni cobra).
+  const channel = number.channelConnectionId
+    ? await prisma.channelConnection.findUnique({ where: { id: number.channelConnectionId }, select: { status: true } })
+    : null;
   return {
     organizationId: number.organizationId,
     channelConnectionId: number.channelConnectionId,
     clinicId: number.clinicId,
+    channelStatus: channel?.status ?? null,
   };
 }
 
@@ -535,6 +541,12 @@ export async function processInbound(job: InboundJob): Promise<void> {
           data: { channelConnectionId: tenant.channelConnectionId },
         });
         conversation = { ...conversation, channelConnectionId: tenant.channelConnectionId };
+      }
+      // Canal inactivo o en error: el mensaje se guarda igual (el cliente no pierde historial),
+      // nadie responde solo, y la conversación queda PENDIENTE para que la bandeja la muestre.
+      const estado = estadoAlRecibir(tenant.channelStatus, conversation.status);
+      if (estado !== conversation.status) {
+        conversation = await tx.conversation.update({ where: { id: conversation.id }, data: { status: estado as never } });
       }
 
       const mensajeCreado = await tx.message.create({

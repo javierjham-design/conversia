@@ -46,7 +46,7 @@ export class MetaAppController {
   private async revokeByMetaUser(metaUserId: string): Promise<void> {
     const channels = await this.prisma.admin.channelConnection.findMany({
       where: { config: { path: ["metaUserId"], equals: metaUserId }, status: { not: "inactive" } },
-      select: { id: true, organizationId: true },
+      select: { id: true, organizationId: true, type: true },
     });
 
     if (channels.length === 0) {
@@ -67,6 +67,19 @@ export class MetaAppController {
             data: { status: "DISCONNECTED", lastError: "La app fue desautorizada en Meta. Reconéctala para reactivar WhatsApp.", credentialId: null },
           });
           if (conn.credentialId) await tx.integrationCredential.deleteMany({ where: { organizationId: ch.organizationId, id: conn.credentialId } });
+        }
+        // Instagram y Messenger cuelgan de la conexión de Meta CRM (12-dic-2026): antes no se
+        // alcanzaban porque `connectPage` no guardaba el `metaUserId` en esos canales, y seguían
+        // recibiendo y respondiendo con un token que Meta ya había revocado.
+        if (ch.type === "INSTAGRAM" || ch.type === "MESSENGER") {
+          const crm = await tx.metaCrmConnection.findUnique({ where: { organizationId: ch.organizationId } });
+          if (crm && crm.status !== "DISCONNECTED") {
+            await tx.metaCrmConnection.update({
+              where: { organizationId: ch.organizationId },
+              data: { status: "DISCONNECTED", lastError: "La app fue desautorizada en Meta. Reconecta Instagram y Messenger desde Canales.", credentialId: null },
+            });
+            if (crm.credentialId) await tx.integrationCredential.deleteMany({ where: { organizationId: ch.organizationId, id: crm.credentialId } });
+          }
         }
         await tx.integrationEvent.create({
           data: { organizationId: ch.organizationId, provider: "meta", type: "connection.deauthorized", status: "error", message: "La app fue desautorizada desde Meta. Reconecta WhatsApp para seguir recibiendo mensajes." },
