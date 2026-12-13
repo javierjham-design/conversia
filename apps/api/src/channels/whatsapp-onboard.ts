@@ -1,6 +1,14 @@
 import { getEnv, withAppSecretProof } from "@conversia/config";
 
 
+/**
+ * Lo que lee el cliente cuando Meta no canjea el código de «Conectar WhatsApp» (prelanzamiento,
+ * dic-2026). Antes se le pegaba el `error.message` de Meta, en inglés («This authorization code
+ * has expired»). Casi siempre es un código vencido o usado dos veces: se arregla repitiendo la
+ * conexión. El detalle de Meta queda en el log del servidor.
+ */
+export const CANJE_META_FALLIDO = "Meta no confirmó la conexión (el permiso pudo vencer). Vuelve a tocar «Conectar» y completa los pasos de Meta otra vez.";
+
 export interface OnboardStep {
   step: "subscribe" | "register" | "credit_share";
   ok: boolean;

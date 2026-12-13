@@ -112,6 +112,39 @@ caída; la caché del token de página va por página + token del tenant, así r
 instante. La lista de canales y la tarjeta muestran la conexión caída con «Reconectar», y
 `deauthorize` también encuentra la conexión por `metaUserId`.
 
+**Etapa 8 — cierre: campaña de carga completa, recorrido como cliente nuevo y vigilancia.**
+`prelanzamiento.mjs` suma la ola e8 (ocho olas, una por etapa, todas en verde: 64 chequeos): revisa
+CADA error que la API le devolvió al panel en la corrida (514, todos en español y sin texto crudo) y
+prueba en verde, en aviso y en rojo el canario de la vigilancia de 48 h, que quedó como script
+(`vigilancia-prelanzamiento.mjs`, solo lee e imprime solo conteos porque corre en logs públicos):
+`modelo_sin_peso_de_credito` y `activo_meta_duplicado` son ROJO; `meta_crm_token_invalido`, conexiones
+en `ERROR` y canales en `error`, AVISO. Corre todos los días como paso del canario de créditos (13:30
+UTC, aunque la auditoría falle) y una prueba lo ata a los tipos que levanta el worker, para que un
+renombre no lo deje sordo. Primera lectura en producción, 48 h después de E4/E5: todo en 0, y 0
+rechazos del OAuth de Meta en los logs. El barrido destapó tres errores crudos en el camino del
+cliente: el adjunto de la bandeja pegaba el error de Meta en inglés («Meta rechazó el archivo:
+"(#100)…"») con frases que no decían qué hacer; conectar WhatsApp mostraba el `error.message` de Meta
+si fallaba el canje del código; y registrar Face ID/huella, el texto de la librería. Ahora cada uno
+dice qué pasó y qué hacer, y el detalle va al log. Las herramientas del stack se habían desfasado del
+producto en silencio y se pusieron al día: el stack limpio cobra por conversación (y
+`ensayo-golive.mjs` termina en rollback), así que la e1 daba rojo y las olas que exigen «0 débitos de
+créditos» habrían dado verdes vacíos —`prelanzamiento.mjs` ahora aborta si el stack no cobra por
+Créditos IA—; `sim250`, `carga-creditos`, `assistant-eval` y `token-health-sim` registraban sin el
+celular obligatorio de M3.3; `sim250` esperaba vender el sobre retirado en #695 y activaba la recarga
+sin la casilla de la etapa 7; `carga-creditos` compraba el pack de 420 que retiró el catálogo v3 y, al
+revivir el worker con `compose start`, arrancaba `db-init` y resembraba la base a mitad de la prueba;
+y la conciliación de W8 contaba como pérdida lo que seguía en la cola. Resultados: `sim250` W1–W7 con
+0 hallazgos; W8 (94.324 mensajes a 25/50/150/20 por segundo) sin perder ni duplicar uno, 0 trabajos
+fallidos, 0 cobros dobles y panel con p95 de 574 ms; ensayo del go-live 50/50; carga del contador
+93/93. La jornada J de Playwright recorre `/crear` → `/registro` precargado → conectar Instagram →
+primer DM en la bandeja → desconectar → reconectar → otro DM, en teléfono y escritorio claro y oscuro,
+sin inglés, error crudo ni error de consola; su primera versión pasaba en falso la reconexión (la base
+mostró que Instagram no volvía, porque la prueba no esperaba la vuelta de Meta) y ahora la espera
+completa. Capacidad para el lanzamiento: un solo proceso de API con 200 pedidos autenticados
+simultáneos da p95 de 400–900 ms en cualquier ruta, y el worker procesa ~20 mensajes/s por réplica
+(a 50/s sostenidos queda cola, sin perder nada); escalar es réplicas, no código
+(`docs/CARGA_MASIVA_RESULTADOS.md` §6). El orden de la campaña quedó en `tools/sim/README.md`.
+
 ## 2026-08-26 — Diseño etapa 2 (carácter y espacio) — EN CURSO
 
 Segunda etapa de diseño: la plataforma ya estaba ordenada (etapa 1); ahora se le

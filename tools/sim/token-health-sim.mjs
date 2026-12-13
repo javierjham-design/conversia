@@ -60,7 +60,7 @@ function runHealthCli() {
 
 async function registerOperando(label) {
   const email = `qa+tokensim-${label}-${Date.now()}@conversia.local`;
-  const reg = await api("/auth/register", { method: "POST", headers: { origin: "http://localhost:3002" }, body: JSON.stringify({ email, password: "PruebaTokenSim2026", name: "QA Token", organizationName: `QA Token ${label} ${Date.now()}`, country: "CL", vertical: "gimnasio" }) });
+  const reg = await api("/auth/register", { method: "POST", headers: { origin: "http://localhost:3002" }, body: JSON.stringify({ email, password: "PruebaTokenSim2026", name: "QA Token", organizationName: `QA Token ${label} ${Date.now()}`, country: "CL", vertical: "gimnasio", phone: "+56912345678", whatsappConsent: true }) });
   if (!reg.body?.token) throw new Error(`register ${label}: ${reg.status} ${JSON.stringify(reg.body).slice(0, 200)}`);
   const token = reg.body.token;
   const orgId = reg.body.organizationId;

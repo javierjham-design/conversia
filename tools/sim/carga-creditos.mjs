@@ -51,6 +51,14 @@ const MSGS = Number(process.env.MSGS ?? 2);
 const RAFAGA = Number(process.env.RAFAGA ?? 20);
 const PASSWORD = process.env.ENSAYO_PASSWORD || `Carga-${Date.now()}-${Math.random().toString(36).slice(2, 10)}A1`;
 const INFORME = join(REPO, "tools", "sim", "out", "carga-creditos.json");
+/**
+ * Catálogo v3 (1-dic-2026): ya no hay packs sueltos de créditos (el de 420 se retiró). En la prueba
+ * gratis no se vende recarga; con un plan contratado se ofrece SOLO la de ese plan. Las fases 6 y 7
+ * contratan el Mensual y compran SU recarga, leída del mismo catálogo que siembra la base.
+ */
+const PLAN_MENSUAL = "conversia_creditos_base";
+const MENSUAL = JSON.parse(readFileSync(join(REPO, "packages", "database", "seeds", "creditos-catalogo.json"), "utf-8")).planes.find((p) => p.code === PLAN_MENSUAL);
+const RECARGA_MENSUAL = MENSUAL.recarga;
 
 /**
  * Cómo devolver la política de pesos a su lugar. La fija la fase 6 (que la pisa) y la llama
@@ -151,7 +159,7 @@ async function registrar(etiqueta) {
   const r = await api("/auth/register", {
     method: "POST",
     origin: ORIGIN_CV,
-    body: { email, password: PASSWORD, name: "Dueño Carga", organizationName: `Carga ${etiqueta} ${stamp}`, country: "CL", vertical: "barberia" },
+    body: { email, password: PASSWORD, name: "Dueño Carga", organizationName: `Carga ${etiqueta} ${stamp}`, country: "CL", vertical: "barberia", phone: "+56912345678", whatsappConsent: true },
   });
   if (!r.ok) throw new Error(`register falló: ${r.status} ${r.txt.slice(0, 200)}`);
   const me = await api("/auth/me", { token: r.json.token });
@@ -576,7 +584,15 @@ async function main() {
   while (asientosDe(kc.organizationId) < 2 && Date.now() < hastaDebito) await dormir(500);
   console.log(`      matando el worker con ${nf(asientosDe(kc.organizationId))} cobro(s) ya escritos y cola pendiente`);
   docker(["kill", "worker"]);
-  docker(["start", "worker"]);
+  // El contenedor, NO `compose start worker`: compose arranca también sus dependencias, y entre
+  // ellas `db-init`, que vuelve a sembrar la base a mitad de la prueba —reencendía el catálogo por
+  // conversación y la auditoría del final veía seis packs a la venta que en producción no están
+  // (13-dic-2026)—.
+  execFileSync("docker", ["start", "conversia-sim-worker"], { encoding: "utf8" });
+  check(
+    sqlNum(`SELECT count(*) FROM message_packages WHERE type = 'conversation' AND active;`) === 0,
+    "reiniciar el worker no vuelve a sembrar la base (0 packs por conversación a la venta)",
+  );
   // El lock de la cola de IA dura 120 s: el job huérfano se reencola como "stalled" y se
   // reintenta (attempts: 2). Por eso la espera es larga — sin ella no se prueba el reintento.
   await esperarCola([kc.organizationId], { quietoMs: 20_000, maxMs: 420_000 });
@@ -628,31 +644,48 @@ async function main() {
   paso("6. El turno que no cabe en el colchón: se cobra parcial, la gracia topea y el gate corta");
   const gc = await registrar("gracia");
   await dejarOperando(gc.token);
+  // Con el Mensual contratado, para que al final pueda comprar SU recarga (en la prueba no hay).
+  const saldoDePrueba = saldoDe(gc.organizationId);
+  const coMensual = await api("/billing/checkout", { method: "POST", token: gc.token, body: { planCode: PLAN_MENSUAL } });
+  const mcMensual = await api("/billing/mock-confirm", { method: "POST", token: gc.token, body: { planCode: PLAN_MENSUAL } });
+  check(coMensual.ok && mcMensual.ok, `la cuenta contrata el Mensual (checkout ${coMensual.status} · pago ${mcMensual.status})`);
+  // El lote del plan lo crea el worker de forma PEREZOSA, en el primer débito; hasta entonces el
+  // marcador del panel lo suma como «acreditación pendiente». Lo que se exige es lo que ve el
+  // cliente: los créditos del Mensual al instante. (13-dic-2026: leer los lotes de la base acá
+  // daba 200, y la cuenta igual cobró 600 + 100.)
+  const gSaldoInicial = saldoDePrueba + MENSUAL.creditos;
+  const marcadorMensual = await api("/billing/wallet/summary", { token: gc.token });
+  check(
+    marcadorMensual.ok && marcadorMensual.json?.balance === gSaldoInicial,
+    `el panel muestra los ${MENSUAL.creditos} del Mensual al instante: ${nf(saldoDePrueba)} → ${nf(marcadorMensual.json?.balance)}`,
+  );
   const graciaLimite = 100;
+  const PESO = 80;
   const politicaOriginal = sql(`SELECT value FROM platform_settings WHERE key='aiCredits';`);
   // Se registra para restaurarla PASE LO QUE PASE (ver el `finally` de main): si la prueba
   // aborta entre el `jsonb_set` de abajo y la restauración, el peso roto queda en la base y
   // la corrida siguiente mide cualquier cosa.
   restaurarPolitica = () => sql(`UPDATE platform_settings SET value = '${politicaOriginal}' WHERE key='aiCredits';`);
-  // Se le sube el PESO a gpt-4o-mini —el modelo con que responde todo bot— a 70 por bloque.
+  // Se le sube el PESO a gpt-4o-mini —el modelo con que responde todo bot— a 80 por bloque.
   //
-  // Por qué 70 y no 50: tiene que NO dividir el saldo. Con 200 créditos de prueba y 100 de
-  // colchón, un peso que divide (50) hace que la gracia aterrice siempre exacta en el tope
-  // y el caso interesante no aparece nunca. Con 70: dos respuestas (140), la tercera toma
-  // los 60 que quedan más 10 de gracia, la cuarta llega a 80, y la QUINTA pide 70 teniendo
-  // solo 20 de colchón. Ese es el turno que antes no se cobraba —y la respuesta salía
-  // igual, dejando el estado idéntico para el turno siguiente: respuestas gratis para
-  // siempre—. Ahora cobra los 20 y la gracia aterriza en el tope, así el gate corta.
+  // Tiene que NO dividir saldo + colchón: con un peso que divide, la gracia aterriza siempre
+  // exacta en el tope y el caso interesante no aparece nunca. Con 600 (200 de prueba + 400 del
+  // Mensual) y 100 de colchón, 80 deja la NOVENA respuesta pidiendo 80 con solo 60 de colchón.
+  // Ese es el turno que antes no se cobraba —y la respuesta salía igual, dejando el estado
+  // idéntico para el turno siguiente: respuestas gratis para siempre—. Ahora cobra los 60 y la
+  // gracia aterriza en el tope, así el gate corta. (Era 70 con los 200 de prueba solos; con el
+  // Mensual, 700 lo divide.)
+  check((gSaldoInicial + graciaLimite) % PESO !== 0, `el peso ${PESO} no divide saldo + colchón (${nf(gSaldoInicial)} + ${graciaLimite}): aparece el turno parcial`);
   //
   // Se sube el peso en vez de borrar el modelo de la política a propósito: `parseCreditPolicy`
   // FUSIONA la fila con la semilla del repo (tolerante por diseño: una fila mal editada no
   // puede dejar el cobro en 0), así que borrar un modelo no lo deja sin peso. La primera
   // versión de esta prueba lo intentaba así y "pasaba" cobrando peso 1.
-  sql(`UPDATE platform_settings SET value = jsonb_set(value::jsonb, '{models,gpt-4o-mini,credits}', '70')::text WHERE key='aiCredits';`);
+  sql(`UPDATE platform_settings SET value = jsonb_set(value::jsonb, '{models,gpt-4o-mini,credits}', '${PESO}')::text WHERE key='aiCredits';`);
   docker(["restart", "worker"]); // la política se cachea 60 s dentro del proceso
   await esperarApi();
   let gTurnos = 0;
-  for (let k = 0; k < 12 && graciaDe(gc.organizationId) < graciaLimite; k++) {
+  for (let k = 0; k < 16 && graciaDe(gc.organizationId) < graciaLimite; k++) {
     await entra(gc.slug, `consulta ${k} con el modelo caro`, `5696${String(1_000_000 + k)}`);
     await esperarCola([gc.organizationId], { quietoMs: 5_000, maxMs: 120_000 });
     gTurnos = turnosDe(gc.organizationId);
@@ -660,19 +693,19 @@ async function main() {
   const gGracia = graciaDe(gc.organizationId);
   const gSaldo = saldoDe(gc.organizationId);
   const gCobrado = debitosDe(gc.organizationId);
-  const gPedido = esperadoDe(gc.organizationId, 70);
+  const gPedido = esperadoDe(gc.organizationId, PESO);
   const gTopeados = sqlNum(
     `SELECT count(*) FROM usage_events WHERE organization_id='${gc.organizationId}' AND type='ai_credits' AND meta->>'alTope'='true';`,
   );
   console.log(
     `      ${nf(gTurnos)} respuestas · pedido ${nf(gPedido)} · cobrado ${nf(gCobrado)} · saldo ${nf(gSaldo)} · gracia ${nf(gGracia)}/${graciaLimite}`,
   );
-  // 200 de saldo + 100 de colchón = 300, ni un crédito más ni uno menos. Es la cuenta que
-  // demuestra que no se regaló nada por el camino: lo pedido fue más (peso 70 × turnos) y
-  // lo cobrado es exactamente todo lo que se podía cobrar.
+  // Saldo + colchón, ni un crédito más ni uno menos. Es la cuenta que demuestra que no se
+  // regaló nada por el camino: lo pedido fue más (peso × turnos) y lo cobrado es exactamente
+  // todo lo que se podía cobrar.
   check(
-    gCobrado === 300,
-    `se cobró TODO lo cobrable: ${nf(gCobrado)} = 200 de saldo + ${graciaLimite} de colchón`,
+    gCobrado === gSaldoInicial + graciaLimite,
+    `se cobró TODO lo cobrable: ${nf(gCobrado)} = ${nf(gSaldoInicial)} de saldo + ${graciaLimite} de colchón`,
     `→ se cobró ${nf(gCobrado)} de ${nf(gPedido)} pedidos`,
   );
   check(
@@ -700,15 +733,15 @@ async function main() {
     asientosDe(gc.organizationId) === antesDelMudo.asientos && graciaDe(gc.organizationId) === graciaLimite,
     `y no se cobró nada de más: la gracia sigue en ${graciaLimite}`,
   );
-  // La recarga PAGA la gracia primero: si no, el cliente compraría 420 y vería 320 sin
-  // explicación, o peor, 420 con la deuda perdonada en silencio.
-  await api("/billing/buy-package", { method: "POST", token: gc.token, body: { code: "conversia-cred-420" } });
-  const compra = await api("/billing/mock-confirm", { method: "POST", token: gc.token, body: { planCode: "pkg:conversia-cred-420" } });
-  check(compra.ok, `la recarga de 420 se confirma (HTTP ${compra.status})`);
+  // La recarga PAGA la gracia primero: si no, el cliente compraría 400 y vería 300 sin
+  // explicación, o peor, 400 con la deuda perdonada en silencio.
+  const pedidoRecarga = await api("/billing/buy-package", { method: "POST", token: gc.token, body: { code: RECARGA_MENSUAL.code } });
+  const compra = await api("/billing/mock-confirm", { method: "POST", token: gc.token, body: { planCode: `pkg:${RECARGA_MENSUAL.code}` } });
+  check(pedidoRecarga.ok && compra.ok, `la recarga del Mensual (${RECARGA_MENSUAL.creditos}) se confirma (pedido ${pedidoRecarga.status} · pago ${compra.status})`);
   const gSaldoFinal = saldoDe(gc.organizationId);
   check(
-    gSaldoFinal === 420 - graciaLimite && graciaDe(gc.organizationId) === 0,
-    `la recarga pagó la gracia primero: saldo ${nf(gSaldoFinal)} = 420 − ${graciaLimite} y gracia en 0`,
+    gSaldoFinal === RECARGA_MENSUAL.creditos - graciaLimite && graciaDe(gc.organizationId) === 0,
+    `la recarga pagó la gracia primero: saldo ${nf(gSaldoFinal)} = ${RECARGA_MENSUAL.creditos} − ${graciaLimite} y gracia en 0`,
     `→ saldo ${nf(gSaldoFinal)} · gracia ${nf(graciaDe(gc.organizationId))}`,
   );
   // Devolver la política como estaba ANTES de auditar: la auditoría recalcula con ella.
@@ -738,11 +771,11 @@ async function main() {
   const ordenPerdida = `rec-${gc.organizationId}-${Date.now()}`;
   const tokenPerdido = tokenMockFlow({
     commerceOrder: ordenPerdida,
-    amount: 24_990,
+    amount: RECARGA_MENSUAL.priceClp,
     optional: JSON.stringify({
       organizationId: gc.organizationId,
-      planCode: "pkg:conversia-cred-420",
-      expectedAmount: "24990",
+      planCode: `pkg:${RECARGA_MENSUAL.code}`,
+      expectedAmount: String(RECARGA_MENSUAL.priceClp),
       autoRecharge: "1",
     }),
     status: 2,
@@ -763,7 +796,7 @@ async function main() {
   // webhook (5 min) y no se ensaye un caso que en producción se resuelve solo.
   sql(
     `INSERT INTO payment_attempts (id, organization_id, subscription_id, commerce_order, amount, currency, kind, attempt_number, status, provider, provider_ref, created_at, updated_at)` +
-      ` VALUES ('${ordenPerdida}', '${gc.organizationId}', '${subId}', '${ordenPerdida}', 24990, 'CLP', 'auto', 1, 'pending', 'flow', '${tokenPerdido}', now() - interval '10 minutes', now());`,
+      ` VALUES ('${ordenPerdida}', '${gc.organizationId}', '${subId}', '${ordenPerdida}', ${RECARGA_MENSUAL.priceClp}, 'CLP', 'auto', 1, 'pending', 'flow', '${tokenPerdido}', now() - interval '10 minutes', now());`,
   );
   const estadoDelCobro = () => sql(`SELECT status FROM payment_attempts WHERE commerce_order='${ordenPerdida}';`);
   const asientosDeLaRecarga = () =>
@@ -780,8 +813,8 @@ async function main() {
   check(asientosRec === 1, `y acreditó el pack UNA vez (asientos: ${nf(asientosRec)})`);
   const saldoTrasRecarga = saldoDe(gc.organizationId);
   check(
-    saldoTrasRecarga === saldoAntesRecarga + 420,
-    `el cliente recibió sus 420 créditos: ${nf(saldoAntesRecarga)} → ${nf(saldoTrasRecarga)}`,
+    saldoTrasRecarga === saldoAntesRecarga + RECARGA_MENSUAL.creditos,
+    `el cliente recibió sus ${RECARGA_MENSUAL.creditos} créditos: ${nf(saldoAntesRecarga)} → ${nf(saldoTrasRecarga)}`,
   );
   check(
     sqlNum(`SELECT count(*) FROM invoices WHERE organization_id='${gc.organizationId}' AND provider_ref='${tokenPerdido}';`) === 1,

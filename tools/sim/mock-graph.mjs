@@ -20,7 +20,7 @@
  * Control (lo usa la prueba, no la plataforma):
  *   GET  /__llamadas            → todas las llamadas registradas
  *   POST /__reiniciar           → borra llamadas y configuración
- *   POST /__config  { tokens190: [...], fallaCanjeLargo: bool, expiresIn: n, paginasAjenas: [...] }
+ *   POST /__config  { tokens190: [...], fallaCanjeLargo: bool, expiresIn: n, paginas: [{ id, name }] }
  *
  * Un token que contenga alguna cadena de `tokens190` recibe el error 190 de Meta (token vencido o
  * revocado) en cualquier llamada.
@@ -81,7 +81,14 @@ createServer(async (req, res) => {
     return json(res, 200, { data: permisos.map((permission) => ({ permission, status: "granted" })) });
   }
   if (id === "me" && !edge) return json(res, 200, { id: `meta-user-${hashCorto(token)}`, name: "Cuenta de prueba" });
-  if (id === "me" && edge === "accounts") return json(res, 200, { data: [] });
+  // Las páginas que administra el usuario (`/integrations/meta-crm/pages`). Un código de
+  // autorización `PAGINA-<id>` trae SU página (el token lleva el código adentro): así dos jornadas
+  // en paralelo no se pisan la configuración global. Si no, las que diga `__config`.
+  if (id === "me" && edge === "accounts") {
+    const propia = /PAGINA-(\d+)/.exec(token ?? "");
+    const paginas = propia ? [{ id: propia[1], name: `Página ${propia[1]}` }] : (config.paginas ?? []);
+    return json(res, 200, { data: paginas.map((p) => ({ id: String(p.id), name: p.name ?? `Página ${p.id}` })) });
+  }
 
   if (edge === "subscribed_apps") {
     if (req.method === "POST") {

@@ -207,7 +207,9 @@ export class PasskeysService implements OnModuleDestroy {
     } catch (e) {
       // La librería tira para todo lo que no cuadre (firma, origen, rpId, desafío). Para quien
       // está mirando la pantalla es siempre lo mismo: no se pudo registrar.
-      throw new BadRequestException(`No se pudo registrar este aparato: ${(e as Error).message}`);
+      // El texto de la librería (en inglés) va al log, no a la pantalla.
+      console.warn(`✖ Registro de passkey rechazado: ${(e as Error).message}`);
+      throw new BadRequestException("No se pudo registrar este aparato. Vuelve a intentarlo; si se repite, sigue entrando con tu contraseña.");
     }
     if (!verificacion.verified || !verificacion.registrationInfo) {
       throw new BadRequestException("No se pudo registrar este aparato.");

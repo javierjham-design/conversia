@@ -62,6 +62,29 @@ DOWN=v bash tools/sim/up.sh        # borra el volumen (BD fresca)
 > existe si hubo una corrida previa, y entonces la sonda vuelve vacía y aborta.
 - Humo de prod (otro script, read-only contra producción): `node tools/sim/smoke-prod.mjs`.
 
+## Campaña completa de prelanzamiento (dic-2026)
+
+Cada corrida necesita el stack en un modo distinto, y en el modo equivocado da rojos que no
+existen o, peor, verdes vacíos. El orden que funciona, cada bloque con base limpia
+(`docker compose -f tools/sim/docker-compose.sim.yml down -v` y `up -d --no-build`):
+
+1. **`sim250` (regresión de dinero, dedupe y marca, modelo por conversación).** Base de seed puro
+   y Conversia en otro dominio base (un override de compose con
+   `WEB_URL_CONVERSIA: "https://app.conversia.cl"` en `api` y `worker`: el shell no pisa el
+   `env_file`). `node tools/sim/sim250.mjs all` corre W1–W7; **W8 va aparte**
+   (`node tools/sim/sim250.mjs w8`, ~42 min de carga + lo que tarde en vaciarse la cola: a 50 msg/s
+   el worker de una réplica queda atrás, y W8 espera la cola antes de conciliar).
+2. **Créditos IA, como producción.** Modo normal (`localhost:3002`): `node tools/sim/ensayo-golive.mjs`
+   (termina con un rollback al modelo por conversación) y después `node tools/sim/carga-creditos.mjs`,
+   que enciende Créditos IA y los deja encendidos.
+3. **`bash tools/sim/prelanzamiento-en-red.sh all`**: las ocho olas, dentro de la red del stack.
+   Aborta si el stack no cobra por Créditos IA.
+4. **Jornadas de Playwright** (necesitan el modo normal): por ejemplo
+   `cd apps/conversia-web && RUN_DUENO=1 npx playwright test e2e/como-el-dueno/jornada-j-cliente-nuevo-canales.spec.ts --project=desktop`.
+
+Nunca `docker compose start worker` para revivir el worker: compose arranca también `db-init`, que
+vuelve a sembrar la base a mitad de la prueba. `docker start conversia-sim-worker`.
+
 ## Carga de PUSH (M6.3)
 
 Verifica el despacho de notificaciones push bajo carga con un **mock del servicio push**.

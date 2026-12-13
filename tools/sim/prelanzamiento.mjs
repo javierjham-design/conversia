@@ -22,6 +22,10 @@
  *
  * Cada ola termina con `OK <n> checks` o con la lista de CRITICO/ALTO que fallaron, y el
  * proceso sale con 1 si alguno falló.
+ *
+ * La ola e8 (cierre) va al final: mira lo que dejaron las otras (cada mensaje de error que la API
+ * devolvió, en español y sin texto crudo) y prueba el canario de la vigilancia de 48 h
+ * (`packages/database/scripts/vigilancia-prelanzamiento.mjs`) en verde y en rojo.
  */
 import { execFileSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
@@ -37,9 +41,12 @@ const PG_DB = process.env.SIM_PG_DB ?? "conversia_sim";
 const MOCK_TOKEN = process.env.MOCK_INBOUND_TOKEN ?? "dev-mock-inbound-token";
 const OUT_DIR = process.env.SIM_OUT ?? join(AQUI, "out");
 mkdirSync(OUT_DIR, { recursive: true });
+/** Cuándo empezó ESTA corrida: la ventana de la vigilancia de la ola e8. */
+const INICIO_CORRIDA = new Date();
 
 // ───────────────────────── resultados ─────────────────────────
 const resultados = []; // { ola, ok, sev, id, detalle, esperado }
+const erroresDeLaApi = []; // { ola, ruta, status, message } — la ola e8 los revisa todos
 let olaActual = "-";
 const SEV_QUE_FALLA = new Set(["CRITICO", "ALTO"]);
 /** CHECK(cond, severidad, id, detalle, esperado): `detalle` es lo que se midió; `esperado`, la meta. */
@@ -115,6 +122,10 @@ async function http(method, path, { token, origin = ORIGIN, body, headers = {} }
       } catch {
         data = texto;
       }
+      // Cada error que la API le devuelve al panel, para la ola e8: el panel muestra `message` tal
+      // cual, así que tiene que estar en español y sin texto crudo. Los webhooks no cuentan (los
+      // lee Meta, no un cliente).
+      if (res.status >= 400 && !path.startsWith("/webhooks/")) erroresDeLaApi.push({ ola: olaActual, ruta: `${method} ${path.replace(/[0-9a-z]{20,}/gi, ":id")}`, status: res.status, message: data?.message ?? data });
       return { status: res.status, data, ms, headers: res.headers };
     } catch (e) {
       // Un corte del port-proxy de Windows NO es un rechazo de la API: se reintenta.
@@ -182,7 +193,17 @@ async function puertaDeSeguridad() {
   if (db !== PG_DB || !/sim/.test(db)) throw new Error(`la base es «${db}», no la de simulación. ABORTO.`);
   const salud = await http("GET", "/health", { origin: null });
   if (salud.status !== 200) throw new Error(`la API del stack no responde (/health → ${salud.status}). ¿Corriste bash tools/sim/up.sh?`);
-  console.log(`  stack: API ${API} · base ${db}`);
+  // Producción cobra por Créditos IA desde el 1-dic-2026, pero un stack recién creado arranca con
+  // el cobro por conversación (y `ensayo-golive.mjs` termina con un rollback a ese modelo). Ahí las
+  // olas que exigen «0 débitos de créditos» salen verdes sin probar nada: se aborta.
+  if (psqlNum("SELECT count(*) FROM plans WHERE code = 'conversia_creditos_trial' AND active;") !== 1) {
+    throw new Error(
+      "el stack no cobra por Créditos IA como producción. Antes de las olas: cd packages/database && " +
+        "DATABASE_URL=postgresql://postgres:postgres@localhost:5433/conversia_sim node scripts/seed-conversia-catalog.mjs && " +
+        "(mismo DATABASE_URL) node scripts/creditos-golive.mjs",
+    );
+  }
+  console.log(`  stack: API ${API} · base ${db} · cobro por Créditos IA`);
 }
 
 /**
@@ -400,8 +421,9 @@ async function e1() {
  * se vacía hasta que llega el suyo. Se mide que nunca se responda mirando otro hilo y que el
  * mensaje quede guardado en la conversación seleccionada.
  *
- * Los adjuntos en el stack responden 400 «El canal no tiene número de WhatsApp» (el canal es MOCK
- * y el adjunto sube a Meta directo): lo que se mide es que el CUERPO entre (antes: 413).
+ * Los adjuntos en el stack responden 400 «Los archivos se envían solo en conversaciones de WhatsApp
+ * con un número conectado…» (el canal es MOCK y el adjunto sube a Meta directo): lo que se mide es
+ * que el CUERPO entre (antes: 413). Que ese 400 esté en español y diga qué hacer lo revisa la e8.
  */
 async function e7() {
   console.log("\n== E7 — bandeja: carrera al cambiar de conversación, adjuntos de 4 MB, latencia ==");
@@ -721,7 +743,6 @@ function dmMessenger(pageId, psid, texto) {
 }
 /** Corre el script de duplicados DENTRO del contenedor de la API (ahí están Prisma y el script). */
 function scriptDuplicados() {
-  if (EN_RED) throw new Error("e2 corre desde el host (necesita docker exec): node tools/sim/prelanzamiento.mjs e2");
   try {
     const out = execFileSync("docker", ["exec", "conversia-sim-api", "sh", "-c", 'cd /app/packages/database && DATABASE_URL="$DIRECT_DATABASE_URL" node scripts/meta-assets-duplicados.mjs'], { encoding: "utf8" });
     return { codigo: 0, out };
@@ -904,7 +925,6 @@ async function e4() {
 
 // ═════════════════════════ E5 — token de Instagram/Messenger: salud y alerta ═════════════════════════
 function chequeoDeSalud() {
-  if (EN_RED) throw new Error("e5 corre desde el host (necesita docker exec): node tools/sim/prelanzamiento.mjs e5");
   const out = execFileSync("docker", ["exec", "conversia-sim-worker", "node", "apps/worker/dist/meta-crm-token-health-cli.js"], { encoding: "utf8" });
   const linea = out.split("\n").find((l) => l.startsWith("RESUMEN:"));
   if (!linea) throw new Error(`el chequeo no devolvió resumen: ${out.slice(0, 200)}`);
@@ -975,8 +995,85 @@ async function e5() {
   CHECK(graphDespues === graphAntes && entrantes === N_DM && debitos === 0, "CRITICO", "e5-canal-caido-no-responde", `${graphDespues - graphAntes} envíos a Graph · ${entrantes} mensajes guardados · ${debitos} débitos`, `0 / ${N_DM} / 0`);
 }
 
+// ═════════════════════════ E8 — cierre ═════════════════════════
+/** Inglés del framework o texto crudo: lo que un cliente nunca tiene que leer en el panel. */
+const CRUDO_O_INGLES = /\b(Bad Request|Unauthorized|Forbidden|Not Found|Internal server error|Too Many Requests|ThrottlerException|Conflict|Unprocessable|must be|is required|should not|expected|invalid|cannot|failed|missing|denied|not allowed)\b|Prisma|Unique constraint|TypeError|undefined|\[object Object\]|^\s*[[{]/i;
+
+/** Copia un script de `packages/database/scripts` al contenedor de la API del stack y lo corre. */
+function correrScriptDeBase(nombre, env = {}) {
+  const fuente = readFileSync(join(AQUI, "..", "..", "packages", "database", "scripts", nombre), "utf8");
+  execFileSync("docker", ["exec", "-i", "conversia-sim-api", "sh", "-c", `cat > /app/packages/database/scripts/${nombre}`], { input: fuente });
+  const vars = Object.entries(env).map(([k, v]) => `${k}=${sqlStr(v)}`).join(" ");
+  try {
+    const out = execFileSync("docker", ["exec", "conversia-sim-api", "sh", "-c", `cd /app/packages/database && DATABASE_URL="$DIRECT_DATABASE_URL" ${vars} node scripts/${nombre}`], { encoding: "utf8" });
+    return { codigo: 0, out };
+  } catch (e) {
+    return { codigo: e.status ?? 1, out: String(e.stdout ?? "") + String(e.stderr ?? "") };
+  }
+}
+const jsonDeVigilancia = (out) => {
+  const l = out.split("\n").find((x) => x.startsWith("VIGILANCIA_JSON "));
+  return l ? JSON.parse(l.slice("VIGILANCIA_JSON ".length)) : null;
+};
+
+/**
+ * Lo que queda después de las otras olas. (1) Cada mensaje de error que la API devolvió en la
+ * corrida —409 de página ajena, 400 de modelo sin peso, 503 de Meta caído…— en español y sin texto
+ * crudo, porque el panel lo muestra tal cual. (2) El canario de la vigilancia de 48 h: verde sin
+ * alarmas, AVISO (sin rojo) con un token rechazado, y ROJO con cada alarma crítica; y sobre toda la
+ * corrida cuenta lo mismo que la base.
+ */
+async function e8() {
+  console.log("\n== E8 — cierre: errores que ve el cliente y canario de la vigilancia ==");
+
+  // (1) los errores de la API de TODA la corrida
+  const textoDe = (e) => (Array.isArray(e.message) ? JSON.stringify(e.message) : String(e.message ?? ""));
+  const malos = erroresDeLaApi.filter((e) => !textoDe(e).trim() || CRUDO_O_INGLES.test(textoDe(e)));
+  const porRuta = [...new Set(malos.map((e) => `${e.status} ${e.ruta} → ${textoDe(e).slice(0, 90)}`))];
+  writeFileSync(join(OUT_DIR, "prelanzamiento-errores-api.json"), JSON.stringify(erroresDeLaApi, null, 1));
+  CHECK(malos.length === 0, "ALTO", "e8-errores-en-espanol", malos.length ? `${malos.length} de ${erroresDeLaApi.length} en inglés o crudos: ${porRuta.slice(0, 4).join(" | ")}` : `${erroresDeLaApi.length} errores de la API en la corrida, todos en español`, "0 en inglés o crudos");
+
+  // (2) el canario, con una org propia y una ventana que empieza AHORA
+  const o = await crearOrg(`e8-${Date.now().toString(36)}`, "barberia");
+  await sleep(1100);
+  const t0 = new Date(Date.now() - 1000).toISOString();
+  const sembrar = (tipo, sev) =>
+    psql(`INSERT INTO platform_exceptions (id, organization_id, type, severity, title, dedupe_key, status, created_at, updated_at) VALUES ('e8_' || md5(random()::text), ${sqlStr(o.orgId)}, ${sqlStr(tipo)}, ${sqlStr(sev)}, 'ola e8', 'e8:' || md5(random()::text), 'open', now(), now());`);
+  const contar = (tipo) => psqlNum(`SELECT count(*) FROM platform_exceptions WHERE type = ${sqlStr(tipo)} AND created_at >= ${sqlStr(t0)};`);
+
+  const base = correrScriptDeBase("vigilancia-prelanzamiento.mjs", { DESDE: t0 });
+  const j0 = jsonDeVigilancia(base.out);
+  // Otras olas pueden seguir levantando alarmas un rato (jobs del worker): el verde se exige solo
+  // si la base tampoco las tiene.
+  const yaHabia = contar("modelo_sin_peso_de_credito") + contar("activo_meta_duplicado");
+  CHECK(j0 && (yaHabia > 0 || (base.codigo === 0 && j0.rojas.length === 0)), "ALTO", "e8-vigilancia-verde", `sale con ${base.codigo}, rojas ${JSON.stringify(j0?.rojas)}${yaHabia ? ` (la base ya tenía ${yaHabia})` : ""}`, "0 y ninguna roja");
+
+  sembrar("meta_crm_token_invalido", "warning");
+  const aviso = correrScriptDeBase("vigilancia-prelanzamiento.mjs", { DESDE: t0 });
+  const j1 = jsonDeVigilancia(aviso.out);
+  CHECK(j1 && j1.excepciones.meta_crm_token_invalido === contar("meta_crm_token_invalido") && (yaHabia > 0 || aviso.codigo === 0), "ALTO", "e8-vigilancia-aviso-no-es-rojo", `token rechazado: cuenta ${j1?.excepciones.meta_crm_token_invalido} (base ${contar("meta_crm_token_invalido")}), sale con ${aviso.codigo}`, "lo cuenta y sigue en 0");
+
+  for (const tipo of ["modelo_sin_peso_de_credito", "activo_meta_duplicado"]) {
+    sembrar(tipo, "critical");
+    const rojo = correrScriptDeBase("vigilancia-prelanzamiento.mjs", { DESDE: t0 });
+    const j = jsonDeVigilancia(rojo.out);
+    CHECK(rojo.codigo === 2 && j?.rojas.includes(tipo) && j.excepciones[tipo] === contar(tipo), "CRITICO", `e8-vigilancia-rojo-${tipo}`, `sale con ${rojo.codigo}, ${tipo}: ${j?.excepciones[tipo]} (base ${contar(tipo)})`, "2 y la cuenta igual a la base");
+  }
+
+  // Lo que imprime NUNCA lleva ids de organización: corre en los logs públicos de Actions.
+  const ultimo = correrScriptDeBase("vigilancia-prelanzamiento.mjs", { DESDE: t0 });
+  CHECK(!ultimo.out.includes(o.orgId) && !/[0-9a-z]{25}/.test(ultimo.out.replace(/VIGILANCIA_JSON .*/, "")), "ALTO", "e8-vigilancia-sin-ids", "la salida no trae ids de organización", "solo conteos");
+
+  // Toda la corrida: lo que cuenta el script es lo que dice la base.
+  const desdeCorrida = INICIO_CORRIDA.toISOString();
+  const total = jsonDeVigilancia(correrScriptDeBase("vigilancia-prelanzamiento.mjs", { DESDE: desdeCorrida }).out);
+  const enBase = (tipo) => psqlNum(`SELECT count(*) FROM platform_exceptions WHERE type = ${sqlStr(tipo)} AND created_at >= ${sqlStr(desdeCorrida)};`);
+  const errorBase = psqlNum(`SELECT count(*) FROM meta_crm_connections WHERE status = 'ERROR';`);
+  CHECK(total && ["modelo_sin_peso_de_credito", "activo_meta_duplicado", "meta_crm_token_invalido"].every((t) => total.excepciones[t] === enBase(t)) && total.conexionesEnError === errorBase, "ALTO", "e8-vigilancia-cuadra-con-la-base", `corrida completa: ${JSON.stringify(total?.excepciones)} · conexiones en ERROR ${total?.conexionesEnError} (base ${errorBase})`, "igual a la base");
+}
+
 // ═════════════════════════ main ═════════════════════════
-const OLAS = { e1, e7, e6, e3, e2, e4, e5 };
+const OLAS = { e1, e7, e6, e3, e2, e4, e5, e8 };
 const pedido = process.argv[2] ?? "all";
 const aCorrer = pedido === "all" ? Object.keys(OLAS) : pedido.split(",");
 for (const o of aCorrer) if (!OLAS[o]) {
