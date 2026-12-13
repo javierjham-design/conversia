@@ -6,6 +6,7 @@ import { EncabezadoSeccion } from "@/components/EncabezadoSeccion";
 import { ReporteDeCanal } from "@/components/ReporteDeCanal";
 import { FONDO_DE_RED, type IconProps, InstagramIcon, MessengerIcon, WhatsAppIcon } from "@/components/brand-icons";
 import { avisoDeNavegadorInterno, navegadorInterno } from "@/lib/navegador-interno";
+import { avisoDeDesconexion } from "@/lib/redes";
 import { TarjetaTikTok } from "@/components/TarjetaTikTok";
 import { api } from "@/lib/api";
 import { openAssistant } from "@/lib/assistant";
@@ -91,6 +92,7 @@ export default function Canales() {
   const [paginas, setPaginas] = useState<PaginaMeta[] | null>(null);
   const [conectandoPagina, setConectandoPagina] = useState<string | null>(null);
   const [errorPagina, setErrorPagina] = useState<string | null>(null);
+  const [avisoDesconexion, setAvisoDesconexion] = useState<string | null>(null);
   // 2.3 — id del número PREVERIFICADO asignado a esta org (si la marca lo tiene activo). Si llega,
   // se pasa en setup.preVerifiedPhone para saltar el SMS en el flujo de número nuevo.
   const [preVerifiedId, setPreVerifiedId] = useState<string | null>(null);
@@ -156,10 +158,13 @@ export default function Canales() {
     }
   }
 
-  async function desconectarCanal(id: string) {
+  async function desconectarCanal(id: string, red: string) {
+    setAvisoDesconexion(null);
     try {
       await api(`/channels/${id}`, { method: "DELETE" });
       await load();
+      // La tarjeta vuelve a «Conectar» y queda dicho qué hacer si siguen llegando mensajes.
+      setAvisoDesconexion(avisoDeDesconexion(red));
     } catch (e) {
       setErrorPagina((e as Error).message);
     }
@@ -195,7 +200,7 @@ export default function Canales() {
           titulo={label}
           icono={<Icon size={22} />}
           onCambio={() => void load()}
-          onDesconectar={() => void desconectarCanal(canal.id)}
+          onDesconectar={() => void desconectarCanal(canal.id, label)}
         />
       );
     }
@@ -616,6 +621,9 @@ export default function Canales() {
         ) : null}
         {errorPagina ? (
           <div className="card" style={{ padding: 14, marginBottom: 12, fontSize: 13.5, borderColor: "var(--warn)" }}>{errorPagina}</div>
+        ) : null}
+        {avisoDesconexion ? (
+          <div className="card" role="status" style={{ padding: 14, marginBottom: 12, fontSize: 13.5 }}>{avisoDesconexion}</div>
         ) : null}
 
         {/* Varias páginas: el cliente elige cuál conectar. */}

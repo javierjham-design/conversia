@@ -109,6 +109,19 @@ services:
     ports:
       - "4021:4021"
 
+  # Graph de JUGUETE (tools/sim/mock-graph.mjs): las olas e2–e5 de prelanzamiento.mjs conectan
+  # páginas, suscriben, mandan DMs y vencen tokens contra esto, no contra Meta. La api y el worker
+  # llegan por META_GRAPH_BASE_URL (en .env.sim); solo se acepta un host interno como este.
+  mock-graph:
+    image: node:22-alpine
+    container_name: conversia-sim-mock-graph
+    working_dir: /app
+    volumes:
+      - ./mock-graph.mjs:/app/mock-graph.mjs:ro
+    command: ["node", "/app/mock-graph.mjs"]
+    ports:
+      - "4022:4022"
+
   worker:
     build:
       context: ../..

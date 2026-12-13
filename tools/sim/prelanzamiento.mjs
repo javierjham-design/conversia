@@ -575,8 +575,145 @@ async function e6() {
   writeFileSync(join(OUT_DIR, "prelanzamiento-e6.json"), JSON.stringify({ orgs: orgs.map(({ token, ...x }) => x), guardados, turnos, debitos, salientes, pendientes, conversaciones, rastros }, null, 1));
 }
 
+// ═════════════════════════ Meta de juguete (e2–e5) ═════════════════════════
+const MOCK_GRAPH = process.env.SIM_MOCK_GRAPH ?? (EN_RED ? "http://mock-graph:4022" : "http://127.0.0.1:4022");
+async function mockGraph(ruta, cuerpo) {
+  const r = await fetch(MOCK_GRAPH + ruta, cuerpo === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(cuerpo) });
+  return r.json();
+}
+let secretoCrm = null;
+/** El webhook de DMs verifica la firma HMAC como en producción: se firma con el secreto de PRUEBA del stack. */
+async function webhookMetaCrm(payload) {
+  if (!secretoCrm) {
+    secretoCrm = /^META_CRM_APP_SECRET=(.*)$/m.exec(readFileSync(join(AQUI, ".env.sim"), "utf8"))?.[1]?.trim();
+    if (!secretoCrm) throw new Error("falta META_CRM_APP_SECRET en tools/sim/.env.sim");
+  }
+  const raw = JSON.stringify(payload);
+  const firma = `sha256=${createHmac("sha256", secretoCrm).update(raw).digest("hex")}`;
+  for (let a = 1; ; a++) {
+    try {
+      const r = await fetch(`${API}/webhooks/meta-crm`, { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": firma }, body: raw });
+      return r.status;
+    } catch (e) {
+      if (a >= 4) return 599;
+      await sleep(700 * a);
+    }
+  }
+}
+function dmInstagram(igId, igsid, texto) {
+  return {
+    object: "instagram",
+    entry: [{ id: igId, time: Date.now(), messaging: [{ sender: { id: igsid }, recipient: { id: igId }, timestamp: Date.now(), message: { mid: `mid.pre.${Date.now()}.${Math.random().toString(36).slice(2, 10)}`, text: texto } }] }],
+  };
+}
+/** Conecta Meta CRM (token manual, validado contra el Graph de juguete) y una página para mensajería. */
+async function conectarPagina(o, pageId, tokenMeta = `tok-pre-${o.slug}-abcdefghijklmnop`) {
+  const t = await http("POST", "/integrations/meta-crm/token/connect", { token: o.token, body: { accessToken: tokenMeta } });
+  if (t.status >= 300) throw new Error(`${o.slug}: token/connect → ${t.status} ${JSON.stringify(t.data).slice(0, 160)}`);
+  const p = await http("POST", `/integrations/meta-crm/pages/${pageId}/connect`, { token: o.token, body: { purpose: "messaging" } });
+  return p;
+}
+
+// ═════════════════════════ E3 — desconectar Instagram ═════════════════════════
+/**
+ * 10 orgs con Instagram conectado de punta a punta (token → página → canales). 50 DMs a cada una;
+ * se desconecta Instagram con `DELETE /channels/:id`; 50 DMs más NO pueden crear conversaciones,
+ * canales, turnos ni débitos. Se reconectan 5: 20 DMs a cada una → conversaciones solo ahí, el
+ * canal recreado responde por la PÁGINA y las respuestas salen.
+ */
+async function e3() {
+  console.log("\n== E3 — desconectar Instagram desconecta de verdad ==");
+  const N_ORGS = Number(process.env.E3_ORGS ?? 10);
+  const N_DM = Number(process.env.E3_DMS ?? 50);
+  const N_RECON = Number(process.env.E3_RECONECTAN ?? 5);
+  const N_DM2 = Number(process.env.E3_DMS_RECON ?? 20);
+  await mockGraph("/__reiniciar", {});
+  const stamp = Date.now().toString(36);
+  const nonce = String(Date.now()).slice(-5);
+  const orgs = [];
+  for (let k = 0; k < N_ORGS; k++) {
+    const o = await crearOrg(`e3-${stamp}-${k}`, ["barberia", "estetica"][k % 2]);
+    o.pageId = `7${nonce}${String(k).padStart(3, "0")}`;
+    o.igId = `ig_${o.pageId}`;
+    const r = await conectarPagina(o, o.pageId);
+    if (r.status >= 300) throw new Error(`${o.slug}: no conectó la página (${r.status} ${JSON.stringify(r.data).slice(0, 160)})`);
+    orgs.push(o);
+  }
+  const ids = orgs.map((o) => o.orgId);
+  const igConPagina = psqlNum(`SELECT count(*) FROM channel_connections c WHERE c.organization_id IN ${sqlIn(ids)} AND c.type='INSTAGRAM' AND c.config->>'pageId' = substring(c.config->>'igId' from 4);`);
+  CHECK(igConPagina === N_ORGS, "ALTO", "e3-instagram-conectado", `${igConPagina}/${N_ORGS} canales de Instagram con config.pageId = la página`, `${N_ORGS}`);
+
+  const enviar = async (lista, n, etiqueta) => {
+    const envios = [];
+    lista.forEach((o, k) => {
+      for (let c = 0; c < n; c++) envios.push({ o, igsid: `igsid-${etiqueta}-${nonce}-${k}-${c}` });
+    });
+    const est = await enParalelo(envios, 20, ({ o, igsid }) => webhookMetaCrm(dmInstagram(o.igId, igsid, "Hola, ¿tienen hora?")));
+    return est.filter((s) => s >= 200 && s < 300).length;
+  };
+  console.log(`  ${await enviar(orgs, N_DM, "a")}/${N_ORGS * N_DM} DMs aceptados (firmados)`);
+  await esperarQuieto(`SELECT count(*) FROM messages WHERE organization_id IN ${sqlIn(ids)};`, { etiqueta: "DMs e3 (antes)", estable: 5 });
+  const convAntes = psqlNum(`SELECT count(*) FROM conversations WHERE organization_id IN ${sqlIn(ids)};`);
+  CHECK(convAntes === N_ORGS * N_DM, "ALTO", "e3-conversaciones-antes", `${convAntes} conversaciones con Instagram conectado`, `${N_ORGS * N_DM}`);
+
+  // Desconectar Instagram en las diez.
+  for (const o of orgs) {
+    const canal = psql(`SELECT id FROM channel_connections WHERE organization_id=${sqlStr(o.orgId)} AND type='INSTAGRAM' LIMIT 1;`);
+    const r = await http("DELETE", `/channels/${canal}`, { token: o.token });
+    if (r.status >= 300) throw new Error(`${o.slug}: DELETE canal → ${r.status}`);
+  }
+  const igHabilitados = psqlNum(`SELECT count(*) FROM meta_assets WHERE organization_id IN ${sqlIn(ids)} AND kind='instagram' AND enabled;`);
+  CHECK(igHabilitados === 0, "CRITICO", "e3-activos-ig-apagados", `${igHabilitados} cuentas de Instagram habilitadas tras desconectar`, "0");
+  const linea = (sql) => psqlNum(sql.replace("{ids}", sqlIn(ids)));
+  const base = {
+    conv: linea(`SELECT count(*) FROM conversations WHERE organization_id IN {ids};`),
+    canales: linea(`SELECT count(*) FROM channel_connections WHERE organization_id IN {ids};`),
+    turnos: linea(`SELECT count(*) FROM ai_requests WHERE organization_id IN {ids};`),
+    debitos: linea(`SELECT count(*) FROM conversation_credit_ledger WHERE organization_id IN {ids} AND reason='ai_credit_debit';`),
+  };
+  console.log(`  ${await enviar(orgs, N_DM, "b")}/${N_ORGS * N_DM} DMs aceptados después de desconectar`);
+  await sleep(15000);
+  await esperarQuieto(`SELECT count(*) FROM messages WHERE organization_id IN ${sqlIn(ids)};`, { etiqueta: "DMs e3 (después)", estable: 4 });
+  const despues = {
+    conv: linea(`SELECT count(*) FROM conversations WHERE organization_id IN {ids};`),
+    canales: linea(`SELECT count(*) FROM channel_connections WHERE organization_id IN {ids};`),
+    turnos: linea(`SELECT count(*) FROM ai_requests WHERE organization_id IN {ids};`),
+    debitos: linea(`SELECT count(*) FROM conversation_credit_ledger WHERE organization_id IN {ids} AND reason='ai_credit_debit';`),
+  };
+  CHECK(despues.conv === base.conv, "CRITICO", "e3-cero-conversaciones-nuevas", `${despues.conv - base.conv} conversaciones nuevas tras desconectar`, "0");
+  CHECK(despues.canales === base.canales, "CRITICO", "e3-cero-canales-recreados", `${despues.canales - base.canales} canales nuevos tras desconectar`, "0");
+  CHECK(despues.turnos === base.turnos, "CRITICO", "e3-cero-turnos-tras-desconectar", `${despues.turnos - base.turnos} turnos de IA tras desconectar`, "0");
+  CHECK(despues.debitos === base.debitos, "CRITICO", "e3-cero-debitos-tras-desconectar", `${despues.debitos - base.debitos} débitos tras desconectar`, "0");
+
+  // Reconectar 5 y escribirles.
+  const recon = orgs.slice(0, N_RECON);
+  for (const o of recon) {
+    const r = await conectarPagina(o, o.pageId);
+    if (r.status >= 300) throw new Error(`${o.slug}: reconexión → ${r.status}`);
+  }
+  const idsRecon = recon.map((o) => o.orgId);
+  const idsOtras = orgs.slice(N_RECON).map((o) => o.orgId);
+  const convR0 = psqlNum(`SELECT count(*) FROM conversations WHERE organization_id IN ${sqlIn(idsRecon)};`);
+  const convO0 = psqlNum(`SELECT count(*) FROM conversations WHERE organization_id IN ${sqlIn(idsOtras)};`);
+  console.log(`  ${await enviar(recon, N_DM2, "c")}/${N_RECON * N_DM2} DMs a las ${N_RECON} reconectadas · ${await enviar(orgs.slice(N_RECON), 5, "d")} a las que siguen desconectadas`);
+  await esperarQuieto(`SELECT count(*) FROM messages WHERE organization_id IN ${sqlIn(ids)} AND direction='OUTBOUND';`, { etiqueta: "respuestas e3", estable: 5 });
+  const nuevasR = psqlNum(`SELECT count(*) FROM conversations WHERE organization_id IN ${sqlIn(idsRecon)};`) - convR0;
+  const nuevasO = psqlNum(`SELECT count(*) FROM conversations WHERE organization_id IN ${sqlIn(idsOtras)};`) - convO0;
+  CHECK(nuevasR === N_RECON * N_DM2 && nuevasO === 0, "ALTO", "e3-solo-las-reconectadas", `${nuevasR} conversaciones nuevas en las reconectadas · ${nuevasO} en las otras`, `${N_RECON * N_DM2} y 0`);
+  const pageOk = psqlNum(`SELECT count(*) FROM channel_connections c WHERE c.organization_id IN ${sqlIn(idsRecon)} AND c.type='INSTAGRAM' AND c.config->>'pageId' = substring(c.config->>'igId' from 4);`);
+  CHECK(pageOk === N_RECON, "ALTO", "e3-canal-recreado-con-pagina", `${pageOk}/${N_RECON} canales recreados con config.pageId = la página (no el IGSID)`, `${N_RECON}`);
+  const enviadas = psqlNum(
+    `SELECT count(*) FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN channel_connections ch ON ch.id=c.channel_connection_id
+      WHERE m.organization_id IN ${sqlIn(idsRecon)} AND m.direction='OUTBOUND' AND m.status='SENT' AND ch.type='INSTAGRAM' AND m.created_at > now() - interval '10 minutes';`,
+  );
+  const llamadas = await mockGraph("/__llamadas");
+  const tokenPorIg = llamadas.filter((l) => /\/ig_[^/]+$/.test(l.ruta) && String(l.query?.fields ?? "").includes("access_token")).length;
+  CHECK(enviadas >= N_RECON * N_DM2 && tokenPorIg === 0, "ALTO", "e3-respuestas-salen-por-la-pagina", `${enviadas} respuestas enviadas (mock 200) · ${tokenPorIg} pedidos de token de página a un id de IG`, `≥ ${N_RECON * N_DM2} y 0`);
+  writeFileSync(join(OUT_DIR, "prelanzamiento-e3.json"), JSON.stringify({ base, despues, nuevasR, nuevasO, pageOk, enviadas, tokenPorIg }, null, 1));
+}
+
 // ═════════════════════════ main ═════════════════════════
-const OLAS = { e1, e7, e6 };
+const OLAS = { e1, e7, e6, e3 };
 const pedido = process.argv[2] ?? "all";
 const aCorrer = pedido === "all" ? Object.keys(OLAS) : pedido.split(",");
 for (const o of aCorrer) if (!OLAS[o]) {

@@ -51,3 +51,12 @@ export function indiceDeConexiones(canales: { id: string; type: string }[]): Map
   }
   return m;
 }
+
+/**
+ * Lo que se le dice al dueño al desconectar Instagram o Messenger (prelanzamiento, 12-dic-2026):
+ * la tarjeta vuelve a «Conectar» y, como Meta puede tardar en dejar de mandar mensajes, queda
+ * dicho qué hacer si siguen llegando.
+ */
+export function avisoDeDesconexion(red: string): string {
+  return `${red} desconectado. Si vuelven a llegar mensajes, reconéctalo desde aquí.`;
+}

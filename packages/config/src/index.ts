@@ -355,11 +355,40 @@ export function metaAppSecretProof(accessToken: string, appSecret: string = getE
   return createHmac("sha256", appSecret).update(accessToken).digest("hex");
 }
 
+const GRAPH_META = "https://graph.facebook.com";
+
+/**
+ * A DÓNDE VAN LAS LLAMADAS A GRAPH. Siempre a Meta, salvo en el stack de SIMULACIÓN, donde
+ * `META_GRAPH_BASE_URL` apunta a un Graph de juguete (`tools/sim/mock-graph.mjs`) para que las
+ * pruebas de carga ejerciten conectar páginas, suscribir, enviar y vencer tokens sin tocar Meta.
+ *
+ * Solo se acepta un host INTERNO —`localhost`, `127.0.0.1` o un nombre de una sola etiqueta como
+ * los de Docker (`mock-graph`)—: una variable mal puesta en producción no puede mandar los tokens de
+ * los clientes a un dominio de afuera. Cualquier otro valor se ignora y se va a Meta.
+ */
+export function graphBaseUrl(): string {
+  const o = (process.env.META_GRAPH_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  if (!o) return GRAPH_META;
+  try {
+    const host = new URL(o).hostname;
+    if (host === "localhost" || host === "127.0.0.1" || /^[a-z0-9-]+$/i.test(host)) return o;
+  } catch {
+    /* URL inválida: a Meta */
+  }
+  return GRAPH_META;
+}
+
+/** La misma URL de Graph, apuntada a `graphBaseUrl()` (en producción, idéntica). */
+export function graphUrl(url: string): string {
+  return url.startsWith(GRAPH_META) ? graphBaseUrl() + url.slice(GRAPH_META.length) : url;
+}
+
 /**
  * Añade `appsecret_proof` a una URL de Graph (respeta si ya tiene query y es
  * idempotente). Úsalo para llamadas que pasan el token por query string.
  */
-export function withAppSecretProof(url: string, accessToken: string, appSecret?: string): string {
+export function withAppSecretProof(rawUrl: string, accessToken: string, appSecret?: string): string {
+  const url = graphUrl(rawUrl);
   const proof = metaAppSecretProof(accessToken, appSecret);
   if (!proof || url.includes("appsecret_proof=")) return url;
   const sep = url.includes("?") ? "&" : "?";
@@ -377,7 +406,8 @@ const proofSecretByToken = new Map<string, string>();
  * configuradas (principal y TuBot CRM). Reintenta SOLO ante error de proof;
  * cualquier otro error se devuelve tal cual.
  */
-export async function fetchGraphWithProof(rawUrl: string, accessToken: string, init?: RequestInit): Promise<Response> {
+export async function fetchGraphWithProof(urlDeMeta: string, accessToken: string, init?: RequestInit): Promise<Response> {
+  const rawUrl = graphUrl(urlDeMeta);
   const env = getEnv();
   const secrets = [env.META_APP_SECRET, env.META_CRM_APP_SECRET].filter(Boolean);
   if (secrets.length === 0) return fetch(rawUrl, init);

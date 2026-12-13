@@ -16,6 +16,7 @@ import { TEMPLATE_FIELD_IDS } from "@conversia/types";
 import { raiseException } from "@conversia/database";
 import { PrismaService } from "../prisma.service";
 import { decryptSecret, encryptSecret, maskSecret } from "../common/crypto";
+import { desuscribirPagina, planDeDesconexion } from "./desconectar-red";
 import { enforcePlanLimit, getTemplatesEntitlement } from "../common/plan-limits";
 import { requirePermission } from "../tenancy/permissions";
 import { requireContext } from "../tenancy/context";
@@ -1492,11 +1493,30 @@ export class ChannelsController {
    * canal es laxa). Así el sync de plantillas deja de tocar un número/token muerto.
    */
   @Delete(":id")
-  remove(@Param("id") id: string) {
+  async remove(@Param("id") id: string) {
     const ctx = requirePermission("channels:write");
-    return this.prisma.withTenant(ctx.organizationId, async (tx) => {
+    const resultado = await this.prisma.withTenant(ctx.organizationId, async (tx) => {
       const channel = await tx.channelConnection.findFirst({ where: { id } });
       if (!channel) throw new NotFoundException("Canal no encontrado");
+      // Instagram / Messenger: se apagan los activos de Meta EN LA MISMA transacción (no se borran:
+      // son el historial de qué se conectó). Sin esto el próximo DM volvía a entrar y el worker
+      // recreaba el canal roto. Ver `desconectar-red.ts`.
+      const otros = await tx.channelConnection.findMany({ where: { id: { not: id }, type: { in: ["INSTAGRAM", "MESSENGER"] as any } }, select: { id: true, type: true, config: true } });
+      const plan = planDeDesconexion(channel, otros);
+      if (plan) {
+        if (plan.apagarPagina && plan.pageId) {
+          await tx.metaAsset.updateMany({ where: { organizationId: ctx.organizationId, kind: "page", externalId: plan.pageId }, data: { enabled: false } });
+        }
+        if (plan.igIds.length) {
+          await tx.metaAsset.updateMany({ where: { organizationId: ctx.organizationId, kind: "instagram", externalId: { in: plan.igIds } }, data: { enabled: false } });
+        }
+        if (plan.apagarIgDeLaPagina && plan.pageId) {
+          await tx.metaAsset.updateMany({
+            where: { organizationId: ctx.organizationId, kind: "instagram", meta: { path: ["pageId"], equals: plan.pageId } },
+            data: { enabled: false },
+          });
+        }
+      }
       const phones = await tx.whatsappPhoneNumber.findMany({ where: { channelConnectionId: id }, select: { accountId: true } });
       const accountIds = [...new Set(phones.map((p) => p.accountId))];
       if (phones.length) await tx.whatsappPhoneNumber.deleteMany({ where: { organizationId: ctx.organizationId, channelConnectionId: id } });
@@ -1514,7 +1534,13 @@ export class ChannelsController {
       await tx.auditLog.create({
         data: { organizationId: ctx.organizationId, actorType: "user", actorId: ctx.userId, action: "channel.delete", entityType: "channel_connection", entityId: id, after: { name: channel.name } },
       });
-      return { ok: true };
+      return { plan };
     });
+    // Fuera de la transacción y best-effort: si Meta falla, queda un evento `warning` y la
+    // desconexión de nuestro lado ya está hecha (los DMs que lleguen se descartan).
+    if (resultado.plan?.desuscribir && resultado.plan.pageId) {
+      await desuscribirPagina(this.prisma, ctx.organizationId, resultado.plan.pageId);
+    }
+    return { ok: true };
   }
 }

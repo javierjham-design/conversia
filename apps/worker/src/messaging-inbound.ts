@@ -18,17 +18,49 @@ import { estadoAlRecibir } from "./canal-atiende";
 // duplicados en la bandeja). Igual criterio que el ingreso de WhatsApp (ver inbound.ts).
 const CONVERSATION_REOPEN_WINDOW_DAYS = 45;
 
-async function resolveMessagingTenant(e: MessagingEvent): Promise<string | null> {
+export interface ActivoDeMensajeria {
+  organizationId: string;
+  name: string | null;
+  meta: unknown;
+}
+
+/**
+ * El tenant de un DM sale del activo de Meta HABILITADO (prelanzamiento, 12-dic-2026): al
+ * desconectar Instagram o Messenger el activo queda `enabled = false`, y un DM para él se
+ * descarta en vez de reabrir la conversación (y, antes, recrear un canal roto).
+ */
+async function resolveMessagingTenant(e: MessagingEvent): Promise<ActivoDeMensajeria | null> {
   const prisma = getAdminPrisma();
   const kind = e.platform === "messenger" ? "page" : "instagram";
-  const asset = await prisma.metaAsset.findFirst({ where: { kind, externalId: e.channelExternalId } });
-  if (asset) return asset.organizationId;
+  const asset = await prisma.metaAsset.findFirst({ where: { kind, externalId: e.channelExternalId, enabled: true }, orderBy: { createdAt: "desc" } });
+  if (asset) return asset;
   // Fallback IG: si la cuenta IG no está registrada aún, intenta por página.
   if (e.platform === "instagram") {
-    const byPage = await prisma.metaAsset.findFirst({ where: { kind: "page", externalId: e.channelExternalId } });
-    if (byPage) return byPage.organizationId;
+    const byPage = await prisma.metaAsset.findFirst({ where: { kind: "page", externalId: e.channelExternalId, enabled: true }, orderBy: { createdAt: "desc" } });
+    if (byPage) return byPage;
   }
   return null;
+}
+
+/**
+ * Config y nombre de un canal IG/Messenger que hay que crear porque llegó un DM para un activo
+ * habilitado sin canal (pasa poco: `connectPage` crea los canales). PURA.
+ *
+ * Messenger se responde por su página (`pageId` = el id del activo). Instagram TAMBIÉN se responde
+ * por la página vinculada, que va en `meta.pageId` del activo: antes se ponía el id de la cuenta IG
+ * como `pageId` y cada respuesta fallaba («Sin acceso de administración a la página»). Si el activo
+ * no sabe su página (conectado antes de guardarla), el canal nace en `error`: nadie responde con
+ * una config rota y la pantalla ofrece reconectar.
+ */
+export function canalParaActivo(e: Pick<MessagingEvent, "platform" | "channelExternalId">, activo: Pick<ActivoDeMensajeria, "name" | "meta">) {
+  if (e.platform === "messenger") {
+    return { name: `Messenger · ${activo.name ?? `página ${e.channelExternalId}`}`, status: "active", config: { pageId: e.channelExternalId } };
+  }
+  const pageId = (activo.meta as Record<string, unknown> | null)?.pageId;
+  const nombre = activo.name ?? e.channelExternalId;
+  return typeof pageId === "string" && pageId
+    ? { name: `Instagram · ${nombre}`, status: "active", config: { igId: e.channelExternalId, pageId } }
+    : { name: `Instagram · ${nombre}`, status: "error", config: { igId: e.channelExternalId } };
 }
 
 /**
@@ -158,11 +190,12 @@ export function descripcionDeAdjunto(tipo: string | null | undefined): string {
 }
 
 export async function processMessagingEvent(e: MessagingEvent): Promise<void> {
-  const organizationId = await resolveMessagingTenant(e);
-  if (!organizationId) {
-    console.warn(`⚠ Mensaje de ${e.platform} para activo desconocido ${e.channelExternalId} — descartado`);
+  const activo = await resolveMessagingTenant(e);
+  if (!activo) {
+    console.warn(`⚠ Mensaje de ${e.platform} para activo desconocido o desconectado ${e.channelExternalId} — descartado`);
     return;
   }
+  const { organizationId } = activo;
   const channelType = e.platform === "messenger" ? "MESSENGER" : "INSTAGRAM";
 
   const result = await withTenant(organizationId, async (tx) => {
@@ -180,14 +213,9 @@ export async function processMessagingEvent(e: MessagingEvent): Promise<void> {
         return String(cfg.pageId ?? "") === e.channelExternalId || String(cfg.igId ?? "") === e.channelExternalId;
       }) ?? null;
     if (!channel) {
+      const nuevo = canalParaActivo(e, activo);
       channel = await tx.channelConnection.create({
-        data: {
-          organizationId,
-          type: channelType as any,
-          name: e.platform === "messenger" ? `Messenger · página ${e.channelExternalId}` : `Instagram · ${e.channelExternalId}`,
-          status: "active",
-          config: { pageId: e.channelExternalId } as object,
-        },
+        data: { organizationId, type: channelType as any, name: nuevo.name, status: nuevo.status, config: nuevo.config as object },
       });
     }
 

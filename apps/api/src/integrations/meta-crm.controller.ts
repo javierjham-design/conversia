@@ -391,10 +391,12 @@ export class MetaCrmController {
       // Cuenta de Instagram vinculada a la página → rutea los DMs de IG al tenant
       if (igId) {
         const igAssetName = igUsername ? `@${igUsername}` : `IG de ${page.name ?? pageId}`;
+        // `meta.pageId`: los DMs de Instagram se responden por la PÁGINA. Sin esto, el worker que
+        // recreaba el canal no tenía de dónde sacarla y ponía el id de la cuenta IG en su lugar.
         await tx.metaAsset.upsert({
           where: { organizationId_kind_externalId: { organizationId: ctx.organizationId, kind: "instagram", externalId: igId } },
-          update: { name: igAssetName, enabled: true },
-          create: { organizationId: ctx.organizationId, connectionId: general.id, kind: "instagram", externalId: igId, name: igAssetName, enabled: true },
+          update: { name: igAssetName, enabled: true, meta: { pageId: String(page.id) } },
+          create: { organizationId: ctx.organizationId, connectionId: general.id, kind: "instagram", externalId: igId, name: igAssetName, enabled: true, meta: { pageId: String(page.id) } },
         });
       }
       // Canales visibles en Canales desde ya (no esperar el primer DM)

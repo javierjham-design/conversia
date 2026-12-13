@@ -55,6 +55,20 @@ de los canales IG/Messenger y `deauthorize` también los apaga y desconecta la c
 va con la migración de la etapa 5). Ola e6: 1.000 mensajes guardados, 0 turnos, 0 débitos, 0 envíos,
 1.000 conversaciones pendientes, y al reactivar el canal el asistente vuelve a responder.
 
+**Etapa 3 — desconectar Instagram o Messenger desconecta de verdad.** `DELETE /channels/:id` borraba
+la fila y nada más: el activo de Meta seguía habilitado, la página seguía suscrita, el siguiente DM
+volvía a entrar y el worker recreaba el canal sin agente y —en Instagram— con el id de la cuenta IG
+como `pageId`, así que cada respuesta fallaba. Ahora, en la misma transacción, se apagan los activos
+(`enabled = false`, sin borrar) y, fuera de ella y sin bloquear, se quita la suscripción de la página
+en Meta (si falla queda un evento `warning`). Instagram y Messenger cuelgan de la misma página, así
+que el plan (`desconectar-red.ts`, puro) mira qué canal queda: desconectar uno no apaga el otro en
+silencio. El worker solo enruta por activos habilitados; si tiene que crear un canal, Instagram nace
+con la PÁGINA (`meta.pageId`, que `connectPage` ahora guarda) o en `error` si no la conoce, y el envío
+de Instagram nunca pide el token a la cuenta IG. `/canales` avisa «Instagram desconectado. Si vuelven a
+llegar mensajes, reconéctalo desde aquí.». Para las olas e2–e5 el stack trae un Graph de juguete
+(`tools/sim/mock-graph.mjs`) al que se llega con `META_GRAPH_BASE_URL`, que solo acepta hosts internos
+(una variable mal puesta en producción no puede mandar tokens afuera).
+
 ## 2026-08-26 — Diseño etapa 2 (carácter y espacio) — EN CURSO
 
 Segunda etapa de diseño: la plataforma ya estaba ordenada (etapa 1); ahora se le
