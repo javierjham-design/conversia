@@ -20,6 +20,7 @@ import { CACHE_DE_MEDIA, LIMITES_BYTES, descargarMediaDeMeta } from "./media-pro
 import { derivarMedia } from "./message-media";
 import { guardarMedio, leerGuardado, type KindDeMedio } from "./media-store";
 import { REDES_BANDEJA, idsDeLaRed } from "./canales-filtro";
+import { ERRORES_ADJUNTO, mensajeDeRechazoDeMeta } from "./adjunto-errores";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
 import { RealtimeService } from "../common/realtime.service";
@@ -1175,25 +1176,25 @@ export class ConversationsController {
         caption: z.string().max(1024).optional(),
       })
       .safeParse(body);
-    if (!parsed.success) throw new BadRequestException("Adjunto inválido");
+    if (!parsed.success) throw new BadRequestException(ERRORES_ADJUNTO.invalido);
     const buf = Buffer.from(parsed.data.dataBase64, "base64");
-    if (buf.length > 5 * 1024 * 1024) throw new BadRequestException("El archivo supera 5 MB");
+    if (buf.length > 5 * 1024 * 1024) throw new BadRequestException(ERRORES_ADJUNTO.muyGrande);
     if (parsed.data.kind === "image" && !/^image\/(jpeg|png|webp)$/.test(parsed.data.mime)) {
-      throw new BadRequestException("Imágenes: JPG, PNG o WebP");
+      throw new BadRequestException(ERRORES_ADJUNTO.imagenNoAdmitida);
     }
 
     const env = getEnv();
     const chan = await this.prisma.withTenant(ctx.organizationId, async (tx) => {
       const conversation = await tx.conversation.findUnique({ where: { id } });
       if (!conversation) throw new NotFoundException("Conversación no encontrada");
-      if (!conversation.channelConnectionId) throw new BadRequestException("La conversación no tiene canal");
+      if (!conversation.channelConnectionId) throw new BadRequestException(ERRORES_ADJUNTO.sinCanal);
       const number = await tx.whatsappPhoneNumber.findFirst({ where: { channelConnectionId: conversation.channelConnectionId } });
-      if (!number) throw new BadRequestException("El canal no tiene número de WhatsApp");
+      if (!number) throw new BadRequestException(ERRORES_ADJUNTO.sinNumero);
       const account = await tx.whatsappAccount.findUnique({ where: { id: number.accountId } });
       const credential = account?.credentialId ? await tx.integrationCredential.findUnique({ where: { id: account.credentialId } }) : null;
       return { phoneNumberId: number.phoneNumberId, token: credential ? decryptSecret(credential.ciphertext) : env.META_ACCESS_TOKEN };
     });
-    if (!chan.token) throw new BadRequestException("El canal no tiene token de acceso");
+    if (!chan.token) throw new BadRequestException(ERRORES_ADJUNTO.sinToken);
 
     // Subir el binario a Meta (media id) — Meta lo hospeda, no necesitamos S3.
     const form = new FormData();
@@ -1207,7 +1208,9 @@ export class ConversationsController {
     });
     const uploaded: any = await upload.json().catch(() => ({}));
     if (!upload.ok || !uploaded.id) {
-      throw new BadRequestException(`Meta rechazó el archivo: ${JSON.stringify(uploaded?.error?.message ?? upload.status).slice(0, 200)}`);
+      // El detalle de Meta va al log; al cliente, qué hacer (`adjunto-errores.ts`).
+      console.warn(`✖ Meta rechazó un adjunto (org ${ctx.organizationId}): HTTP ${upload.status} ${JSON.stringify(uploaded?.error ?? {}).slice(0, 300)}`);
+      throw new BadRequestException(mensajeDeRechazoDeMeta(uploaded?.error));
     }
 
     const message = await this.prisma.withTenant(ctx.organizationId, async (tx) => {

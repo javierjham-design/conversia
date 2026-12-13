@@ -30,6 +30,14 @@ function psql(sql) {
   catch (e) { F("ERROR", "psql", `${sql.slice(0, 80)} → ${String(e.stderr || e.message).slice(0, 160)}`); return ""; }
 }
 function redis(...args) { try { return execFileSync(REDIS, args, { encoding: "utf8" }).trim(); } catch (e) { return `ERR:${e.message}`; } }
+/**
+ * Desde M3.3 el alta exige un celular con WhatsApp y su consentimiento (`telefono-registro.ts`).
+ * Sin esto cada registro vuelve 400 «Escribe tu celular…», la sonda del smoke-gate queda vacía y
+ * aborta, y el chequeo de suplantación de marca fallaría por el celular, no por la marca. Pasó el
+ * 13-dic-2026.
+ */
+const CELULAR = { phone: "+56912345678", whatsappConsent: true };
+
 async function http(method, path, { token, origin = ORIGIN_CV, body, headers = {}, rawToken } = {}) {
   for (let a = 1; ; a++) {
     try {
@@ -137,7 +145,7 @@ async function w1() {
   }
   OK("smoke gate marcas (dominios base distintos)", `${dominioBase(ORIGIN_CV)} ≠ ${dominioBase(ORIGIN_TB)}`);
   redis("DEL", "rl:register:127.0.0.1");
-  const probe = await http("POST", "/auth/register", { body: { email: "probe250@sim.conversia.test", password: "Probe-123456!", name: "Probe", organizationName: "Probe Gate 250", vertical: "gimnasio", country: "CL" } });
+  const probe = await http("POST", "/auth/register", { body: { email: "probe250@sim.conversia.test", password: "Probe-123456!", name: "Probe", organizationName: "Probe Gate 250", vertical: "gimnasio", country: "CL", ...CELULAR } });
   const pOrg = probe.data?.organizationId;
   const gate = psql(`SELECT o.brand||'/'||p.code||'/'||coalesce((SELECT sum(amount)::text FROM conversation_credit_lots l WHERE l.organization_id=o.id),'0')||'/'||coalesce((SELECT to_char(w.period_start,'YYYY') FROM conversation_wallets w WHERE w.organization_id=o.id),'?')||'/'||coalesce(o.settings->'vertical'->>'key','SIN')||'@v'||coalesce(o.settings->'vertical'->>'version','?') FROM organizations o JOIN subscriptions s ON s.organization_id=o.id JOIN plans p ON p.id=s.plan_id WHERE o.id='${pOrg}';`);
   if (gate !== "conversia/conversia_v2_trial/30/1970/gimnasio@v2") { F("CRITICO", "smoke-gate", `sonda=${gate} — ABORTO`); throw new Error("smoke gate"); }
@@ -148,7 +156,7 @@ async function w1() {
     const origin = o.brand === "tubot" ? ORIGIN_TB : ORIGIN_CV;
     let r;
     for (let a = 0; a < 3; a++) {
-      try { r = await http("POST", "/auth/register", { origin, body: { email: o.email, password: o.pass, name: `Dueño ${o.i}`, organizationName: o.name, country: o.country, ...(o.brand === "conversia" ? { vertical: o.vertical } : {}) } }); if (r.status < 500) break; } catch {}
+      try { r = await http("POST", "/auth/register", { origin, body: { email: o.email, password: o.pass, name: `Dueño ${o.i}`, organizationName: o.name, country: o.country, ...CELULAR, ...(o.brand === "conversia" ? { vertical: o.vertical } : {}) } }); if (r.status < 500) break; } catch {}
       await sleep(1500);
     }
     if (!r || r.status >= 300 || !r.data?.token) { F("CRITICO", "registro", `org ${o.i} (${o.tag}/${o.vertical}): HTTP ${r?.status} ${JSON.stringify(r?.data ?? {}).slice(0, 120)}`); continue; }
@@ -199,16 +207,20 @@ async function w2() {
     const lots = psql(`SELECT count(*)||'/'||coalesce(sum(amount),0) FROM conversation_credit_lots WHERE organization_id='${oP.orgId}' AND source='purchase';`);
     CHECK(lots === "1/400", "CRITICO", "pack-idempotencia", `doble confirm acreditó ${lots} (esperado 1/400)`, `doble confirm → ${lots}`);
   }
-  // Sobre V1 (marca corregida): la org V1 Conversia compra SU sobre; la bolsa sube 500.
+  // Sobre V1: RETIRADO el 6-dic-2026 por decisión del dueño (#695). Antes se probaba que la org V1
+  // Conversia pudiera comprarlo; ahora, que siga SIN venderse —una siembra lo volvía a encender— y
+  // que el intento no acredite nada ni devuelva un error crudo.
   const oFT1 = ORGS.find((x) => x.tag === "freetier_v1" && x.token);
   if (oFT1) {
+    const antes = psql(`SELECT balance FROM message_wallets WHERE organization_id='${oFT1.orgId}';`);
     const b = await http("POST", "/billing/buy-package", { token: oFT1.token, body: { code: "conversia-sobre-500" } });
-    const m = b.status < 300 ? await http("POST", "/billing/mock-confirm", { token: oFT1.token, body: { planCode: "pkg:conversia-sobre-500" } }) : { status: 599 };
     const bal = psql(`SELECT balance FROM message_wallets WHERE organization_id='${oFT1.orgId}';`);
-    CHECK(b.status < 300 && m.status < 300 && Number(bal) >= 500, "ALTO", "sobre-v1-marca", `compra sobre V1: HTTP ${b.status}/${m.status} balance=${bal}`, `sobre 500 acreditado (balance=${bal})`);
+    const msg = String(b.data?.message ?? "");
+    CHECK(b.status === 400 && bal === antes && msg && !/\b(Bad Request|not found|invalid)\b/i.test(msg), "ALTO", "sobre-v1-retirado", `compra del sobre retirado: HTTP ${b.status} «${msg.slice(0, 80)}» · balance ${antes} → ${bal}`, "400 en español y el saldo sin cambios");
   }
   for (const o of ORGS.filter((x) => x.token && x.tag === "autorecarga")) {
-    const put = await http("PUT", "/billing/auto-recharge", { token: o.token, body: { enabled: true, thresholdRemaining: 20, packCode: "conv-recarga-100", monthlyCapClp: 40000 } });
+    // `consent`: desde la etapa 7 del prelanzamiento (dic-2026) activar o subir el tope exige la casilla.
+    const put = await http("PUT", "/billing/auto-recharge", { token: o.token, body: { enabled: true, thresholdRemaining: 20, packCode: "conv-recarga-100", monthlyCapClp: 40000, consent: true } });
     CHECK(put.status < 300, "MEDIO", `auto-recarga-${o.i}`, `PUT HTTP ${put.status} ${JSON.stringify(put.data).slice(0, 100)}`, "config guardada");
   }
   const oM = ORGS.find((x) => x.tag === "v2_migrate" && x.token);
@@ -405,8 +417,9 @@ async function w6() {
   const mig = await http("POST", "/billing/v2-migrate", { token: oTB.token, origin: ORIGIN_TB });
   CHECK(mig.status === 400, "ALTO", "sec-migrate-tubot", `TuBot pudo migrar a V2: ${mig.status}`, "400");
   // s7 — auto-recarga con pack inválido
-  const ar = await http("PUT", "/billing/auto-recharge", { token: oB.token, body: { enabled: true, packCode: "msgs_1000", monthlyCapClp: 40000 } });
-  CHECK(ar.status === 400, "ALTO", "sec-autorecarga-pack", `pack de mensajes aceptado en auto-recarga: ${ar.status}`, "400 (solo packs de conversación)");
+  // Con `consent` para que el 400 sea por el PACK y no por la casilla que falta (etapa 7).
+  const ar = await http("PUT", "/billing/auto-recharge", { token: oB.token, body: { enabled: true, packCode: "msgs_1000", monthlyCapClp: 40000, consent: true } });
+  CHECK(ar.status === 400 && /pack/i.test(String(ar.data?.message ?? "")), "ALTO", "sec-autorecarga-pack", `pack de mensajes en auto-recarga: ${ar.status} «${String(ar.data?.message ?? "").slice(0, 70)}»`, "400 por el pack (solo packs de conversación)");
   // s8 — carrera de débitos: 12 mensajes PARALELOS del mismo cliente → 1 débito
   const oR = sims.find((x) => x.i === 226);
   const prevDeb = Number(psql(`SELECT coalesce(sum(delta),0)*-1 FROM conversation_credit_ledger WHERE organization_id='${oR.orgId}' AND delta<0;`));
@@ -417,7 +430,7 @@ async function w6() {
   CHECK(postDeb - prevDeb === 1 && marks === 1, "CRITICO", "sec-carrera-debitos", `12 mensajes paralelos → ${postDeb - prevDeb} débitos / ${marks} marks (esperado 1/1)`, "12 paralelos → 1 débito");
   // s9 — register con campos extra maliciosos (brand/organizationId/planId por body)
   redis("DEL", "rl:register:127.0.0.1");
-  const spoof = await http("POST", "/auth/register", { origin: ORIGIN_TB, body: { email: "spoof@sim.conversia.test", password: "Spoof-123456!", name: "Spoof", organizationName: "Spoof Brand", brand: "conversia", organizationId: "org_sincanal", planId: "x", vertical: "barberia" } });
+  const spoof = await http("POST", "/auth/register", { origin: ORIGIN_TB, body: { email: "spoof@sim.conversia.test", password: "Spoof-123456!", name: "Spoof", organizationName: "Spoof Brand", brand: "conversia", organizationId: "org_sincanal", planId: "x", vertical: "barberia", ...CELULAR } });
   const spoofBrand = psql(`SELECT brand FROM organizations WHERE id='${spoof.data?.organizationId}';`);
   CHECK(spoof.status < 300 && spoofBrand === "tubot", "CRITICO", "sec-brand-spoof", `body brand=conversia con Origin tubot nació "${spoofBrand}"`, `la marca sale del Origin (${spoofBrand})`);
   // s10 — IDOR agenda/contacts bajo RLS real
@@ -525,6 +538,10 @@ const W8_TICK_MS = Math.max(20, Number(process.env.SIM_W8_TICK_MS ?? "100"));  /
 const W8_REQ_TIMEOUT_MS = Math.max(1000, Number(process.env.SIM_W8_REQ_TIMEOUT_MS ?? "15000")); // timeout por request (no bloquear slots)
 const W8_FLUSH_MS = Math.max(500, Number(process.env.SIM_W8_FLUSH_MS ?? "3000")); // flush del log de enviados a disco
 const W8_DRAIN_MS = Math.max(10000, Number(process.env.SIM_W8_DRAIN_MS ?? "600000")); // techo de espera para drenar colas y reconciliar
+const W8_COLA_MAX_MS = Math.max(0, Number(process.env.SIM_W8_COLA_MAX_MS ?? "5400000")); // techo para que la cola de entrantes se VACÍE antes de reconciliar
+/** Trabajos de la cola de entrantes que siguen en Redis (guardados, todavía sin procesar). */
+const entrantesEnCola = () =>
+  [["LLEN", "wait"], ["LLEN", "active"], ["LLEN", "paused"], ["ZCARD", "delayed"], ["ZCARD", "prioritized"]].reduce((a, [cmd, k]) => a + (Number(redis(cmd, `bull:inbound-messages:${k}`)) || 0), 0);
 const W8_INCLUDE_TUBOT = (process.env.SIM_W8_INCLUDE_TUBOT ?? "0") === "1"; // por defecto NO cargamos tráfico a orgs TuBot
 const W8_PHASES = (process.env.SIM_W8_PHASES ?? "ramp,sustain,burst,soak").split(",").map((s) => s.trim()).filter(Boolean);
 const W8_BURST_CAP = process.env.SIM_W8_BURST_CAP ?? ""; // opcional: baja messagingCapSvcPerTenantDay antes de la ráfaga (cache 65s); vacío = no tocar
@@ -839,26 +856,42 @@ async function w8() {
   // (unicidad de wamid → 1:1; dedupe no colapsa nada porque cada wamid es único).
   console.log("  drenando colas para reconciliación…");
   await drain("w8", W8_DRAIN_MS);
+  // El worker procesa ~20 msg/s por réplica: a 50/s queda cola, y en un portátil los 600 s del
+  // drenaje no alcanzan para vaciarla. Lo que sigue en la cola de Redis está GUARDADO, no perdido
+  // —el 13-dic-2026 esto se reportó como 34.890 «pérdidas» que eran cola—: se espera a que se vacíe
+  // (hasta SIM_W8_COLA_MAX_MS) y lo que quede se cuenta aparte. Pérdida es solo lo que no está ni en
+  // la base ni en la cola, y un trabajo FALLIDO también cuenta.
+  const t0Cola = Date.now();
+  let enCola = entrantesEnCola();
+  while (enCola > 0 && Date.now() - t0Cola < W8_COLA_MAX_MS) {
+    console.log(`  cola de entrantes: ${enCola} por procesar (${Math.round((Date.now() - t0Cola) / 60000)} min)`);
+    await sleep(30000);
+    enCola = entrantesEnCola();
+  }
+  const fallidos = Number(redis("ZCARD", "bull:inbound-messages:failed")) || 0;
   const since = new Date(w8Start).toISOString();
   const inboundRows = Number(psql(`SELECT count(*) FROM messages WHERE direction='INBOUND' AND created_at >= '${since}';`));
   const totalDispatched = phaseStats.reduce((a, c) => a + c.dispatched, 0);
   const totalAccepted = phaseStats.reduce((a, c) => a + c.accepted, 0);
   const totalRejected = phaseStats.reduce((a, c) => a + c.rejected, 0);
-  const loss = totalAccepted - inboundRows;
-  CHECK(loss <= 0 || totalAccepted === 0 || loss / totalAccepted < 0.001, "ALTO", "w8-perdidas",
-    `enviados(2xx)=${totalAccepted} vs filas INBOUND=${inboundRows} (delta ${loss})`,
-    `sin pérdida: enviados(2xx)=${totalAccepted} == INBOUND=${inboundRows}`);
+  const loss = totalAccepted - inboundRows - enCola;
+  CHECK(fallidos === 0 && (loss <= 0 || totalAccepted === 0 || loss / totalAccepted < 0.001), "ALTO", "w8-perdidas",
+    `enviados(2xx)=${totalAccepted} vs filas INBOUND=${inboundRows} + en cola=${enCola} (delta ${loss}) · fallidos=${fallidos}`,
+    `sin pérdida: enviados(2xx)=${totalAccepted} == INBOUND=${inboundRows} + en cola=${enCola}, 0 fallidos`);
+  CHECK(enCola === 0, "MEDIO", "w8-cola-drenada",
+    `${enCola} entrantes aún en cola tras ${Math.round((Date.now() - t0Cola) / 60000)} min (techo de throughput por réplica)`,
+    `cola vacía en ${Math.round((Date.now() - t0Cola) / 60000)} min`);
 
   const summary = {
     profile, startedAt: new Date(w8Start).toISOString(), finishedAt: new Date().toISOString(),
-    totals: { dispatched: totalDispatched, accepted: totalAccepted, rejected: totalRejected, inboundRows, loss },
+    totals: { dispatched: totalDispatched, accepted: totalAccepted, rejected: totalRejected, inboundRows, enCola, fallidos, loss },
     phases: phaseStats, panel: panelStats,
     sentLog: OUT("w8-sent.jsonl"),
   };
   writeFileSync(OUT("w8-summary.json"), JSON.stringify(summary, null, 1));
   metrics.w8 = summary.totals;
   console.log("\n===== RESUMEN W8 =====");
-  console.log(`  despachados=${totalDispatched} aceptados(2xx)=${totalAccepted} rechazados=${totalRejected} · INBOUND en BD=${inboundRows} · pérdida=${loss}`);
+  console.log(`  despachados=${totalDispatched} aceptados(2xx)=${totalAccepted} rechazados=${totalRejected} · INBOUND en BD=${inboundRows} · en cola=${enCola} · fallidos=${fallidos} · pérdida=${loss}`);
   for (const c of phaseStats) console.log(`  ${c.phase}: ${c.achievedRate.toFixed(1)}/s (target ${c.targetRate.toFixed(1)}/s) maxPending=${c.maxPending}`);
   console.log(`  artefactos: ${OUT("w8-summary.json")} · ${OUT("w8-sent.jsonl")}`);
 }

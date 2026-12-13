@@ -21,7 +21,7 @@ import { enforcePlanLimit, getTemplatesEntitlement } from "../common/plan-limits
 import { requirePermission } from "../tenancy/permissions";
 import { requireContext } from "../tenancy/context";
 import { assignPublishedAgentToChannelsSafe } from "../agents/assign-agent-to-channels";
-import { listWabaPhoneNumbers, subscribeAndRegisterWhatsapp, verifyPhoneNumberOwnership } from "./whatsapp-onboard";
+import { CANJE_META_FALLIDO, listWabaPhoneNumbers, subscribeAndRegisterWhatsapp, verifyPhoneNumberOwnership } from "./whatsapp-onboard";
 import { QueueService } from "../queues";
 import { informarHitoCapiApi } from "../common/funnel-capi";
 import { ChannelStatusService } from "./channel-status.service";
@@ -447,7 +447,8 @@ export class ChannelsController {
     const tokenJson: any = await tokenRes.json().catch(() => ({}));
     const accessToken: string | undefined = tokenJson?.access_token;
     if (!tokenRes.ok || !accessToken) {
-      throw new BadRequestException(`No se pudo obtener el token de Meta: ${tokenJson?.error?.message ?? tokenRes.status}`);
+      console.warn(`✖ Canje de código de Meta rechazado (org ${ctx.organizationId}): HTTP ${tokenRes.status} ${JSON.stringify(tokenJson?.error ?? {}).slice(0, 300)}`);
+      throw new BadRequestException(CANJE_META_FALLIDO);
     }
 
     // 2+3. Suscribir la app al WABA (webhooks entrantes) y REGISTRAR el número para Cloud API
@@ -654,7 +655,8 @@ export class ChannelsController {
       const tokenJson: any = await tokenRes.json().catch(() => ({}));
       const accessToken: string | undefined = tokenJson?.access_token;
       if (!tokenRes.ok || !accessToken) {
-        throw new BadRequestException(`No se pudo obtener el token de Meta: ${tokenJson?.error?.message ?? tokenRes.status}`);
+        console.warn(`✖ Canje de código de Meta rechazado (org ${ctx.organizationId}): HTTP ${tokenRes.status} ${JSON.stringify(tokenJson?.error ?? {}).slice(0, 300)}`);
+        throw new BadRequestException(CANJE_META_FALLIDO);
       }
 
       // §4.3/§4.4 — ANTES de suscribir (suscribir ya es un cambio en la cuenta de Meta):

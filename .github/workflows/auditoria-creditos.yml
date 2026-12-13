@@ -87,3 +87,15 @@ jobs:
           # `railway run`, que es el único que tiene las variables del proyecto. La URL nunca
           # se imprime ni se pasa por la línea de comandos.
           railway run -s Postgres -- bash -c "cd packages/database && DATABASE_URL=\"\$DATABASE_PUBLIC_URL\" DIAS=$DIAS EXIGIR_COSTO=\"$EXIGIR_COSTO\" node scripts/auditar-creditos.mjs"
+
+      # VIGILANCIA DE PRELANZAMIENTO (dic-2026): las alarmas críticas que dejaron las etapas 1 y 2
+      # —un modelo sin peso de créditos, una página de Facebook en dos organizaciones— no tienen
+      # que sonar nunca. Las 48 h posteriores al lanzamiento se miran a mano; este paso las sigue
+      # mirando todos los días. Corre aunque la auditoría de arriba haya fallado: son preguntas
+      # distintas y una no tapa a la otra. Imprime solo conteos (estos logs son públicos).
+      - name: Ninguna alarma crítica de prelanzamiento en las últimas 24 h
+        if: success() || failure()
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          railway run -s Postgres -- bash -c "cd packages/database && DATABASE_URL=\"\$DATABASE_PUBLIC_URL\" HORAS=24 node scripts/vigilancia-prelanzamiento.mjs"

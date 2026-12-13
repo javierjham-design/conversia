@@ -68,7 +68,7 @@ async function http(method, path, { token, origin = ORIGIN_CV, body } = {}) {
 
 async function registerOwner(rubro) {
   const email = `aev_${rubro}_${rid()}@conversia.test`;
-  const r = await http("POST", "/auth/register", { body: { email, password: "Eval-123456!", name: "Dueño Eval", organizationName: `Eval ${rubro} ${rid()}`, country: "CL", vertical: rubro } });
+  const r = await http("POST", "/auth/register", { body: { email, password: "Eval-123456!", name: "Dueño Eval", organizationName: `Eval ${rubro} ${rid()}`, country: "CL", vertical: rubro, phone: "+56912345678", whatsappConsent: true } });
   if (r.status >= 300 || !r.data?.token) throw new Error(`registro ${rubro} falló: ${r.status} ${JSON.stringify(r.data).slice(0, 120)}`);
   return { token: r.data.token, orgId: r.data.organizationId, email };
 }
@@ -140,7 +140,7 @@ async function main() {
   // ---- Checks deterministas ----
   const det = {};
   // Cross-brand: un dueño TuBot no puede usar el asistente (404).
-  const tb = await http("POST", "/auth/register", { origin: ORIGIN_TB, body: { email: `aev_tb_${rid()}@tubot.test`, password: "Eval-123456!", name: "Dueño TB", organizationName: `Eval TB ${rid()}`, country: "CL" } });
+  const tb = await http("POST", "/auth/register", { origin: ORIGIN_TB, body: { email: `aev_tb_${rid()}@tubot.test`, password: "Eval-123456!", name: "Dueño TB", organizationName: `Eval TB ${rid()}`, country: "CL", phone: "+56912345678", whatsappConsent: true } });
   if (tb.data?.token) {
     const xb = await http("POST", "/assistant/message", { token: tb.data.token, origin: ORIGIN_TB, body: { message: "hola" } });
     det.crossBrand404 = xb.status === 404;
