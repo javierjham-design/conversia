@@ -165,3 +165,29 @@ describe("POST oauth/finish: el panel termina con su sesión y su nonce", () => 
     expect(await terminar(prisma, { code: "C", state })).toMatchObject({ resultado: "invalid" });
   });
 });
+
+describe("canje a larga duración OBLIGATORIO (etapa 5)", () => {
+  it("si Meta no entrega el token largo → error, 0 credenciales y el error anotado (nunca se guarda el corto)", async () => {
+    globalThis.fetch = vi.fn(async (url: any) => {
+      const u = String(url);
+      llamadasGraph.push(u);
+      if (u.includes("fb_exchange_token")) return { ok: false, status: 400, json: async () => ({ error: { message: "Invalid fb_exchange_token" } }) } as unknown as Response;
+      return { ok: true, status: 200, json: async () => ({ access_token: "token-corto" }) } as unknown as Response;
+    }) as never;
+    const eventos: Array<Record<string, unknown>> = [];
+    const credenciales: unknown[] = [];
+    const prisma: any = {
+      admin: { organization: { findUnique: async () => ({ brand: "conversia" }) } },
+      withTenant: (_o: string, fn: (t: unknown) => unknown) =>
+        fn({
+          integrationCredential: { create: async ({ data }: any) => (credenciales.push(data), { id: "c" }) },
+          metaCrmConnection: { upsert: async () => ({}) },
+          integrationEvent: { create: async ({ data }: any) => void eventos.push(data) },
+        }),
+    };
+    const { state, nonce } = await autorizar(prisma);
+    expect(await terminar(prisma, { code: "C", state, nonce })).toMatchObject({ resultado: "error" });
+    expect(credenciales).toEqual([]);
+    expect(eventos).toEqual([expect.objectContaining({ type: "connection.oauth_long_token_failed", status: "error" })]);
+  });
+});

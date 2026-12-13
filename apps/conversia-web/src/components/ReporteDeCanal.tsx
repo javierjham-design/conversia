@@ -65,6 +65,14 @@ const MS_ESPERA_MAX = 120_000;
 
 const CALIDAD: Record<string, string> = { GREEN: "buena", YELLOW: "regular", RED: "baja" };
 
+/**
+ * ¿Ofrecer «Reconectar»? Instagram y Messenger cuando la conexión se cayó (token vencido o revocado,
+ * que marca el worker): sin el botón, la tarjeta decía «Conexión interrumpida» y no daba salida.
+ */
+export function ofreceReconectar(r: Pick<ReporteDeCanal, "channelType" | "channelStatus" | "tokenHealthy">): boolean {
+  return esCanalDePagina(r.channelType) && (r.channelStatus === "error" || !r.tokenHealthy);
+}
+
 /** Estado visible del canal, con su color. Un canal "pendiente" NO es un canal roto. */
 export function estadoVisible(r: ReporteDeCanal): { texto: string; color: string } {
   if (r.pendingNumber) return { texto: "Activándose", color: "var(--warn)" };
@@ -96,6 +104,7 @@ export function ReporteDeCanal({
   titulo = "WhatsApp",
   icono,
   onDesconectar,
+  onReconectar,
 }: {
   channelId: string;
   /** Avisa a la página que algo cambió (asistente asignado, número publicado). */
@@ -105,6 +114,8 @@ export function ReporteDeCanal({
   icono?: ReactNode;
   /** Si se pasa, la tarjeta ofrece desconectar el canal. */
   onDesconectar?: () => void;
+  /** Instagram/Messenger: vuelve a pedir la autorización de Meta cuando la conexión se cayó. */
+  onReconectar?: () => void;
 }) {
   const [r, setR] = useState<ReporteDeCanal | null>(null);
   const [cargando, setCargando] = useState(true);
@@ -363,6 +374,11 @@ export function ReporteDeCanal({
 
       {/* Acciones */}
       <div style={{ marginTop: 14, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        {onReconectar && r && ofreceReconectar(r) ? (
+          <button onClick={onReconectar} data-accion="reconectar" className="btn-accent" style={{ border: "none", cursor: "pointer", fontSize: 13.5, padding: "9px 16px", background: "var(--danger)" }}>
+            Reconectar
+          </button>
+        ) : null}
         {onDesconectar ? (
           <button onClick={onDesconectar} data-accion="desconectar" className="card" style={{ cursor: "pointer", fontSize: 12.5, padding: "7px 12px", order: 2 }}>
             Desconectar

@@ -178,13 +178,15 @@ export class ChannelsController {
   list() {
     const ctx = requireContext();
     return this.prisma.withTenant(ctx.organizationId, async (tx) => {
-      const [channels, numbers, accounts, agents, org] = await Promise.all([
+      const [channels, numbers, accounts, agents, org, crm] = await Promise.all([
         tx.channelConnection.findMany({ orderBy: { createdAt: "asc" } }),
         tx.whatsappPhoneNumber.findMany(),
         tx.whatsappAccount.findMany({ select: { id: true, wabaId: true } }),
         tx.agent.findMany({ where: { deletedAt: null }, select: { id: true, name: true } }),
         tx.organization.findUnique({ where: { id: ctx.organizationId }, select: { settings: true } }),
+        tx.metaCrmConnection.findUnique({ where: { organizationId: ctx.organizationId }, select: { status: true } }),
       ]);
+      const crmConectado = crm?.status === "CONNECTED";
       const agentName = new Map(agents.map((a) => [a.id, a.name]));
       const wabaByAccount = new Map(accounts.map((a) => [a.id, a.wabaId]));
       const defaultReminderChannelId = ((org?.settings as any)?.messaging?.defaultReminderChannelId as string | undefined) ?? null;
@@ -198,7 +200,9 @@ export class ChannelsController {
           // Salud del TOKEN: el estado "error" lo fija markChannelAuthError ante un 190 de Meta
           // (token vencido/revocado). `tokenHealthy=false` → el panel muestra "conexión
           // interrumpida, el equipo ya fue avisado". (Las fallas de config NO cambian el estado.)
-          tokenHealthy: c.status !== "error",
+          // Instagram y Messenger usan el token de la conexión de Meta CRM: si esa conexión no está
+          // CONNECTED (token vencido o revocado, que marca el worker), el canal tampoco está sano.
+          tokenHealthy: c.status !== "error" && (!(c.type === "INSTAGRAM" || c.type === "MESSENGER") || crmConectado),
           // Foto de perfil de la página/cuenta IG (pages_read_engagement) —
           // guardada en config al conectar la página en Meta CRM.
           pictureUrl: (((c.config as Record<string, unknown>) ?? {}).pictureUrl as string | undefined) ?? null,

@@ -902,8 +902,81 @@ async function e4() {
   console.log(`  (dato para el cierre: con ${pedidos.length} pedidos simultáneos, el p95 de cualquier ruta autenticada supera los 150 ms en un solo proceso de API)`);
 }
 
+// ═════════════════════════ E5 — token de Instagram/Messenger: salud y alerta ═════════════════════════
+function chequeoDeSalud() {
+  if (EN_RED) throw new Error("e5 corre desde el host (necesita docker exec): node tools/sim/prelanzamiento.mjs e5");
+  const out = execFileSync("docker", ["exec", "conversia-sim-worker", "node", "apps/worker/dist/meta-crm-token-health-cli.js"], { encoding: "utf8" });
+  const linea = out.split("\n").find((l) => l.startsWith("RESUMEN:"));
+  if (!linea) throw new Error(`el chequeo no devolvió resumen: ${out.slice(0, 200)}`);
+  return JSON.parse(linea.slice("RESUMEN:".length));
+}
+
+/**
+ * 100 conexiones CONNECTED (token manual + página conectada). El Graph de juguete devuelve 190 para
+ * 30 tokens. Una pasada del chequeo: 30 en ERROR y 70 intactas, 30 avisos y 30 excepciones; la
+ * segunda pasada no avisa de nuevo. El barrido de 100 tarda < 20 s. Y 100 DMs a las 30 caídas: 0
+ * envíos a Graph (el bot no responde por un canal en error), los mensajes guardados, 0 débitos.
+ */
+async function e5() {
+  console.log("\n== E5 — token de Instagram/Messenger: vencimiento, salud y alerta ==");
+  const N = Number(process.env.E5_CONEXIONES ?? 100);
+  const N_CAIDAS = Number(process.env.E5_CAIDAS ?? 30);
+  const N_DM = Number(process.env.E5_DMS ?? 100);
+  await mockGraph("/__reiniciar", {});
+  const stamp = Date.now().toString(36);
+  const nonce = String(Date.now()).slice(-5);
+  const orgs = [];
+  for (let k = 0; k < N; k++) {
+    const o = await crearOrg(`e5-${stamp}-${k}`, ["barberia", "dental", "estetica", "generico"][k % 4]);
+    o.cae = k < N_CAIDAS;
+    o.pageId = `5${nonce}${String(k).padStart(3, "0")}`;
+    o.igId = `ig_${o.pageId}`;
+    const r = await conectarPagina(o, o.pageId, `tok-e5-${stamp}-${k}-${o.cae ? "x190e5" : "sano"}-abcdefghij`);
+    if (r.status >= 300) throw new Error(`${o.slug}: no conectó la página (${r.status})`);
+    orgs.push(o);
+    if ((k + 1) % 25 === 0) console.log(`  … ${k + 1}/${N} conexiones`);
+  }
+  const ids = orgs.map((o) => o.orgId);
+  const caidas = orgs.filter((o) => o.cae);
+  const sanas = orgs.filter((o) => !o.cae);
+  // Recién ahora Meta (de juguete) empieza a rechazar esos 30 tokens.
+  await mockGraph("/__config", { tokens190: ["x190e5"] });
+
+  const r1 = chequeoDeSalud();
+  await sleep(6000); // los avisos los entrega la cola de notificaciones
+  const enError = psqlNum(`SELECT count(*) FROM meta_crm_connections WHERE organization_id IN ${sqlIn(caidas.map((o) => o.orgId))} AND status='ERROR';`);
+  const intactas = psqlNum(`SELECT count(*) FROM meta_crm_connections WHERE organization_id IN ${sqlIn(sanas.map((o) => o.orgId))} AND status='CONNECTED' AND last_checked_at IS NOT NULL;`);
+  CHECK(enError === N_CAIDAS && intactas === N - N_CAIDAS, "CRITICO", "e5-caidas-y-sanas", `${enError} en ERROR · ${intactas} intactas con lastCheckedAt (resumen ${JSON.stringify(r1)})`, `${N_CAIDAS} y ${N - N_CAIDAS}`);
+  const canalesError = psqlNum(`SELECT count(DISTINCT organization_id) FROM channel_connections WHERE organization_id IN ${sqlIn(caidas.map((o) => o.orgId))} AND type IN ('INSTAGRAM','MESSENGER') AND status='error';`);
+  CHECK(canalesError === N_CAIDAS, "ALTO", "e5-canales-en-error", `${canalesError} orgs con sus canales IG/Messenger en error`, `${N_CAIDAS}`);
+  const avisos = () => psqlNum(`SELECT count(DISTINCT organization_id) FROM notifications WHERE organization_id IN ${sqlIn(ids)} AND type='meta.disconnected';`);
+  const excepciones = () => psqlNum(`SELECT count(*) FROM platform_exceptions WHERE organization_id IN ${sqlIn(ids)} AND type='meta_crm_token_invalido';`);
+  const av1 = avisos();
+  const ex1 = excepciones();
+  CHECK(av1 === N_CAIDAS && ex1 === N_CAIDAS, "ALTO", "e5-un-aviso-y-una-excepcion-por-caida", `${av1} orgs avisadas · ${ex1} excepciones`, `${N_CAIDAS} y ${N_CAIDAS}`);
+  CHECK(r1.ms < 20000, "ALTO", "e5-barrido-rapido", `barrido de ${r1.revisadas} conexiones en ${r1.ms} ms`, "< 20 s (10 en paralelo)");
+
+  const r2 = chequeoDeSalud();
+  await sleep(6000);
+  CHECK(r2.caidas === 0 && avisos() === av1 && excepciones() === ex1, "ALTO", "e5-segunda-pasada-no-repite", `segunda pasada: ${r2.caidas} caídas nuevas · ${avisos() - av1} avisos nuevos · ${excepciones() - ex1} excepciones nuevas`, "0 / 0 / 0");
+
+  // 100 DMs a las caídas: nadie responde, nada se cobra, todo se guarda.
+  const graphAntes = (await mockGraph("/__llamadas")).filter((l) => l.metodo === "POST" && /\/messages$/.test(l.ruta)).length;
+  const entrantesAntes = psqlNum(`SELECT count(*) FROM messages WHERE organization_id IN ${sqlIn(caidas.map((o) => o.orgId))} AND direction='INBOUND';`);
+  const debitosAntes = psqlNum(`SELECT count(*) FROM conversation_credit_ledger WHERE organization_id IN ${sqlIn(caidas.map((o) => o.orgId))} AND reason='ai_credit_debit';`);
+  const envios = Array.from({ length: N_DM }, (_, k) => ({ o: caidas[k % caidas.length], igsid: `igsid-e5-${nonce}-${k}` }));
+  const est = await enParalelo(envios, 20, ({ o, igsid }) => webhookMetaCrm(dmInstagram(o.igId, igsid, "Hola, ¿están?")));
+  console.log(`  ${est.filter((s) => s >= 200 && s < 300).length}/${N_DM} DMs a las conexiones caídas`);
+  await esperarQuieto(`SELECT count(*) FROM messages WHERE organization_id IN ${sqlIn(caidas.map((o) => o.orgId))};`, { etiqueta: "DMs e5", estable: 5 });
+  await sleep(5000);
+  const graphDespues = (await mockGraph("/__llamadas")).filter((l) => l.metodo === "POST" && /\/messages$/.test(l.ruta)).length;
+  const entrantes = psqlNum(`SELECT count(*) FROM messages WHERE organization_id IN ${sqlIn(caidas.map((o) => o.orgId))} AND direction='INBOUND';`) - entrantesAntes;
+  const debitos = psqlNum(`SELECT count(*) FROM conversation_credit_ledger WHERE organization_id IN ${sqlIn(caidas.map((o) => o.orgId))} AND reason='ai_credit_debit';`) - debitosAntes;
+  CHECK(graphDespues === graphAntes && entrantes === N_DM && debitos === 0, "CRITICO", "e5-canal-caido-no-responde", `${graphDespues - graphAntes} envíos a Graph · ${entrantes} mensajes guardados · ${debitos} débitos`, `0 / ${N_DM} / 0`);
+}
+
 // ═════════════════════════ main ═════════════════════════
-const OLAS = { e1, e7, e6, e3, e2, e4 };
+const OLAS = { e1, e7, e6, e3, e2, e4, e5 };
 const pedido = process.argv[2] ?? "all";
 const aCorrer = pedido === "all" ? Object.keys(OLAS) : pedido.split(",");
 for (const o of aCorrer) if (!OLAS[o]) {

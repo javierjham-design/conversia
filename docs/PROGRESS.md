@@ -98,6 +98,20 @@ mientras conectaba —la primera conexión tras cada reinicio habría terminado 
 `authorize` consultaba la marca en el pool admin (3 conexiones) en cada pedido; ahora Redis conecta al
 crearse, un nonce que no se guardó responde «reintenta», y la marca se cachea.
 
+**Etapa 5 — token de Instagram/Messenger: vencimiento, salud y alerta.** El callback guardaba el token
+sin vencimiento y, si el canje a larga duración fallaba, caía en silencio al token corto de 1-2 h
+dejando la conexión «CONNECTED»; al vencer, cada respuesta del bot fallaba sin avisar. Ahora el canje
+largo es obligatorio (si falla, la conexión falla con el error de Meta anotado, nunca se guarda el
+corto) y se guardan `expiresAt`, `lastCheckedAt` y `metaUserId` (migración
+`meta_crm_vencimiento_token`, aditiva). Un job nuevo del worker (`meta-crm-token-health`, cada 15 min,
+10 en paralelo, como el de WhatsApp) marca `ERROR` la conexión ante un 190/102, deja sus canales
+IG/Messenger en `error` (desde la etapa 6 nadie responde ni cobra por ellos), levanta una excepción
+y avisa al dueño UNA vez; avisa también una vez cuando faltan menos de 7 días para el vencimiento.
+El envío ante un 190 olvida el token de página, reintenta una vez y, si sigue, marca la conexión
+caída; la caché del token de página va por página + token del tenant, así reconectar vale al
+instante. La lista de canales y la tarjeta muestran la conexión caída con «Reconectar», y
+`deauthorize` también encuentra la conexión por `metaUserId`.
+
 ## 2026-08-26 — Diseño etapa 2 (carácter y espacio) — EN CURSO
 
 Segunda etapa de diseño: la plataforma ya estaba ordenada (etapa 1); ahora se le
