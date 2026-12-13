@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Param, Post, Query, Res } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, Get, Param, Post, Query, Res } from "@nestjs/common";
 import type { Response } from "express";
 import { z } from "zod";
 import { brandOf, fetchGraphWithProof, getEnv } from "@conversia/config";
@@ -9,6 +9,7 @@ import { requirePermission } from "../tenancy/permissions";
 import { signState, verifyState } from "./oauth.controller";
 import { firmarEstado, rutaDeRetornoValida, urlDeVuelta, verificarEstado, type PropositoOAuth } from "./meta-oauth-state";
 import { assignPublishedAgentToChannelsSafe } from "../agents/assign-agent-to-channels";
+import { MENSAJE_PAGINA_TOMADA, duenoAjenoDeLaPagina, esChoqueDeUnicidad, registrarConflicto } from "./propiedad-pagina";
 
 // Scopes que necesita el CRM de Lead Ads (acceso estándar alcanza para los
 // activos del propio Business del token).
@@ -339,6 +340,14 @@ export class MetaCrmController {
         "El token no da acceso de administración a esa página. Asigna la página al Usuario del Sistema (o autoriza la página al conectar) y reintenta.",
       );
     }
+    // Una página (o su Instagram) no puede quedar en DOS organizaciones: se mira ANTES de suscribir
+    // y de cualquier upsert, con el cliente admin (ver `propiedad-pagina.ts`).
+    const igDeLaPagina: string | null = page.instagram_business_account?.id ? String(page.instagram_business_account.id) : null;
+    const ajeno = await duenoAjenoDeLaPagina(this.prisma, ctx.organizationId, String(page.id), igDeLaPagina);
+    if (ajeno) {
+      await registrarConflicto(this.prisma, ctx.organizationId, ajeno);
+      throw new ConflictException(MENSAJE_PAGINA_TOMADA);
+    }
     // leadgen (CRM de leads) + messages (omnicanal Messenger/IG). Si el token
     // aún no trae pages_messaging, Meta ignora esos campos sin romper leadgen.
     const campos = soloMensajeria ? "messages,messaging_postbacks" : "leadgen,messages,messaging_postbacks";
@@ -365,7 +374,10 @@ export class MetaCrmController {
       status: String(f.status ?? ""),
     }));
 
-    await this.prisma.withTenant(ctx.organizationId, async (tx) => {
+    const guardar = () => this.prisma.withTenant(ctx.organizationId, async (tx) => {
+      // Dos conexiones de la misma página a la vez se turnan: sin esto, cada una miraba si el canal
+      // existía, ninguna lo veía y quedaban canales de Messenger/Instagram duplicados.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`meta-page:${String(page.id)}`}, 0))`;
       const conn = await tx.metaCrmConnection.findUnique({ where: { organizationId: ctx.organizationId } });
       if (!conn) throw new BadRequestException("Conecta Meta CRM primero.");
       // Los meta_assets exigen una conexión Meta general; si el tenant no la
@@ -465,6 +477,20 @@ export class MetaCrmController {
         data: { organizationId: ctx.organizationId, actorType: "user", actorId: ctx.userId, action: "meta_crm.page_connect", entityType: "meta_asset", entityId: String(page.id), after: { forms: forms.length } },
       });
     });
+    try {
+      await guardar();
+    } catch (e) {
+      if (!esChoqueDeUnicidad(e)) throw e;
+      // Chocó con el índice único: o otra organización la conectó en este mismo instante (409), o
+      // fueron dos conexiones de ESTA misma organización a la vez, y la segunda vuelta encuentra las
+      // filas ya creadas y las actualiza (idempotente).
+      const ganador = await duenoAjenoDeLaPagina(this.prisma, ctx.organizationId, String(page.id), igDeLaPagina);
+      if (ganador) {
+        await registrarConflicto(this.prisma, ctx.organizationId, ganador);
+        throw new ConflictException(MENSAJE_PAGINA_TOMADA);
+      }
+      await guardar();
+    }
     // C1 — que el canal nazca ATENDIDO. Fuera de la transacción y fail-soft: si no hay
     // agente publicado, el canal queda conectado igual y la pantalla ofrece asignarlo.
     const asignacion = await assignPublishedAgentToChannelsSafe(this.prisma, ctx.organizationId, { actorId: ctx.userId });

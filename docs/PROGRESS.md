@@ -69,6 +69,18 @@ llegar mensajes, reconéctalo desde aquí.». Para las olas e2–e5 el stack tra
 (`tools/sim/mock-graph.mjs`) al que se llega con `META_GRAPH_BASE_URL`, que solo acepta hosts internos
 (una variable mal puesta en producción no puede mandar tokens afuera).
 
+**Etapa 2 — una página de Facebook o cuenta de Instagram, en una sola organización.** `meta_assets` era
+único por organización y `connectPage` no miraba si otra ya tenía la página; el worker enrutaba sus
+DMs a la que la base devolviera primero. Ahora `connectPage` mira con el cliente admin, ANTES de
+suscribir y de cualquier upsert, si otra organización tiene la página o su Instagram habilitados:
+409 «Esta página ya está conectada a otra cuenta…» y un evento en las dos organizaciones sin nombrar a
+la otra. Migración `meta_assets_pagina_unica`: índice único parcial sobre (tipo, id externo) para
+páginas e Instagram habilitados, que cierra la carrera de dos conexiones simultáneas (la perdedora
+choca y recibe 409; dos de la misma organización se turnan con un cerrojo por página, que además
+evita canales duplicados). El worker, si igual hubiera dos activos, no elige al azar: usa el más
+reciente, levanta `activo_meta_duplicado` (crítica) y anota qué activo usó. Antes de migrar se corrió
+`meta-assets-duplicados.mjs` en producción (solo lectura): 5 activos habilitados, 0 duplicados.
+
 ## 2026-08-26 — Diseño etapa 2 (carácter y espacio) — EN CURSO
 
 Segunda etapa de diseño: la plataforma ya estaba ordenada (etapa 1); ahora se le

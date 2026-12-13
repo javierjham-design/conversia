@@ -151,6 +151,7 @@ describe("conectar una página PARA MENSAJERÍA", () => {
     const canales: Array<Record<string, unknown>> = [];
     const eventos: Array<Record<string, unknown>> = [];
     const tx = {
+      $executeRaw: async () => 0,
       metaCrmConnection: { findUnique: async () => ({ organizationId: "org1", status: "CONNECTED", credentialId: "cred1", businessName: "Negocio" }) },
       metaBusinessConnection: { findUnique: async () => ({ id: "gen1" }), create: async () => ({ id: "gen1" }) },
       metaAsset: { upsert: async () => ({}) },
@@ -161,7 +162,7 @@ describe("conectar una página PARA MENSAJERÍA", () => {
     };
     const prisma = {
       withTenant: (_o: string, fn: (t: unknown) => unknown) => fn(tx),
-      admin: { organization: { findUnique: async () => ({ brand: "conversia" }) } },
+      admin: { organization: { findUnique: async () => ({ brand: "conversia" }) }, metaAsset: { findFirst: async () => null } },
     } as never;
     return { prisma, canales, eventos };
   }
