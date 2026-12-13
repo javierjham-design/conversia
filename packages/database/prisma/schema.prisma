@@ -1995,6 +1995,12 @@ model MetaCrmConnection {
   credentialId   String?  @map("credential_id")
   connectedById  String?  @map("connected_by_id")
   lastError      String?  @map("last_error")
+  /// Vencimiento del token (`now + expires_in` al canjearlo). `null` = Meta no informó vencimiento (tokens de negocio).
+  expiresAt      DateTime? @map("expires_at")
+  /// Último chequeo de salud del token que respondió bien (worker `meta-crm-token-health`).
+  lastCheckedAt  DateTime? @map("last_checked_at")
+  /// Usuario de Meta que autorizó: `deauthorize` lo usa para apagar Instagram y Messenger.
+  metaUserId     String?  @map("meta_user_id")
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 

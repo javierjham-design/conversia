@@ -49,7 +49,27 @@ export class MetaAppController {
       select: { id: true, organizationId: true, type: true },
     });
 
-    if (channels.length === 0) {
+    // La conexión de Meta CRM (Instagram, Messenger, Lead Ads) guarda quién la autorizó desde el
+    // 12-dic-2026: una organización sin canales de página todavía también se alcanza.
+    const crms = await this.prisma.admin.metaCrmConnection.findMany({
+      where: { metaUserId, status: { not: "DISCONNECTED" } },
+      select: { organizationId: true, credentialId: true },
+    });
+    for (const crm of crms) {
+      await this.prisma.withTenant(crm.organizationId, async (tx) => {
+        await tx.metaCrmConnection.update({
+          where: { organizationId: crm.organizationId },
+          data: { status: "DISCONNECTED", lastError: "La app fue desautorizada en Meta. Reconecta Instagram y Messenger desde Canales.", credentialId: null },
+        });
+        if (crm.credentialId) await tx.integrationCredential.deleteMany({ where: { organizationId: crm.organizationId, id: crm.credentialId } });
+        await tx.channelConnection.updateMany({ where: { type: { in: ["INSTAGRAM", "MESSENGER"] as any }, status: { not: "inactive" } }, data: { status: "inactive" } });
+        await tx.integrationEvent.create({
+          data: { organizationId: crm.organizationId, provider: "meta_crm", type: "connection.deauthorized", status: "error", message: "La app fue desautorizada desde Meta. Reconecta Instagram y Messenger desde Canales." },
+        });
+      });
+    }
+
+    if (channels.length === 0 && crms.length === 0) {
       // Sin mapeo (conexión antigua sin metaUserId) → dejar rastro de plataforma.
       await this.prisma.admin.auditLog.create({
         data: { organizationId: null, actorType: "system", actorId: "meta", action: "meta.deauthorized_unmapped", after: { metaUserId } },

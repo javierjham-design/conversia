@@ -177,7 +177,7 @@ export class MetaCrmController {
     if (!parsed.success) throw new BadRequestException("accessToken requerido");
     try {
       const [me, perms] = await Promise.all([
-        this.graph("me?fields=name", parsed.data.accessToken).catch(() => ({})),
+        this.graph("me?fields=id,name", parsed.data.accessToken).catch(() => ({})),
         this.graph("me/permissions", parsed.data.accessToken),
       ]);
       const scopes: string[] = (perms.data ?? []).filter((p: any) => p.status === "granted").map((p: any) => String(p.permission));
@@ -185,6 +185,7 @@ export class MetaCrmController {
       return {
         ok: missing.length === 0,
         name: me.name ?? null,
+        metaUserId: me.id ? String(me.id) : null,
         scopes,
         missing,
         recommendedMissing: RECOMMENDED_SCOPES.filter((s) => !scopes.includes(s)),
@@ -213,8 +214,8 @@ export class MetaCrmController {
       });
       await tx.metaCrmConnection.upsert({
         where: { organizationId: ctx.organizationId },
-        update: { status: "CONNECTED", mode: "MANUAL", businessName: check.name ?? "Cuenta Meta", appScopes: check.scopes, credentialId: credential.id, lastError: null },
-        create: { organizationId: ctx.organizationId, status: "CONNECTED", mode: "MANUAL", businessName: check.name ?? "Cuenta Meta", appScopes: check.scopes, credentialId: credential.id, connectedById: ctx.userId },
+        update: { status: "CONNECTED", mode: "MANUAL", businessName: check.name ?? "Cuenta Meta", appScopes: check.scopes, credentialId: credential.id, lastError: null, metaUserId: (check as { metaUserId?: string | null }).metaUserId ?? null, lastCheckedAt: new Date() },
+        create: { organizationId: ctx.organizationId, status: "CONNECTED", mode: "MANUAL", businessName: check.name ?? "Cuenta Meta", appScopes: check.scopes, credentialId: credential.id, connectedById: ctx.userId, metaUserId: (check as { metaUserId?: string | null }).metaUserId ?? null, lastCheckedAt: new Date() },
       });
       await tx.integrationEvent.create({
         data: { organizationId: ctx.organizationId, provider: "meta_crm", type: "connection.token", status: "ok", message: `Meta CRM conectado (${check.scopes.length} permisos)` },
@@ -777,14 +778,32 @@ async function completarOAuthMetaCrm(prisma: PrismaService, orgId: string, code:
     );
     const tokenJson: any = await tokenRes.json().catch(() => ({}));
     if (!tokenRes.ok || !tokenJson.access_token) throw new Error(tokenJson?.error?.message ?? "sin access_token");
-    // Token de larga duración (los tokens de integración de negocio duran 60 d o no expiran)
+    // Token de larga duración (los tokens de integración de negocio duran 60 d o no expiran).
+    // OBLIGATORIO (prelanzamiento 12-dic-2026): antes, si el canje fallaba, se guardaba EN SILENCIO
+    // el token corto de 1-2 h y la conexión quedaba «CONNECTED» hasta que cada respuesta del bot
+    // empezaba a fallar. Ahora un canje fallido es una conexión fallida, con el error de Meta anotado.
     const longRes = await fetch(
       graphUrl(`https://graph.facebook.com/${v}/oauth/access_token?grant_type=fb_exchange_token&client_id=${env.META_CRM_APP_ID}&client_secret=${encodeURIComponent(env.META_CRM_APP_SECRET)}&fb_exchange_token=${encodeURIComponent(tokenJson.access_token)}`),
     );
     const longJson: any = await longRes.json().catch(() => ({}));
-    const accessToken: string = longJson.access_token ?? tokenJson.access_token;
+    if (!longRes.ok || !longJson.access_token) {
+      const detalle = String(longJson?.error?.message ?? `Graph ${longRes.status}`).slice(0, 300);
+      await prisma
+        .withTenant(orgId, (tx) =>
+          tx.integrationEvent.create({
+            data: { organizationId: orgId, provider: "meta_crm", type: "connection.oauth_long_token_failed", status: "error", message: `Meta no entregó el token de larga duración: ${detalle}`, payload: { error: detalle } as object },
+          }),
+        )
+        .catch(() => undefined);
+      return "error";
+    }
+    const accessToken: string = longJson.access_token;
+    // `expires_in` en segundos; sin él (tokens de negocio) no vence.
+    const expiresIn = Number(longJson.expires_in);
+    const expiresAt = Number.isFinite(expiresIn) && expiresIn > 0 ? new Date(Date.now() + expiresIn * 1000) : null;
 
-    const [me, perms] = await Promise.all([graph("me?fields=name", accessToken).catch(() => ({})), graph("me/permissions", accessToken).catch(() => ({ data: [] }))]);
+    const [me, perms] = await Promise.all([graph("me?fields=id,name", accessToken).catch(() => ({})), graph("me/permissions", accessToken).catch(() => ({ data: [] }))]);
+    const metaUserId: string | null = me.id ? String(me.id) : null;
     const scopes: string[] = (perms.data ?? []).filter((p: any) => p.status === "granted").map((p: any) => String(p.permission));
     // Lo exigido depende de PARA QUÉ se conectó: pedirle `leads_retrieval` a quien solo
     // quiere responder sus DM lo dejaría afuera por un permiso que no necesita.
@@ -797,8 +816,8 @@ async function completarOAuthMetaCrm(prisma: PrismaService, orgId: string, code:
       });
       await tx.metaCrmConnection.upsert({
         where: { organizationId: orgId },
-        update: { status: "CONNECTED", mode: "OAUTH", businessName: me.name ?? "Cuenta Meta", appScopes: scopes, credentialId: credential.id, lastError: null },
-        create: { organizationId: orgId, status: "CONNECTED", mode: "OAUTH", businessName: me.name ?? "Cuenta Meta", appScopes: scopes, credentialId: credential.id },
+        update: { status: "CONNECTED", mode: "OAUTH", businessName: me.name ?? "Cuenta Meta", appScopes: scopes, credentialId: credential.id, lastError: null, expiresAt, metaUserId, lastCheckedAt: new Date() },
+        create: { organizationId: orgId, status: "CONNECTED", mode: "OAUTH", businessName: me.name ?? "Cuenta Meta", appScopes: scopes, credentialId: credential.id, expiresAt, metaUserId, lastCheckedAt: new Date() },
       });
       await tx.integrationEvent.create({
         data: { organizationId: orgId, provider: "meta_crm", type: "connection.oauth", status: "ok", message: `Meta CRM conectado con OAuth (${scopes.length} permisos)` },

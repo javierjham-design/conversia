@@ -1,6 +1,8 @@
 import { fetchGraphWithProof, getEnv } from "@conversia/config";
 import { getAdminPrisma, raiseException, withTenant } from "@conversia/database";
+import { createHash } from "node:crypto";
 import { resolveMetaLeadToken } from "./meta-token";
+import { marcarConexionMetaCaida } from "./meta-crm-token-health.js";
 
 // Envío saliente a Messenger / Instagram Direct (ambos via POST {pageId}/messages
 // con token de PÁGINA). Regla dura de Meta: ventana de 24 h desde el último
@@ -10,12 +12,25 @@ import { resolveMetaLeadToken } from "./meta-token";
 const pageTokenCache = new Map<string, { token: string; at: number }>();
 const PAGE_TOKEN_TTL = 60 * 60 * 1000;
 
+/**
+ * La caché del token de página va por PÁGINA + TOKEN DEL TENANT (prelanzamiento, 12-dic-2026): antes
+ * iba solo por página, así que reconectar Instagram tardaba hasta una hora en surtir efecto —se
+ * seguía usando el token de página derivado del token viejo—. Con el token en la clave, reconectar
+ * cambia la clave y vale al instante.
+ */
+const claveDeCache = (pageId: string, userToken: string) => `${pageId}:${createHash("sha256").update(userToken).digest("hex").slice(0, 16)}`;
+
+/** Olvida los tokens de página cacheados de esa página (se llama ante un 190). */
+export function olvidarTokenDePagina(pageId: string): void {
+  for (const k of [...pageTokenCache.keys()]) if (k.startsWith(`${pageId}:`)) pageTokenCache.delete(k);
+}
+
 /** Token de página derivado del token del tenant (CRM primero), con caché 1 h. */
 export async function pageToken(organizationId: string, pageId: string): Promise<string> {
-  const cached = pageTokenCache.get(pageId);
-  if (cached && Date.now() - cached.at < PAGE_TOKEN_TTL) return cached.token;
   const userToken = await resolveMetaLeadToken(organizationId);
   if (!userToken) throw new Error("Sin token de Meta: conecta Meta CRM en Integraciones");
+  const cached = pageTokenCache.get(claveDeCache(pageId, userToken));
+  if (cached && Date.now() - cached.at < PAGE_TOKEN_TTL) return cached.token;
   const v = getEnv().META_GRAPH_VERSION;
   const res = await fetchGraphWithProof(
     `https://graph.facebook.com/${v}/${encodeURIComponent(pageId)}?fields=access_token&access_token=${encodeURIComponent(userToken)}`,
@@ -25,7 +40,7 @@ export async function pageToken(organizationId: string, pageId: string): Promise
   if (!res.ok || !json.access_token) {
     throw new Error(`Sin acceso de administración a la página ${pageId}: ${json?.error?.message ?? res.status}`);
   }
-  pageTokenCache.set(pageId, { token: json.access_token, at: Date.now() });
+  pageTokenCache.set(claveDeCache(pageId, userToken), { token: json.access_token, at: Date.now() });
   return json.access_token;
 }
 
@@ -125,7 +140,7 @@ export async function enviarPorPagina(
     return "omitido-ventana";
   }
 
-  try {
+  const enviar = async () => {
     const token = await pageToken(organizationId, pageIdDelEnvio);
     const v = getEnv().META_GRAPH_VERSION;
     const res = await fetchGraphWithProof(
@@ -138,6 +153,22 @@ export async function enviarPorPagina(
       },
     );
     const json: any = await res.json().catch(() => ({}));
+    return { res, json };
+  };
+  try {
+    let { res, json } = await enviar();
+    // 190 = token de página vencido o revocado. Se olvida el cacheado y se reintenta UNA vez (si el
+    // cliente acaba de reconectar, el token nuevo ya sirve); si vuelve a dar 190, la conexión se
+    // marca caída —canales en `error`, aviso al dueño— en vez de fallar mensaje a mensaje en silencio.
+    if (!res.ok && Number(json?.error?.code) === 190) {
+      olvidarTokenDePagina(pageIdDelEnvio);
+      ({ res, json } = await enviar());
+      if (!res.ok && Number(json?.error?.code) === 190) {
+        await marcarConexionMetaCaida(organizationId, `envío rechazado (190): ${json?.error?.message ?? ""}`);
+        await fail("Instagram y Messenger se desconectaron: reconéctalos desde Canales para que el asistente siga respondiendo.");
+        return "fallo";
+      }
+    }
     if (!res.ok) throw new Error(json?.error?.message ?? `Graph ${res.status}`);
     await withTenant(organizationId, (tx) =>
       tx.message.update({ where: { id: messageId }, data: { status: "SENT", externalId: json.message_id ?? null, sentAt: new Date() } }),

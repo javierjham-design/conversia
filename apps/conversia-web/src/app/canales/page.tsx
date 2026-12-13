@@ -215,6 +215,7 @@ export default function Canales() {
           icono={<Icon size={22} />}
           onCambio={() => void load()}
           onDesconectar={() => void desconectarCanal(canal.id, label)}
+          onReconectar={() => void conectarRed(label)}
         />
       );
     }

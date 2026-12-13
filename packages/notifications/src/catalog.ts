@@ -120,6 +120,28 @@ export const NOTIF_EVENTS: NotifEventDef[] = [
     link: "/inbox?c={conversationId}",
   },
   {
+    // Prelanzamiento 12-dic-2026: el token de Meta CRM venció o fue revocado. Sin este aviso, cada
+    // respuesta del bot en Instagram/Messenger fallaba mensaje a mensaje y nadie se enteraba.
+    key: "meta.disconnected",
+    title: "Instagram y Messenger se desconectaron",
+    body: "Vuelve a conectarlos desde Canales para que tu asistente siga respondiendo.",
+    audience: ["owner", "tenant_admins"],
+    urgency: "critical",
+    channels: ["in_app", "web_push", "email"],
+    defaultChannels: ["in_app", "email"],
+    link: "/channels",
+  },
+  {
+    key: "meta.expiring",
+    title: "Tu conexión con Meta vence pronto",
+    body: "Tu conexión con Meta vence el {fecha}: reconéctala desde Canales para que tu asistente siga respondiendo en Instagram y Messenger.",
+    audience: ["owner", "tenant_admins"],
+    urgency: "info",
+    channels: ["in_app", "email"],
+    defaultChannels: ["in_app", "email"],
+    link: "/channels",
+  },
+  {
     key: "integration.error",
     title: "Integración con problema",
     body: "{provider}: {message}",

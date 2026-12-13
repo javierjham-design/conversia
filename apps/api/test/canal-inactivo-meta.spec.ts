@@ -116,6 +116,8 @@ describe("deauthorize alcanza WhatsApp, Instagram y Messenger", () => {
           ],
         },
         auditLog: { create: async () => ({}) },
+        // Etapa 5: también se busca por la conexión de Meta CRM (acá ya la alcanzan los canales).
+        metaCrmConnection: { findMany: async () => [] },
       },
       withTenant: (_o: string, fn: (t: unknown) => unknown) => fn(tx),
     } as never;
@@ -130,5 +132,27 @@ describe("deauthorize alcanza WhatsApp, Instagram y Messenger", () => {
     expect(crm.credentialId).toBeNull();
     expect(String(crm.lastError)).toMatch(/Reconecta Instagram y Messenger desde Canales/);
     expect(credencialesBorradas).toContain("credCrm");
+  });
+});
+
+describe("deauthorize por la conexión de Meta CRM (etapa 5: guarda quién autorizó)", () => {
+  it("una org SIN canales de página también se desconecta: conexión DISCONNECTED, credencial borrada, IG/Messenger inactivos", async () => {
+    const hechos: string[] = [];
+    const tx = {
+      metaCrmConnection: { update: async ({ data }: any) => void hechos.push(`crm:${data.status}`) },
+      integrationCredential: { deleteMany: async ({ where }: any) => void hechos.push(`borra:${where.id}`) },
+      channelConnection: { updateMany: async ({ data }: any) => void hechos.push(`canales:${data.status}`) },
+      integrationEvent: { create: async () => ({}) },
+    };
+    const prisma = {
+      admin: {
+        channelConnection: { findMany: async () => [] },
+        metaCrmConnection: { findMany: async ({ where }: any) => (where.metaUserId === "meta-user-9" ? [{ organizationId: "org1", credentialId: "credCrm" }] : []) },
+        auditLog: { create: async () => void hechos.push("sin-mapeo") },
+      },
+      withTenant: (_o: string, fn: (t: unknown) => unknown) => fn(tx),
+    } as never;
+    await (new MetaAppController(prisma) as unknown as { revokeByMetaUser: (id: string) => Promise<void> }).revokeByMetaUser("meta-user-9");
+    expect(hechos).toEqual(["crm:DISCONNECTED", "borra:credCrm", "canales:inactive"]);
   });
 });
