@@ -16,4 +16,5 @@ MSYS_NO_PATHCONV=1 docker run --rm --network conversia-sim_default \
   -v "$SIM:/app/tools/sim" -w /app \
   -e SIM_API=http://api:4000 -e SIM_EN_RED=1 -e SIM_OUT=/app/tools/sim/out \
   -e E1_ORGS -e E1_INBOUNDS -e E7_MIN -e E7_USUARIOS -e E7_CONVERSACIONES \
+  -e E3_ORGS -e E3_DMS -e E3_RECONECTAN -e E3_DMS_RECON -e E6_ORGS -e E6_INBOUNDS \
   node:22-alpine sh -c 'apk add --no-cache postgresql-client redis >/dev/null && node tools/sim/prelanzamiento.mjs "$@"' -- "$@"

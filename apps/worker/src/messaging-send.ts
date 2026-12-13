@@ -1,5 +1,5 @@
 import { fetchGraphWithProof, getEnv } from "@conversia/config";
-import { withTenant } from "@conversia/database";
+import { getAdminPrisma, raiseException, withTenant } from "@conversia/database";
 import { resolveMetaLeadToken } from "./meta-token";
 
 // Envío saliente a Messenger / Instagram Direct (ambos via POST {pageId}/messages
@@ -31,7 +31,8 @@ export async function pageToken(organizationId: string, pageId: string): Promise
 
 export interface MessagingChannelInfo {
   channelType: "MESSENGER" | "INSTAGRAM";
-  pageId: string;
+  /** Página por la que se responde. `null` = Instagram sin página vinculada: no se puede responder. */
+  pageId: string | null;
 }
 
 /** ¿Es un canal de mensajería de redes? Devuelve pageId de su config. */
@@ -39,9 +40,10 @@ export function messagingChannelInfo(channel: { type: string; config: unknown } 
   if (!channel) return null;
   const cfg = (channel.config as Record<string, any>) ?? {};
   if (channel.type === "MESSENGER" && cfg.pageId) return { channelType: "MESSENGER", pageId: String(cfg.pageId) };
-  // Instagram: los envíos van por la PÁGINA vinculada (config.pageId), no por el IG id.
+  // Instagram: los envíos van por la PÁGINA vinculada (config.pageId), NUNCA por el IG id: pedirle
+  // el token de página a `/{igId}` falla siempre («Sin acceso de administración a la página»).
   if (channel.type === "INSTAGRAM" && (cfg.pageId || cfg.igId)) {
-    return { channelType: "INSTAGRAM", pageId: String(cfg.pageId ?? cfg.igId) };
+    return { channelType: "INSTAGRAM", pageId: cfg.pageId ? String(cfg.pageId) : null };
   }
   return null;
 }
@@ -88,12 +90,30 @@ export async function enviarPorPagina(
       orderBy: { createdAt: "desc" },
       select: { createdAt: true },
     });
-    return { mi, recipientId: identity?.externalId ?? null, lastInboundAt: lastInbound?.createdAt ?? null };
+    return { mi, channelId: channel!.id, recipientId: identity?.externalId ?? null, lastInboundAt: lastInbound?.createdAt ?? null };
   });
   if (!info) return "no-aplica"; // no es un canal de mensajería de redes
 
   const fail = (error: string) =>
     withTenant(organizationId, (tx) => tx.message.update({ where: { id: messageId }, data: { status: "FAILED", error: error.slice(0, 500) } }));
+
+  // Instagram sin página vinculada: no se intenta el envío (fallaría igual). El canal queda en
+  // `error` —la pantalla ofrece reconectar y, desde la etapa 6, nadie responde por él— y el
+  // equipo se entera por la cola de excepciones.
+  if (!info.mi.pageId) {
+    await withTenant(organizationId, (tx) => tx.channelConnection.update({ where: { id: info.channelId }, data: { status: "error" } })).catch(() => undefined);
+    await raiseException(getAdminPrisma(), {
+      organizationId,
+      type: "instagram_sin_pagina",
+      severity: "warning",
+      title: "Instagram sin página vinculada: no se puede responder",
+      detail: "El canal de Instagram no tiene la página de Facebook por la que se responden sus mensajes. Hay que reconectarlo desde Canales.",
+      dedupeKey: info.channelId,
+    }).catch(() => undefined);
+    await fail("Instagram sin página vinculada: reconéctalo desde Canales para poder responder.");
+    return "fallo";
+  }
+  const pageIdDelEnvio: string = info.mi.pageId;
 
   if (!info.recipientId) {
     await fail("Contacto sin identidad de la red (PSID/IGSID) — no se puede responder");
@@ -106,10 +126,10 @@ export async function enviarPorPagina(
   }
 
   try {
-    const token = await pageToken(organizationId, info.mi.pageId);
+    const token = await pageToken(organizationId, pageIdDelEnvio);
     const v = getEnv().META_GRAPH_VERSION;
     const res = await fetchGraphWithProof(
-      `https://graph.facebook.com/${v}/${encodeURIComponent(info.mi.pageId)}/messages?access_token=${encodeURIComponent(token)}`,
+      `https://graph.facebook.com/${v}/${encodeURIComponent(pageIdDelEnvio)}/messages?access_token=${encodeURIComponent(token)}`,
       token,
       {
         method: "POST",
