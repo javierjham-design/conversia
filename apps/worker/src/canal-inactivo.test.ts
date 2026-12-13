@@ -53,6 +53,11 @@ vi.mock("@conversia/database", () => ({
   resolveAgentByNameOrSlug: async () => null,
 }));
 
+// El cerrojo por conversación vive en Redis: acá se dobla (en CI no hay Redis, y con el de la
+// máquina la prueba pasaba por casualidad).
+vi.mock("./conversation-lock", () => ({ newLockToken: () => "t", acquireConversationLock: async () => true, releaseConversationLock: async () => undefined }));
+vi.mock("./agent-turn-queue", () => ({ requeueAgentTurn: async () => undefined }));
+
 const pauseAiWithFallback = vi.fn(async (_org: string, _conv: string, _motivo: string) => undefined);
 vi.mock("./ai-paused-fallback", () => ({ pauseAiWithFallback: (o: string, c: string, m: string) => pauseAiWithFallback(o, c, m) }));
 
