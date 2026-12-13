@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // api.ts fija `const API = apiBase()` al importar → mockeamos api-base antes del import.
 vi.mock("./api-base", () => ({ apiBase: () => "http://api.test" }));
 
-import { ARCHIVO_DEMASIADO_GRANDE, SIN_CONEXION, api, clearToken, getSessionDeadline, jwtExp, plazoVencido, sessionActive, setSession, textoDeError } from "./api";
+import { ARCHIVO_DEMASIADO_GRANDE, SERVIDOR_NO_RESPONDIO, SIN_CONEXION, api, clearToken, getSessionDeadline, jwtExp, plazoVencido, sessionActive, setSession, textoDeError } from "./api";
 
 /** JWT de juguete: header.payload.firma, payload = base64url({exp}). No se verifica la firma. */
 function makeJwt(expSeconds: number): string {
@@ -210,5 +210,17 @@ describe("api() — errores que no son del servidor, en español", () => {
     expect(textoDeError(new Error("Correo ya registrado"))).toBe("Correo ya registrado");
     expect(textoDeError(new Error(""), "No se pudo crear el asistente.")).toBe("No se pudo crear el asistente.");
     expect(textoDeError("cualquier cosa", "Respaldo")).toBe("Respaldo");
+  });
+});
+
+describe("api() — el proxy responde una página HTML (prelanzamiento E4)", () => {
+  it("un 502 sin JSON dice «El servidor no respondió…», no «Error 502»", async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 502, json: async () => { throw new SyntaxError("Unexpected token <"); } });
+    await expect(api("/channels")).rejects.toMatchObject({ message: SERVIDOR_NO_RESPONDIO, status: 502 });
+  });
+
+  it("un 4xx sin cuerpo sigue diciendo su código (no se disfraza de caída)", async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404, json: async () => { throw new SyntaxError("x"); } });
+    await expect(api("/x")).rejects.toMatchObject({ message: "Error 404" });
   });
 });

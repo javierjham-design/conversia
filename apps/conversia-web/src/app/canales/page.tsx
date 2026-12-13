@@ -7,6 +7,7 @@ import { ReporteDeCanal } from "@/components/ReporteDeCanal";
 import { FONDO_DE_RED, type IconProps, InstagramIcon, MessengerIcon, WhatsAppIcon } from "@/components/brand-icons";
 import { avisoDeNavegadorInterno, navegadorInterno } from "@/lib/navegador-interno";
 import { avisoDeDesconexion } from "@/lib/redes";
+import { guardarNonceMeta, mensajeDeVueltaMeta } from "@/lib/oauth-meta";
 import { TarjetaTikTok } from "@/components/TarjetaTikTok";
 import { api } from "@/lib/api";
 import { openAssistant } from "@/lib/assistant";
@@ -92,6 +93,8 @@ export default function Canales() {
   const [paginas, setPaginas] = useState<PaginaMeta[] | null>(null);
   const [conectandoPagina, setConectandoPagina] = useState<string | null>(null);
   const [errorPagina, setErrorPagina] = useState<string | null>(null);
+  const [conectando, setConectando] = useState(false);
+  const [cantidadDePaginas, setCantidadDePaginas] = useState<number | undefined>(undefined);
   const [avisoDesconexion, setAvisoDesconexion] = useState<string | null>(null);
   // 2.3 — id del número PREVERIFICADO asignado a esta org (si la marca lo tiene activo). Si llega,
   // se pasa en setup.preVerifiedPhone para saltar el SMS en el flujo de número nuevo.
@@ -120,6 +123,7 @@ export default function Canales() {
     try {
       const r = await api<{ pages: PaginaMeta[] } | PaginaMeta[]>("/integrations/meta-crm/pages");
       const lista = Array.isArray(r) ? r : (r.pages ?? []);
+      setCantidadDePaginas(lista.length);
       if (lista.length === 1) {
         await conectarPagina(lista[0].id);
         return;
@@ -147,14 +151,24 @@ export default function Canales() {
     }
   }
 
-  /** Abre el diálogo de Meta pidiendo SOLO los permisos de mensajería, y vuelve acá. */
+  /**
+   * Abre el diálogo de Meta pidiendo SOLO los permisos de mensajería, y vuelve acá. El nonce que
+   * devuelve la API queda en ESTA pestaña: sin él, la vuelta no se puede completar (`/oauth/meta`).
+   * Mientras se pide la URL —y hasta que el navegador se va— los dos botones quedan deshabilitados:
+   * un doble clic abría dos viajes a Meta y el primero terminaba «vencido».
+   */
   async function conectarRed(red: "Instagram" | "Messenger") {
+    if (conectando) return;
+    setConectando(true);
     setErrorPagina(null);
+    setMetaRetorno(null);
     try {
-      const r = await api<{ url: string }>("/integrations/meta-crm/oauth/authorize?purpose=messaging&return=/canales");
+      const r = await api<{ url: string; nonce?: string }>("/integrations/meta-crm/oauth/authorize?purpose=messaging&return=/canales");
+      if (r.nonce) guardarNonceMeta(r.nonce);
       window.location.href = r.url;
     } catch {
       setErrorPagina(`No pudimos abrir la conexión con Meta para ${red}. Reintenta en un momento.`);
+      setConectando(false);
     }
   }
 
@@ -217,7 +231,7 @@ export default function Canales() {
             {desc} {requisito}
           </p>
         </div>
-        <button onClick={() => void conectarRed(label)} data-accion={`conectar-${accion}`} className="btn-accent" style={{ border: "none", cursor: "pointer", fontSize: 12.5, padding: "7px 13px", whiteSpace: "nowrap" }}>
+        <button onClick={() => void conectarRed(label)} disabled={conectando} aria-busy={conectando} data-accion={`conectar-${accion}`} className="btn-accent" style={{ border: "none", cursor: conectando ? "wait" : "pointer", opacity: conectando ? 0.6 : 1, fontSize: 12.5, padding: "7px 13px", whiteSpace: "nowrap" }}>
           Conectar {label}
         </button>
       </div>
@@ -609,14 +623,11 @@ export default function Canales() {
         ) : null}
 
         {/* ---------- Instagram + Messenger (C2) ---------- */}
-        {metaRetorno === "permisos" ? (
-          <div className="card" style={{ padding: 14, marginBottom: 12, fontSize: 13.5, lineHeight: 1.5 }}>
-            Faltaron permisos en la ventana de Meta. Vuelve a intentarlo y acepta los de <b>mensajes</b>: sin ellos no podemos recibir tus DM.
-          </div>
-        ) : null}
-        {metaRetorno === "error" ? (
-          <div className="card" style={{ padding: 14, marginBottom: 12, fontSize: 13.5, lineHeight: 1.5 }}>
-            No pudimos completar la conexión con Meta. Reintenta; si vuelve a fallar, pídele ayuda al asistente.
+        {/* Toda vuelta de Meta tiene su frase: antes, cancelar (`denied`), volver vencido (`invalid`) o
+            volver bien pero sin páginas no mostraba NADA y el cliente no sabía qué había pasado. */}
+        {mensajeDeVueltaMeta(metaRetorno, cantidadDePaginas) ? (
+          <div className="card" role="status" style={{ padding: 14, marginBottom: 12, fontSize: 13.5, lineHeight: 1.5 }}>
+            {mensajeDeVueltaMeta(metaRetorno, cantidadDePaginas)}
           </div>
         ) : null}
         {errorPagina ? (

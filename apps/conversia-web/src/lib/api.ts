@@ -204,6 +204,8 @@ async function tryRefresh(): Promise<boolean> {
  * registro, Canales y Recuperar. Se traduce en UN lugar.
  */
 export const SIN_CONEXION = "Sin conexión. Revisa tu internet e intenta de nuevo.";
+/** El servidor (o el proxy de delante) respondió algo que no es JSON: típicamente una página 502. */
+export const SERVIDOR_NO_RESPONDIO = "El servidor no respondió. Intenta de nuevo en un momento.";
 /** El 413 lo corta el parser antes de llegar al controlador: no trae mensaje propio. */
 export const ARCHIVO_DEMASIADO_GRANDE = "El archivo es demasiado grande (máximo 5 MB).";
 
@@ -253,7 +255,9 @@ export async function api<T>(path: string, init?: RequestInit, _retried = false)
   }
 
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { message?: string; code?: unknown };
+    // Un proxy caído responde HTML («502 Bad Gateway»), no JSON: sin mensaje del servidor, se dice
+    // algo que el cliente entienda en vez de «Error 502».
+    const body = (await res.json().catch(() => ({ message: res.status >= 500 ? SERVIDOR_NO_RESPONDIO : undefined }))) as { message?: string; code?: unknown };
     // Adjunta el código HTTP al error → la UI puede distinguir 404/403 (p. ej. ocultar la
     // burbuja del asistente en una cuenta que no es de la marca) de un fallo transitorio.
     // Y el `code` de negocio cuando la API lo manda (p. ej. `charging_not_configured`), para

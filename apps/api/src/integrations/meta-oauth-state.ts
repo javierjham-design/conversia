@@ -29,6 +29,14 @@ export interface EstadoOAuth {
   purpose: PropositoOAuth;
   /** Ruta relativa del panel a la que volver (por ejemplo `/canales`). */
   retorno: string;
+  /**
+   * sha256 del NONCE de un solo uso (prelanzamiento, 12-dic-2026). El nonce lo guarda SOLO el
+   * navegador que pidió la autorización; sin él, completar la conexión es imposible aunque se
+   * tenga el `state` firmado (ver `oauth-nonce.ts`).
+   */
+  n?: string;
+  /** Marca de la organización: decide a qué panel se vuelve, aun con un `state` vencido. */
+  brand?: string;
 }
 
 /**
@@ -52,7 +60,7 @@ export function rutaDeRetornoValida(valor: unknown): string | null {
 const firma = (cuerpo: string, secreto: string): string => createHmac("sha256", secreto).update(cuerpo).digest("hex");
 
 export function firmarEstado(e: EstadoOAuth, secreto: string, ts = Math.floor(Date.now() / 1000)): string {
-  const cuerpo = JSON.stringify({ o: e.orgId, p: e.purpose, r: e.retorno, t: ts });
+  const cuerpo = JSON.stringify({ o: e.orgId, p: e.purpose, r: e.retorno, t: ts, ...(e.n ? { n: e.n } : {}), ...(e.brand ? { b: e.brand } : {}) });
   const b64 = Buffer.from(cuerpo).toString("base64url");
   return `${b64}.${firma(b64, secreto)}`;
 }
@@ -71,13 +79,19 @@ export function verificarEstado(state: string, secreto: string, ahoraMs = Date.n
     if (esperada.length !== sig.length) return null;
     if (!timingSafeEqual(Buffer.from(esperada), Buffer.from(sig))) return null;
     try {
-      const d = JSON.parse(Buffer.from(b64, "base64url").toString("utf8")) as { o?: string; p?: string; r?: string; t?: number };
+      const d = JSON.parse(Buffer.from(b64, "base64url").toString("utf8")) as { o?: string; p?: string; r?: string; t?: number; n?: string; b?: string };
       if (!d.o || !d.t) return null;
       if (Math.abs(ahoraMs / 1000 - d.t) > VIGENCIA_SEGUNDOS) return null;
       const retorno = rutaDeRetornoValida(d.r);
       // La ruta se vuelve a validar al ABRIR el estado, no solo al firmarlo: si alguna vez
       // se firmara algo que no debía, acá se corta igual.
-      return { orgId: d.o, purpose: d.p === "messaging" ? "messaging" : "leads", retorno: retorno ?? "" };
+      return {
+        orgId: d.o,
+        purpose: d.p === "messaging" ? "messaging" : "leads",
+        retorno: retorno ?? "",
+        ...(typeof d.n === "string" && /^[0-9a-f]{64}$/.test(d.n) ? { n: d.n } : {}),
+        ...(d.b === "conversia" || d.b === "tubot" ? { brand: d.b } : {}),
+      };
     } catch {
       return null;
     }
@@ -99,6 +113,20 @@ export function verificarEstado(state: string, secreto: string, ahoraMs = Date.n
  * A dónde mandar al cliente de vuelta. `base` es el sitio de SU marca (`brandOf(org).webUrl`):
  * antes esto era siempre `WEB_URL`, o sea el panel de TuBot, incluso para una org de Conversia.
  */
+/**
+ * La marca que dice el `state` SIN verificar la firma. Solo sirve para elegir a cuál de NUESTROS
+ * dos paneles volver cuando el `state` venció o fue manipulado (no hay organización en la que
+ * confiar): el destino nunca sale de la lista de sitios de la plataforma. `null` si no se lee.
+ */
+export function marcaSinVerificar(state: string): "conversia" | "tubot" | null {
+  try {
+    const d = JSON.parse(Buffer.from(String(state).split(".")[0] ?? "", "base64url").toString("utf8")) as { b?: unknown };
+    return d.b === "conversia" || d.b === "tubot" ? d.b : null;
+  } catch {
+    return null;
+  }
+}
+
 export function urlDeVuelta(base: string, retorno: string, resultado: "ok" | "permisos" | "error" | "invalid" | "denied"): string {
   const sitio = base.replace(/\/+$/, "");
   const ruta = rutaDeRetornoValida(retorno) ?? "/integrations/meta-crm";
