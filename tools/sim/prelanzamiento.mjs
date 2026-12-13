@@ -712,8 +712,105 @@ async function e3() {
   writeFileSync(join(OUT_DIR, "prelanzamiento-e3.json"), JSON.stringify({ base, despues, nuevasR, nuevasO, pageOk, enviadas, tokenPorIg }, null, 1));
 }
 
+// ═════════════════════════ E2 — una página, una organización ═════════════════════════
+function dmMessenger(pageId, psid, texto) {
+  return {
+    object: "page",
+    entry: [{ id: pageId, time: Date.now(), messaging: [{ sender: { id: psid }, recipient: { id: pageId }, timestamp: Date.now(), message: { mid: `mid.pre.${Date.now()}.${Math.random().toString(36).slice(2, 10)}`, text: texto } }] }],
+  };
+}
+/** Corre el script de duplicados DENTRO del contenedor de la API (ahí están Prisma y el script). */
+function scriptDuplicados() {
+  if (EN_RED) throw new Error("e2 corre desde el host (necesita docker exec): node tools/sim/prelanzamiento.mjs e2");
+  try {
+    const out = execFileSync("docker", ["exec", "conversia-sim-api", "sh", "-c", 'cd /app/packages/database && DATABASE_URL="$DIRECT_DATABASE_URL" node scripts/meta-assets-duplicados.mjs'], { encoding: "utf8" });
+    return { codigo: 0, out };
+  } catch (e) {
+    return { codigo: e.status ?? 1, out: String(e.stdout ?? "") + String(e.stderr ?? "") };
+  }
+}
+const DEF_INDICE = `CREATE UNIQUE INDEX "meta_assets_pagina_unica" ON "meta_assets" ("kind", "external_id") WHERE "kind" IN ('page', 'instagram') AND "enabled" = true;`;
+
+/**
+ * Dos orgs piden la MISMA página a la vez (10 intentos cada una, en paralelo): termina en UNA, la
+ * otra recibe 409 en todos, y el índice impide una segunda fila. 200 DMs de esa página → todos en
+ * la ganadora. Y el script de duplicados: con 3 sembrados (índice quitado a propósito) los lista y
+ * sale con 2; limpio, 0 duplicados y sale con 0.
+ */
+async function e2() {
+  console.log("\n== E2 — una página de Facebook no puede quedar en dos organizaciones ==");
+  const N_INTENTOS = Number(process.env.E2_INTENTOS ?? 10);
+  const N_DM = Number(process.env.E2_DMS ?? 200);
+  await mockGraph("/__reiniciar", {});
+  const stamp = Date.now().toString(36);
+  const pageId = `6${String(Date.now()).slice(-8)}`;
+  const A = await crearOrg(`e2-${stamp}-a`, "barberia");
+  const B = await crearOrg(`e2-${stamp}-b`, "barberia");
+  for (const o of [A, B]) {
+    const t = await http("POST", "/integrations/meta-crm/token/connect", { token: o.token, body: { accessToken: `tok-pre-${o.slug}-abcdefghijklmnop` } });
+    if (t.status >= 300) throw new Error(`${o.slug}: token/connect → ${t.status}`);
+  }
+  const intentos = [];
+  for (let k = 0; k < N_INTENTOS; k++) intentos.push(A, B);
+  const res = await Promise.all(intentos.map((o) => http("POST", `/integrations/meta-crm/pages/${pageId}/connect`, { token: o.token, body: { purpose: "messaging" } }).then((r) => ({ org: o.slug, status: r.status, msg: r.data?.message }))));
+  const porOrg = (o) => res.filter((r) => r.org === o.slug).map((r) => r.status);
+  const estA = porOrg(A);
+  const estB = porOrg(B);
+  console.log(`  A: ${JSON.stringify(estA)} · B: ${JSON.stringify(estB)}`);
+  const filas = psqlFilas(`SELECT organization_id, count(*) FROM meta_assets WHERE kind='page' AND external_id=${sqlStr(pageId)} AND enabled GROUP BY organization_id;`);
+  const ganadora = filas.length === 1 ? (filas[0][0] === A.orgId ? A : B) : null;
+  const perdedora = ganadora === A ? B : A;
+  const todos2xx = (l) => l.every((s) => s >= 200 && s < 300);
+  const todos409 = (l) => l.every((s) => s === 409);
+  CHECK(
+    ganadora && Number(filas[0][1]) === 1 && todos2xx(porOrg(ganadora)) && todos409(porOrg(perdedora)),
+    "CRITICO",
+    "e2-una-sola-org-con-la-pagina",
+    `filas habilitadas ${JSON.stringify(filas)} · ganadora ${ganadora?.slug ?? "ninguna"} · A ${JSON.stringify(estA)} · B ${JSON.stringify(estB)}`,
+    "1 fila, la ganadora todo 2xx y la otra 409 en TODOS sus intentos",
+  );
+  const msg409 = res.find((r) => r.status === 409)?.msg ?? "";
+  CHECK(msg409.startsWith("Esta página ya está conectada a otra cuenta."), "ALTO", "e2-mensaje-409", msg409.slice(0, 90), "Esta página ya está conectada a otra cuenta. …");
+  if (ganadora) {
+    const canalesDup = psqlNum(`SELECT count(*) FROM (SELECT type FROM channel_connections WHERE organization_id=${sqlStr(ganadora.orgId)} AND type IN ('MESSENGER','INSTAGRAM') AND config->>'pageId'=${sqlStr(pageId)} GROUP BY type HAVING count(*) > 1) d;`);
+    CHECK(canalesDup === 0, "ALTO", "e2-sin-canales-duplicados", `${canalesDup} tipos de canal duplicados en la ganadora tras ${N_INTENTOS} conexiones simultáneas`, "0");
+    const canalesPerdedora = psqlNum(`SELECT count(*) FROM channel_connections WHERE organization_id=${sqlStr(perdedora.orgId)} AND type IN ('MESSENGER','INSTAGRAM');`);
+    CHECK(canalesPerdedora === 0, "ALTO", "e2-perdedora-sin-canales", `${canalesPerdedora} canales en la organización que recibió 409`, "0");
+  }
+
+  // 200 DMs de esa página: todos a la ganadora.
+  const envios = Array.from({ length: N_DM }, (_, c) => `psid-e2-${stamp}-${c}`);
+  const est = await enParalelo(envios, 20, (psid) => webhookMetaCrm(dmMessenger(pageId, psid, "Hola, ¿precios?")));
+  console.log(`  ${est.filter((s) => s >= 200 && s < 300).length}/${N_DM} DMs de Messenger aceptados`);
+  await esperarQuieto(`SELECT count(*) FROM conversations WHERE organization_id IN ${sqlIn([A.orgId, B.orgId])};`, { etiqueta: "conversaciones e2", estable: 5 });
+  const enGanadora = ganadora ? psqlNum(`SELECT count(*) FROM conversations WHERE organization_id=${sqlStr(ganadora.orgId)};`) : -1;
+  const enPerdedora = psqlNum(`SELECT count(*) FROM conversations WHERE organization_id=${sqlStr((perdedora ?? B).orgId)};`);
+  CHECK(enGanadora === N_DM && enPerdedora === 0, "CRITICO", "e2-dms-solo-en-la-ganadora", `${enGanadora} conversaciones en la ganadora · ${enPerdedora} en la otra`, `${N_DM} y 0`);
+
+  // El script de duplicados: con 3 sembrados → los lista y sale con 2; limpio → 0 y sale con 0.
+  const conexion = psql(`SELECT id FROM meta_business_connections WHERE organization_id=${sqlStr(ganadora?.orgId ?? A.orgId)} LIMIT 1;`);
+  psql(`DROP INDEX IF EXISTS "meta_assets_pagina_unica";`);
+  try {
+    for (let d = 1; d <= 3; d++) {
+      for (const o of [A, B]) {
+        psql(`INSERT INTO meta_assets (id, organization_id, connection_id, kind, external_id, name, enabled, meta, created_at) VALUES (${sqlStr(`dup-${stamp}-${d}-${o.slug}`)}, ${sqlStr(o.orgId)}, ${sqlStr(conexion)}, 'page', ${sqlStr(`dup-${stamp}-${d}`)}, 'Duplicada', true, '{}', now());`);
+      }
+    }
+    const conDup = scriptDuplicados();
+    const listados = (conDup.out.match(new RegExp(`page dup-${stamp}-\\d`, "g")) ?? []).length;
+    CHECK(conDup.codigo === 2 && listados === 3, "ALTO", "e2-script-lista-duplicados", `exit ${conDup.codigo} · ${listados} duplicados sembrados listados`, "exit 2 y los 3 listados");
+  } finally {
+    psql(`DELETE FROM meta_assets WHERE id LIKE ${sqlStr(`dup-${stamp}-%`)};`);
+    psql(DEF_INDICE);
+  }
+  const limpio = scriptDuplicados();
+  CHECK(limpio.codigo === 0 && /0 duplicados/.test(limpio.out), "ALTO", "e2-script-base-limpia", `exit ${limpio.codigo} · ${limpio.out.trim().split("\n").pop()}`, "exit 0 y «0 duplicados»");
+  const indice = psqlNum(`SELECT count(*) FROM pg_indexes WHERE indexname='meta_assets_pagina_unica';`);
+  CHECK(indice === 1, "CRITICO", "e2-indice-restaurado", `${indice} índice meta_assets_pagina_unica`, "1");
+}
+
 // ═════════════════════════ main ═════════════════════════
-const OLAS = { e1, e7, e6, e3 };
+const OLAS = { e1, e7, e6, e3, e2 };
 const pedido = process.argv[2] ?? "all";
 const aCorrer = pedido === "all" ? Object.keys(OLAS) : pedido.split(",");
 for (const o of aCorrer) if (!OLAS[o]) {

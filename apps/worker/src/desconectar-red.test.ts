@@ -9,7 +9,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * cuenta IG—, así que cada respuesta pedía el token de página a `/{igId}` y fallaba.
  */
 const estado = {
-  activos: [] as Array<{ kind: string; externalId: string; enabled: boolean; organizationId: string; name: string | null; meta: unknown; createdAt: Date }>,
+  activos: [] as Array<{ id?: string; kind: string; externalId: string; enabled: boolean; organizationId: string; name: string | null; meta: unknown; createdAt: Date }>,
+  eventos: [] as Array<Record<string, unknown>>,
   canales: [] as Array<Record<string, unknown>>,
   canalesCreados: [] as Array<Record<string, unknown>>,
   canalActualizado: [] as Array<Record<string, unknown>>,
@@ -18,6 +19,7 @@ const estado = {
 };
 
 const tx: any = {
+  integrationEvent: { create: async ({ data }: any) => void estado.eventos.push(data) },
   message: {
     findUnique: async () => null,
     findFirst: async () => ({ createdAt: new Date() }),
@@ -47,8 +49,8 @@ const tx: any = {
 vi.mock("@conversia/database", () => ({
   getAdminPrisma: () => ({
     metaAsset: {
-      findFirst: async ({ where }: any) =>
-        estado.activos.find((a) => a.kind === where.kind && a.externalId === where.externalId && (where.enabled === undefined || a.enabled === where.enabled)) ?? null,
+      findMany: async ({ where }: any) =>
+        estado.activos.filter((a) => a.kind === where.kind && a.externalId === where.externalId && (where.enabled === undefined || a.enabled === where.enabled)),
     },
   }),
   withTenant: async (_o: string, fn: (t: unknown) => unknown) => fn(tx),
@@ -60,7 +62,7 @@ vi.mock("./platform-events", () => ({ emitPlatformEvent: async () => undefined }
 vi.mock("./notifications/human-message", () => ({ notifyHumanAttendedMessage: async () => undefined }));
 vi.mock("./agent-turn", () => ({ runAgentTurn: async () => undefined }));
 
-import { canalParaActivo, processMessagingEvent } from "./messaging-inbound";
+import { canalParaActivo, elegirActivo, processMessagingEvent } from "./messaging-inbound";
 import { enviarPorPagina, messagingChannelInfo } from "./messaging-send";
 
 const dm = (platform: "instagram" | "messenger", channelExternalId: string) => ({
@@ -81,6 +83,7 @@ beforeEach(() => {
   estado.canalActualizado = [];
   estado.excepciones = [];
   estado.mensajes = [];
+  estado.eventos = [];
 });
 
 describe("ingesta de DMs", () => {
@@ -131,5 +134,37 @@ describe("envío de Instagram", () => {
     expect(estado.canalActualizado).toEqual([{ status: "error" }]);
     expect(estado.excepciones[0]).toMatchObject({ type: "instagram_sin_pagina", dedupeKey: "ch-ig" });
     expect(estado.mensajes.at(-1)).toMatchObject({ update: { status: "FAILED", error: expect.stringMatching(/reconéctalo desde Canales/) } });
+  });
+});
+
+/**
+ * UNA PÁGINA EN DOS ORGANIZACIONES (etapa 2). El índice único ya no lo deja, pero si pasara, el
+ * DM no se manda a la organización que la base devuelva primero.
+ */
+describe("dos activos habilitados con el mismo id", () => {
+  const viejo = new Date("2026-11-01T00:00:00Z");
+  const nuevo = new Date("2026-12-01T00:00:00Z");
+
+  it("elegirActivo: gana el más reciente y avisa que hay duplicado", () => {
+    expect(elegirActivo([{ id: "a", createdAt: viejo }, { id: "b", createdAt: nuevo }])).toEqual({ activo: { id: "b", createdAt: nuevo }, duplicado: true });
+    expect(elegirActivo([{ id: "a", createdAt: viejo }])).toEqual({ activo: { id: "a", createdAt: viejo }, duplicado: false });
+    expect(elegirActivo([])).toEqual({ activo: null, duplicado: false });
+  });
+
+  it("el DM va a la organización más reciente, con excepción CRÍTICA y el activo usado anotado", async () => {
+    estado.activos = [
+      { id: "asset-viejo", kind: "page", externalId: "777", enabled: true, organizationId: "org-vieja", name: "Página", meta: {}, createdAt: viejo },
+      { id: "asset-nuevo", kind: "page", externalId: "777", enabled: true, organizationId: "org-nueva", name: "Página", meta: {}, createdAt: nuevo },
+    ];
+    await processMessagingEvent(dm("messenger", "777"));
+    expect(estado.excepciones).toEqual([expect.objectContaining({ type: "activo_meta_duplicado", severity: "critical", organizationId: "org-nueva" })]);
+    expect(estado.eventos).toEqual([expect.objectContaining({ organizationId: "org-nueva", type: "message.duplicate_asset", payload: expect.objectContaining({ metaAssetId: "asset-nuevo" }) })]);
+    expect(estado.canalesCreados[0]).toMatchObject({ organizationId: "org-nueva" });
+  });
+
+  it("con UN solo activo habilitado no hay excepción", async () => {
+    estado.activos = [{ id: "a1", kind: "page", externalId: "777", enabled: true, organizationId: "org1", name: "Página", meta: {}, createdAt: nuevo }];
+    await processMessagingEvent(dm("messenger", "777"));
+    expect(estado.excepciones).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 import { fetchGraphWithProof, getEnv } from "@conversia/config";
 import { mapMessagingAttachmentType } from "./message-type";
-import { getAdminPrisma, withTenant } from "@conversia/database";
+import { getAdminPrisma, raiseException, withTenant } from "@conversia/database";
 import type { MessagingEvent } from "./messaging-events";
 import { emitPlatformEvent } from "./platform-events";
 import { notifyHumanAttendedMessage } from "./notifications/human-message";
@@ -19,9 +19,48 @@ import { estadoAlRecibir } from "./canal-atiende";
 const CONVERSATION_REOPEN_WINDOW_DAYS = 45;
 
 export interface ActivoDeMensajeria {
+  id: string;
   organizationId: string;
   name: string | null;
   meta: unknown;
+}
+
+/**
+ * Entre varios activos habilitados con el mismo id, cuál manda. PURA.
+ *
+ * Desde la etapa 2 el índice único `meta_assets_pagina_unica` no deja que haya dos, pero si por
+ * cualquier motivo los hubiera (una fila escrita a mano, el índice borrado), NO se elige al azar
+ * —antes `findFirst` sin orden mandaba los DMs a la organización que la base devolviera primero—:
+ * gana el más reciente y el caller levanta la excepción crítica.
+ */
+export function elegirActivo<T extends { createdAt: Date }>(activos: T[]): { activo: T | null; duplicado: boolean } {
+  if (activos.length === 0) return { activo: null, duplicado: false };
+  const orden = [...activos].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  return { activo: orden[0]!, duplicado: activos.length > 1 };
+}
+
+/** Dos activos habilitados con el mismo id: excepción crítica y rastro de cuál se usó. Best-effort. */
+async function avisarActivoDuplicado(e: MessagingEvent, usado: ActivoDeMensajeria, total: number): Promise<void> {
+  await raiseException(getAdminPrisma(), {
+    organizationId: usado.organizationId,
+    type: "activo_meta_duplicado",
+    severity: "critical",
+    title: `La ${e.platform === "messenger" ? "página" : "cuenta de Instagram"} ${e.channelExternalId} está habilitada en ${total} organizaciones`,
+    detail: `Los mensajes se están enviando a la organización con la conexión más reciente (activo ${usado.id}). Hay que dejarla habilitada en una sola.`,
+    dedupeKey: `${e.platform}:${e.channelExternalId}`,
+  }).catch(() => undefined);
+  await withTenant(usado.organizationId, (tx) =>
+    tx.integrationEvent.create({
+      data: {
+        organizationId: usado.organizationId,
+        provider: "meta_crm",
+        type: "message.duplicate_asset",
+        status: "warning",
+        message: `Mensaje enrutado a esta organización entre ${total} con el mismo activo (se usó el más reciente).`,
+        payload: { metaAssetId: usado.id, externalId: e.channelExternalId, externalMessageId: e.externalId } as object,
+      },
+    }),
+  ).catch(() => undefined);
 }
 
 /**
@@ -31,14 +70,19 @@ export interface ActivoDeMensajeria {
  */
 async function resolveMessagingTenant(e: MessagingEvent): Promise<ActivoDeMensajeria | null> {
   const prisma = getAdminPrisma();
-  const kind = e.platform === "messenger" ? "page" : "instagram";
-  const asset = await prisma.metaAsset.findFirst({ where: { kind, externalId: e.channelExternalId, enabled: true }, orderBy: { createdAt: "desc" } });
+  const buscar = async (kind: string) => {
+    const filas = await prisma.metaAsset.findMany({
+      where: { kind, externalId: e.channelExternalId, enabled: true },
+      select: { id: true, organizationId: true, name: true, meta: true, createdAt: true },
+    });
+    const { activo, duplicado } = elegirActivo(filas);
+    if (activo && duplicado) await avisarActivoDuplicado(e, activo, filas.length);
+    return activo;
+  };
+  const asset = await buscar(e.platform === "messenger" ? "page" : "instagram");
   if (asset) return asset;
   // Fallback IG: si la cuenta IG no está registrada aún, intenta por página.
-  if (e.platform === "instagram") {
-    const byPage = await prisma.metaAsset.findFirst({ where: { kind: "page", externalId: e.channelExternalId, enabled: true }, orderBy: { createdAt: "desc" } });
-    if (byPage) return byPage;
-  }
+  if (e.platform === "instagram") return buscar("page");
   return null;
 }
 
