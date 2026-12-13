@@ -81,6 +81,23 @@ evita canales duplicados). El worker, si igual hubiera dos activos, no elige al 
 reciente, levanta `activo_meta_duplicado` (crítica) y anota qué activo usó. Antes de migrar se corrió
 `meta-assets-duplicados.mjs` en producción (solo lectura): 5 activos habilitados, 0 duplicados.
 
+**Etapa 4 — el OAuth de Meta queda ligado al navegador que lo pidió.** El `state` firmado decía de qué
+organización era, pero cualquiera que lo tuviera podía completar la autorización. Ahora `authorize`
+genera un nonce de un solo uso (en Redis 10 min, con su hash dentro del `state`) que recibe SOLO el
+panel que lo pidió; el callback público ya no canjea el código: verifica el `state` y manda al cliente
+a `/oauth/meta` de SU panel, que termina con `POST /integrations/meta-crm/oauth/finish` usando su sesión
+y el nonce. El servidor exige hash, clave viva, misma organización y mismo usuario, y borra la clave
+(GETDEL) antes de canjear. Se apartó del documento en un punto: no usa cookie, porque el panel y la
+API son sitios distintos y una cookie de terceros la bloquean Safari (todos los iPhone), Firefox e
+incógnito. La vuelta va SIEMPRE al panel de la marca (un `state` inválido cae en Conversia, no en
+TuBot); `/canales` explica `denied`, `invalid` y «Meta no nos entregó ninguna página»; el botón de
+conectar se deshabilita mientras se va a Meta; y un 502 con HTML se lee «El servidor no respondió».
+El panel de TuBot completa el mismo flujo con su propia `/oauth/meta`. La ola e4 destapó dos cosas:
+el cliente de Redis copiado de otro almacén (`lazyConnect` + cola apagada) rechazaba lo que llegaba
+mientras conectaba —la primera conexión tras cada reinicio habría terminado «inválida»—, y
+`authorize` consultaba la marca en el pool admin (3 conexiones) en cada pedido; ahora Redis conecta al
+crearse, un nonce que no se guardó responde «reintenta», y la marca se cachea.
+
 ## 2026-08-26 — Diseño etapa 2 (carácter y espacio) — EN CURSO
 
 Segunda etapa de diseño: la plataforma ya estaba ordenada (etapa 1); ahora se le

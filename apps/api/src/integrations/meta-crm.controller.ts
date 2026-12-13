@@ -1,13 +1,14 @@
-import { BadRequestException, Body, ConflictException, Controller, Get, Param, Post, Query, Res } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, Get, Param, Post, Query, Res, ServiceUnavailableException } from "@nestjs/common";
 import type { Response } from "express";
 import { z } from "zod";
-import { brandOf, fetchGraphWithProof, getEnv } from "@conversia/config";
+import { brandOf, fetchGraphWithProof, getEnv, graphUrl } from "@conversia/config";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
 import { decryptSecret, encryptSecret } from "../common/crypto";
 import { requirePermission } from "../tenancy/permissions";
 import { signState, verifyState } from "./oauth.controller";
-import { firmarEstado, rutaDeRetornoValida, urlDeVuelta, verificarEstado, type PropositoOAuth } from "./meta-oauth-state";
+import { firmarEstado, marcaSinVerificar, rutaDeRetornoValida, urlDeVuelta, verificarEstado, type PropositoOAuth } from "./meta-oauth-state";
+import { hashDelNonce, motivoDeRechazo, noncesOAuth, nuevoNonce } from "./oauth-nonce";
 import { assignPublishedAgentToChannelsSafe } from "../agents/assign-agent-to-channels";
 import { MENSAJE_PAGINA_TOMADA, duenoAjenoDeLaPagina, esChoqueDeUnicidad, registrarConflicto } from "./propiedad-pagina";
 
@@ -98,7 +99,7 @@ export class MetaCrmController {
    * relativa FIRMADA dentro del `state` (ver meta-oauth-state.ts).
    */
   @Get("oauth/authorize")
-  oauthAuthorize(@Query("purpose") purpose?: string, @Query("return") retorno?: string) {
+  async oauthAuthorize(@Query("purpose") purpose?: string, @Query("return") retorno?: string) {
     const ctx = requirePermission("integrations:write");
     const env = getEnv();
     if (!env.META_CRM_APP_ID) {
@@ -108,10 +109,20 @@ export class MetaCrmController {
     // Una ruta que no pase la validación NO es un error que mostrarle al cliente: se vuelve
     // al destino de siempre. Lo que no puede pasar es que viaje tal cual.
     const rutaRetorno = rutaDeRetornoValida(retorno) ?? "";
+    // Nonce de un solo uso ligado a ESTE navegador y a ESTE usuario (ver `oauth-nonce.ts`): solo
+    // el panel que lo pidió lo recibe; en el `state` viaja su hash.
+    const brand = await marcaDeLaOrg(this.prisma, ctx.organizationId);
+    const nonce = nuevoNonce();
+    const n = hashDelNonce(nonce);
+    try {
+      await noncesOAuth.guardar(n, { orgId: ctx.organizationId, userId: ctx.userId, brand });
+    } catch {
+      throw new ServiceUnavailableException("No pudimos iniciar la conexión con Meta. Reintenta en un momento.");
+    }
     const params = new URLSearchParams({
       client_id: env.META_CRM_APP_ID,
       redirect_uri: `${env.API_URL}/public/oauth/meta-crm/callback`,
-      state: firmarEstado({ orgId: ctx.organizationId, purpose: proposito, retorno: rutaRetorno }, env.JWT_SECRET),
+      state: firmarEstado({ orgId: ctx.organizationId, purpose: proposito, retorno: rutaRetorno, n, brand }, env.JWT_SECRET),
       response_type: "code",
     });
     // Con configuración de Login for Business, los scopes los define la config.
@@ -119,7 +130,43 @@ export class MetaCrmController {
     if (configId) params.set("config_id", configId);
     else if (proposito === "messaging") params.set("scope", MESSAGING_SCOPES.join(","));
     else params.set("scope", [...REQUIRED_SCOPES, ...RECOMMENDED_SCOPES, "pages_messaging", "instagram_basic", "instagram_manage_messages"].join(","));
-    return { url: `https://www.facebook.com/${env.META_GRAPH_VERSION}/dialog/oauth?${params.toString()}`, purpose: proposito };
+    return { url: `https://www.facebook.com/${env.META_GRAPH_VERSION}/dialog/oauth?${params.toString()}`, purpose: proposito, nonce };
+  }
+
+  /**
+   * Termina la conexión de «Conectar con Meta» (prelanzamiento, 12-dic-2026). Lo llama el panel al
+   * volver de Meta, con la sesión del usuario y el nonce que solo ese navegador tiene. El código se
+   * canjea ACÁ, no en el callback público: así una autorización que completó otra persona no puede
+   * terminar guardada en esta organización. Nunca devuelve el error crudo de Meta: un resultado que
+   * el panel traduce.
+   */
+  @Post("oauth/finish")
+  async oauthFinish(@Body() body: unknown): Promise<{ resultado: "ok" | "permisos" | "error" | "invalid"; retorno: string | null }> {
+    const ctx = requirePermission("integrations:write");
+    const parsed = z
+      .object({ code: z.string().trim().min(1).max(2000), state: z.string().trim().min(10).max(4000), nonce: z.string().trim().min(20).max(200) })
+      .safeParse(body);
+    if (!parsed.success) return { resultado: "invalid", retorno: null };
+    const estado = verificarEstado(parsed.data.state, getEnv().JWT_SECRET);
+    const retorno = estado?.retorno || null;
+    if (!estado?.n) return { resultado: "invalid", retorno };
+    // La clave se consume SOLO si el nonce calza con el `state`: un nonce cualquiera no puede gastar
+    // la vuelta de otro. Una vez consumida, repetir la misma vuelta ya no sirve.
+    const clave = hashDelNonce(parsed.data.nonce) === estado.n ? await noncesOAuth.tomar(estado.n) : null;
+    const motivo = motivoDeRechazo({
+      hashDelState: estado.n,
+      nonce: parsed.data.nonce,
+      clave,
+      orgDelState: estado.orgId,
+      orgDeLaSesion: ctx.organizationId,
+      userDeLaSesion: ctx.userId,
+    });
+    if (motivo) {
+      console.warn(`✖ OAuth Meta CRM rechazado (org ${ctx.organizationId}): ${motivo}`);
+      return { resultado: "invalid", retorno };
+    }
+    const resultado = await completarOAuthMetaCrm(this.prisma, ctx.organizationId, parsed.data.code, estado.purpose);
+    return { resultado, retorno };
   }
 
   /** Valida un token contra Graph SIN guardarlo (dry-run con scopes de leads). */
@@ -662,77 +709,104 @@ export class MetaCrmController {
  */
 @Controller("public/oauth/meta-crm")
 export class MetaCrmOauthCallbackController {
-  constructor(private prisma: PrismaService) {}
-
-  private async graph(path: string, token: string): Promise<any> {
-    const v = getEnv().META_GRAPH_VERSION;
-    const res = await fetchGraphWithProof(
-      `https://graph.facebook.com/${v}/${path}${path.includes("?") ? "&" : "?"}access_token=${encodeURIComponent(token)}`,
-      token,
-    );
-    const json: any = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json?.error?.message ?? `Graph ${res.status}`);
-    return json;
-  }
-
+  /**
+   * Vuelta de Meta. NO canjea el código: verifica el `state` y manda al cliente a SU panel, que
+   * termina la conexión con su sesión y el nonce que solo ese navegador tiene (`POST oauth/finish`).
+   * Así, la vuelta de una autorización que completó otra persona no llega a ninguna parte.
+   *
+   * Vuelve SIEMPRE al panel de la marca. Con un `state` vencido o manipulado no hay organización en
+   * la que confiar: se usa la marca que diga el `state` sin verificar —solo elige entre NUESTROS
+   * paneles— y, si no dice, Conversia, que es la marca con autoservicio. Antes caía a `WEB_URL`, el
+   * panel de TuBot, también para un cliente de Conversia.
+   */
   @Get("callback")
   async callback(@Query("code") code: string | undefined, @Query("state") state: string | undefined, @Res() res: Response) {
     const env = getEnv();
-    /** Destino de siempre: el panel de TuBot, con los parámetros que ese panel ya lee. */
-    const back = (q: string) => res.redirect(`${env.WEB_URL}/integrations/meta-crm?${q}`);
     const estado = verificarEstado(state ?? "", env.JWT_SECRET);
-    const orgId = estado?.orgId ?? null;
-    // C1 — con `retorno` el viaje empezó en el panel de SU marca (p. ej. Conversia → /canales):
-    // volver a `WEB_URL` lo dejaría en el panel equivocado. Sin `retorno`, todo sigue igual.
-    const volver = async (resultado: "ok" | "permisos" | "error" | "invalid" | "denied", viejo: string) => {
-      if (!estado?.retorno || !orgId) return back(viejo);
-      const org = await this.prisma.admin.organization.findUnique({ where: { id: orgId }, select: { brand: true } }).catch(() => null);
-      return res.redirect(urlDeVuelta(brandOf(org).webUrl, estado.retorno, resultado));
+    const marca = estado?.brand ?? marcaSinVerificar(state ?? "") ?? "conversia";
+    const web = brandOf({ brand: marca }).webUrl.replace(/\/+$/, "");
+    const volver = (resultado: "denied" | "invalid") => {
+      // El panel de TuBot lee `?oauth=` en su pantalla de siempre; Conversia, `?meta=` en la ruta firmada.
+      if (marca === "tubot" && !estado?.retorno) return res.redirect(`${web}/integrations/meta-crm?oauth=${resultado}`);
+      return res.redirect(urlDeVuelta(web, estado?.retorno || (marca === "conversia" ? "/canales" : "/integrations/meta-crm"), resultado));
     };
-    if (!orgId) return back("oauth=invalid");
-    if (!code) return volver("denied", "oauth=denied");
-    try {
-      const v = env.META_GRAPH_VERSION;
-      const redirectUri = `${env.API_URL}/public/oauth/meta-crm/callback`;
-      const tokenRes = await fetch(
-        `https://graph.facebook.com/${v}/oauth/access_token?client_id=${env.META_CRM_APP_ID}&client_secret=${encodeURIComponent(env.META_CRM_APP_SECRET)}&redirect_uri=${encodeURIComponent(redirectUri)}&code=${encodeURIComponent(code)}`,
-      );
-      const tokenJson: any = await tokenRes.json().catch(() => ({}));
-      if (!tokenRes.ok || !tokenJson.access_token) throw new Error(tokenJson?.error?.message ?? "sin access_token");
-      // Token de larga duración (los tokens de integración de negocio duran 60 d o no expiran)
-      const longRes = await fetch(
-        `https://graph.facebook.com/${v}/oauth/access_token?grant_type=fb_exchange_token&client_id=${env.META_CRM_APP_ID}&client_secret=${encodeURIComponent(env.META_CRM_APP_SECRET)}&fb_exchange_token=${encodeURIComponent(tokenJson.access_token)}`,
-      );
-      const longJson: any = await longRes.json().catch(() => ({}));
-      const accessToken: string = longJson.access_token ?? tokenJson.access_token;
-
-      const [me, perms] = await Promise.all([
-        this.graph("me?fields=name", accessToken).catch(() => ({})),
-        this.graph("me/permissions", accessToken).catch(() => ({ data: [] })),
-      ]);
-      const scopes: string[] = (perms.data ?? []).filter((p: any) => p.status === "granted").map((p: any) => String(p.permission));
-      // Lo exigido depende de PARA QUÉ se conectó: pedirle `leads_retrieval` a quien solo
-      // quiere responder sus DM lo dejaría afuera por un permiso que no necesita.
-      const exigidos = estado?.purpose === "messaging" ? MESSAGING_REQUIRED : REQUIRED_SCOPES;
-      if (exigidos.some((s) => !scopes.includes(s))) return volver("permisos", "oauth=permisos");
-
-      await this.prisma.withTenant(orgId, async (tx) => {
-        const credential = await tx.integrationCredential.create({
-          data: { organizationId: orgId, provider: "meta_crm", label: "OAuth Meta CRM (Conectar con Meta)", ciphertext: encryptSecret(accessToken) },
-        });
-        await tx.metaCrmConnection.upsert({
-          where: { organizationId: orgId },
-          update: { status: "CONNECTED", mode: "OAUTH", businessName: me.name ?? "Cuenta Meta", appScopes: scopes, credentialId: credential.id, lastError: null },
-          create: { organizationId: orgId, status: "CONNECTED", mode: "OAUTH", businessName: me.name ?? "Cuenta Meta", appScopes: scopes, credentialId: credential.id },
-        });
-        await tx.integrationEvent.create({
-          data: { organizationId: orgId, provider: "meta_crm", type: "connection.oauth", status: "ok", message: `Meta CRM conectado con OAuth (${scopes.length} permisos)` },
-        });
-      });
-      return volver("ok", "oauth=connected");
-    } catch (err) {
-      console.error("✖ OAuth Meta CRM:", (err as Error).message);
-      return volver("error", "oauth=error");
+    // Sin nonce no hay cómo ligar la vuelta al navegador que la pidió. Un `state` firmado antes del
+    // deploy del 12-dic-2026 no lo trae, pero vale 10 minutos: pasado ese plazo ya no queda ninguno
+    // vivo, así que se rechaza sin más.
+    if (!estado || !estado.n) return volver("invalid");
+    if (!code) {
+      await noncesOAuth.tomar(estado.n); // canceló en Meta: la vuelta ya no sirve
+      return volver("denied");
     }
+    return res.redirect(`${web}/oauth/meta?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state ?? "")}`);
+  }
+}
+
+/**
+ * La marca de una organización no cambia: se cachea en el proceso. `authorize` la consultaba en cada
+ * pedido con el cliente admin (pool de 3 conexiones) y bajo carga era lo que más tardaba.
+ */
+const marcas = new Map<string, string>();
+async function marcaDeLaOrg(prisma: PrismaService, orgId: string): Promise<string> {
+  const guardada = marcas.get(orgId);
+  if (guardada) return guardada;
+  const org = await prisma.admin.organization.findUnique({ where: { id: orgId }, select: { brand: true } });
+  const marca = brandOf(org).key;
+  if (marcas.size > 5000) marcas.clear();
+  marcas.set(orgId, marca);
+  return marca;
+}
+
+/**
+ * Canje del código, token de larga duración, permisos y guardado de la conexión. Se llama SOLO
+ * desde `oauthFinish`, ya verificado el nonce.
+ */
+async function completarOAuthMetaCrm(prisma: PrismaService, orgId: string, code: string, purpose: PropositoOAuth): Promise<"ok" | "permisos" | "error"> {
+  const env = getEnv();
+  const v = env.META_GRAPH_VERSION;
+  const graph = async (path: string, token: string): Promise<any> => {
+    const res = await fetchGraphWithProof(`https://graph.facebook.com/${v}/${path}${path.includes("?") ? "&" : "?"}access_token=${encodeURIComponent(token)}`, token);
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json?.error?.message ?? `Graph ${res.status}`);
+    return json;
+  };
+  try {
+    const redirectUri = `${env.API_URL}/public/oauth/meta-crm/callback`;
+    const tokenRes = await fetch(
+      graphUrl(`https://graph.facebook.com/${v}/oauth/access_token?client_id=${env.META_CRM_APP_ID}&client_secret=${encodeURIComponent(env.META_CRM_APP_SECRET)}&redirect_uri=${encodeURIComponent(redirectUri)}&code=${encodeURIComponent(code)}`),
+    );
+    const tokenJson: any = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !tokenJson.access_token) throw new Error(tokenJson?.error?.message ?? "sin access_token");
+    // Token de larga duración (los tokens de integración de negocio duran 60 d o no expiran)
+    const longRes = await fetch(
+      graphUrl(`https://graph.facebook.com/${v}/oauth/access_token?grant_type=fb_exchange_token&client_id=${env.META_CRM_APP_ID}&client_secret=${encodeURIComponent(env.META_CRM_APP_SECRET)}&fb_exchange_token=${encodeURIComponent(tokenJson.access_token)}`),
+    );
+    const longJson: any = await longRes.json().catch(() => ({}));
+    const accessToken: string = longJson.access_token ?? tokenJson.access_token;
+
+    const [me, perms] = await Promise.all([graph("me?fields=name", accessToken).catch(() => ({})), graph("me/permissions", accessToken).catch(() => ({ data: [] }))]);
+    const scopes: string[] = (perms.data ?? []).filter((p: any) => p.status === "granted").map((p: any) => String(p.permission));
+    // Lo exigido depende de PARA QUÉ se conectó: pedirle `leads_retrieval` a quien solo
+    // quiere responder sus DM lo dejaría afuera por un permiso que no necesita.
+    const exigidos = purpose === "messaging" ? MESSAGING_REQUIRED : REQUIRED_SCOPES;
+    if (exigidos.some((s) => !scopes.includes(s))) return "permisos";
+
+    await prisma.withTenant(orgId, async (tx) => {
+      const credential = await tx.integrationCredential.create({
+        data: { organizationId: orgId, provider: "meta_crm", label: "OAuth Meta CRM (Conectar con Meta)", ciphertext: encryptSecret(accessToken) },
+      });
+      await tx.metaCrmConnection.upsert({
+        where: { organizationId: orgId },
+        update: { status: "CONNECTED", mode: "OAUTH", businessName: me.name ?? "Cuenta Meta", appScopes: scopes, credentialId: credential.id, lastError: null },
+        create: { organizationId: orgId, status: "CONNECTED", mode: "OAUTH", businessName: me.name ?? "Cuenta Meta", appScopes: scopes, credentialId: credential.id },
+      });
+      await tx.integrationEvent.create({
+        data: { organizationId: orgId, provider: "meta_crm", type: "connection.oauth", status: "ok", message: `Meta CRM conectado con OAuth (${scopes.length} permisos)` },
+      });
+    });
+    return "ok";
+  } catch (err) {
+    console.error("✖ OAuth Meta CRM:", (err as Error).message);
+    return "error";
   }
 }

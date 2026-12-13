@@ -73,6 +73,7 @@ export default function MetaCrmPage() {
     if (!r) return;
     if (r === "connected") toast.push("Cuenta de Meta conectada ✔", "ok");
     else if (r === "denied") toast.push("Conexión con Meta cancelada", "info");
+    else if (r === "invalid") toast.push("La conexión tardó demasiado o se abrió en otro navegador — vuelve a intentarlo desde aquí", "error");
     else if (r === "permisos") toast.push("Faltaron permisos en la autorización — acepta todos los permisos solicitados", "error");
     else toast.push("No se pudo conectar con Meta — intenta de nuevo", "error");
     const keepTab = new URLSearchParams(window.location.search).get("tab");
@@ -82,7 +83,13 @@ export default function MetaCrmPage() {
 
   async function connectWithMeta() {
     try {
-      const r = await api<{ url: string }>("/integrations/meta-crm/oauth/authorize");
+      const r = await api<{ url: string; nonce?: string }>("/integrations/meta-crm/oauth/authorize");
+      // El nonce queda en ESTA pestaña: `/oauth/meta` lo necesita para terminar la conexión.
+      try {
+        if (r.nonce) window.sessionStorage.setItem("cv_oauth_meta_nonce", r.nonce);
+      } catch {
+        /* sin almacenamiento: la vuelta dirá que se abrió en otro navegador */
+      }
       window.location.href = r.url;
     } catch (e: any) {
       toast.push(e.message ?? "OAuth no disponible — usa el token manual", "error");

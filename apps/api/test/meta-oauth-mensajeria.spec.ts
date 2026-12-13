@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { MetaCrmController } from "../src/integrations/meta-crm.controller";
+import { noncesOAuth } from "../src/integrations/oauth-nonce";
+
+// `authorize` guarda un nonce: en memoria (en CI no hay Redis).
+noncesOAuth._soloEnMemoria();
 import { runWithContext, type RequestContext } from "../src/tenancy/context";
 import {
   firmarEstado,
@@ -106,10 +110,10 @@ describe("la vuelta es al panel de SU marca", () => {
 
 describe("autorizar con propósito de mensajería", () => {
   const ctx = (): RequestContext => ({ userId: "u1", organizationId: "org1", roleCode: "owner", permissions: ["integrations:write"] });
-  const controlador = () => new MetaCrmController({ admin: {}, withTenant: async () => ({}) } as never, {} as never);
+  const controlador = () => new MetaCrmController({ admin: { organization: { findUnique: async () => ({ brand: "conversia" }) } }, withTenant: async () => ({}) } as never, {} as never);
 
-  it("pide los permisos de MENSAJERÍA y no los de leads", () => {
-    const r = runWithContext(ctx(), () => controlador().oauthAuthorize("messaging", "/canales")) as { url: string; purpose: string };
+  it("pide los permisos de MENSAJERÍA y no los de leads", async () => {
+    const r = (await runWithContext(ctx(), () => controlador().oauthAuthorize("messaging", "/canales"))) as { url: string; purpose: string };
     expect(r.purpose).toBe("messaging");
     const url = new URL(r.url);
     const scope = url.searchParams.get("scope") ?? "";
@@ -122,23 +126,23 @@ describe("autorizar con propósito de mensajería", () => {
     }
   });
 
-  it("el `return` viaja FIRMADO y se puede volver a leer", () => {
-    const r = runWithContext(ctx(), () => controlador().oauthAuthorize("messaging", "/canales")) as { url: string };
+  it("el `return` viaja FIRMADO y se puede volver a leer", async () => {
+    const r = (await runWithContext(ctx(), () => controlador().oauthAuthorize("messaging", "/canales"))) as { url: string };
     const state = new URL(r.url).searchParams.get("state")!;
     const abierto = verificarEstado(state, process.env.JWT_SECRET || "dev-secret-cambiar");
     expect(abierto?.retorno).toBe("/canales");
     expect(abierto?.purpose).toBe("messaging");
   });
 
-  it("un `return` malicioso NO viaja: se cae al destino de siempre", () => {
-    const r = runWithContext(ctx(), () => controlador().oauthAuthorize("messaging", "https://sitio-falso.cl")) as { url: string };
+  it("un `return` malicioso NO viaja: se cae al destino de siempre", async () => {
+    const r = (await runWithContext(ctx(), () => controlador().oauthAuthorize("messaging", "https://sitio-falso.cl"))) as { url: string };
     const state = new URL(r.url).searchParams.get("state")!;
     expect(verificarEstado(state, process.env.JWT_SECRET || "dev-secret-cambiar")?.retorno).toBe("");
     expect(r.url).not.toContain("sitio-falso");
   });
 
-  it("sin propósito sigue siendo el flujo de leads de siempre", () => {
-    const r = runWithContext(ctx(), () => controlador().oauthAuthorize()) as { url: string; purpose: string };
+  it("sin propósito sigue siendo el flujo de leads de siempre", async () => {
+    const r = (await runWithContext(ctx(), () => controlador().oauthAuthorize())) as { url: string; purpose: string };
     expect(r.purpose).toBe("leads");
   });
 });
