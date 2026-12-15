@@ -100,6 +100,20 @@ function sandboxHandoffSlug(events: ReadonlyArray<{ name: string; output?: unkno
 }
 
 /**
+ * Modelo con el que corre el PROBADOR: la MISMA precedencia que el worker (agent-turn.ts),
+ * config del agente > ajustes de IA de la organización > AI_DEFAULT_MODEL. maxTokens y
+ * maxToolRounds siguen saliendo de la organización, igual que en producción.
+ */
+export function modeloDelSimulador(
+  cfg: Record<string, unknown> | null | undefined,
+  aiCfg: { model?: string | null } | null | undefined,
+  porDefecto: string,
+): string {
+  const m = cfg?.model;
+  return (typeof m === "string" && m.trim()) || aiCfg?.model || porDefecto;
+}
+
+/**
  * PROBADOR en vivo: ejecuta un turno con la config ACTUAL (sin publicar) contra un entorno
  * de prueba (lecturas reales, escrituras simuladas). Respeta kill switch / suspensión /
  * vigencia / tope diario de tokens y registra el consumo (meta.source="agent_tester").
@@ -233,7 +247,9 @@ export async function runAgentTest(prisma: PrismaService, orgId: string, agentId
     slug: agent.slug,
     name: agent.name,
     systemPrompt: assembleSystemPrompt(input.systemPrompt, input.actions) + currentDateBlock,
-    model: aiCfg.model ?? env.AI_DEFAULT_MODEL,
+    // EL DEFECTO (10-dic-2026): el probador ignoraba el modelo del agente y corría siempre el de
+    // la org/por defecto, así que lo que se probaba no era lo que atiende en producción.
+    model: modeloDelSimulador(input.config, aiCfg, env.AI_DEFAULT_MODEL),
     maxTokens: aiCfg.maxTokens ?? 400,
     maxToolRounds: aiCfg.maxToolRounds ?? 5,
     tools: input.tools ?? [],
@@ -307,6 +323,7 @@ export async function runAgentTest(prisma: PrismaService, orgId: string, agentId
       usage: result.usage,
       latencyMs: result.latencyMs,
       stopReason: result.stopReason,
+      model: result.model ?? runtime.model,
       transferToAgentSlug: transfer?.slug ?? null,
       transfer,
       humanHandoff: result.humanHandoff ?? false,

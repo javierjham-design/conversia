@@ -339,8 +339,20 @@ export async function buildSandboxServices(
       track("Nota interna", note.length > 120 ? `${note.slice(0, 120)}…` : note);
     },
     async listPlans() {
-      // Lectura REAL del catálogo global de planes (precios vigentes del Super Admin).
-      const plans = await withTenant(orgId, (tx) => tx.plan.findMany({ where: { isPublic: true, active: true }, orderBy: { order: "asc" } }));
+      // Lectura REAL del catálogo global de planes (precios vigentes del Super Admin),
+      // POR MARCA del tenant, igual que el worker (tool-services.ts listPlans): sin el
+      // filtro, el simulador del agente Comercial de TuBot cotizaba los planes de
+      // Conversia (mensual/bimestral/trimestral) como si fueran de TuBot (visto 10-dic-2026).
+      const plans = await withTenant(orgId, async (tx) => {
+        const org = await tx.organization.findUnique({ where: { id: orgId }, select: { brand: true } });
+        const brand = (org?.brand ?? "tubot").toLowerCase();
+        if (brand === "conversia") {
+          const noTrial = { brand: "conversia", active: true, code: { not: "conversia_v2_trial" } };
+          const publicos = await tx.plan.findMany({ where: { ...noTrial, isPublic: true }, orderBy: { order: "asc" } });
+          return publicos.length ? publicos : tx.plan.findMany({ where: noTrial, orderBy: { order: "asc" } });
+        }
+        return tx.plan.findMany({ where: { brand: "tubot", isPublic: true, active: true }, orderBy: { order: "asc" } });
+      });
       return plans.map((p) => {
         const tm = (p.features as Record<string, unknown> | null)?.templateMessages;
         const lim = (p.limits as Record<string, unknown> | null) ?? {};
