@@ -16,5 +16,5 @@ MSYS_NO_PATHCONV=1 docker run --rm --network conversia-sim_default \
   -v //var/run/docker.sock:/var/run/docker.sock \
   -v "$SIM:/app/tools/sim" -w /app \
   -e SIM_API=http://api:4000 -e SIM_EN_RED=1 -e SIM_OUT=/app/tools/sim/out \
-  -e V1_ORGS -e V1_MENSAJES -e V1_MINUTOS -e V1_CONTACTOS \
+  -e V1_ORGS -e V1_MENSAJES -e V1_MINUTOS -e V1_CONTACTOS -e V2_RESPUESTAS -e V3_ORGS \
   node:22-alpine sh -c 'apk add --no-cache postgresql-client redis docker-cli >/dev/null && node tools/sim/vigilante.mjs "$@"' -- "$@"

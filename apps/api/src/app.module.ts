@@ -50,6 +50,7 @@ import { RateLimitMiddleware } from "./common/rate-limit.middleware";
 import { PlatformAuthController } from "./platform/platform-auth.controller";
 import { PlatformController } from "./platform/platform.controller";
 import { VigilanteController } from "./platform/vigilante.controller";
+import { BateriaVendedorService } from "./agents/bateria-vendedor.service";
 import { PlatformGuard } from "./platform/platform.guard";
 import { PlatformSessionService } from "./platform/platform-session.service";
 import { PublicController } from "./public/public.controller";
@@ -113,7 +114,7 @@ import { WorkflowsController } from "./workflows/workflows.controller";
     AgendaController,
     McpController, // MCP remoto (HTTP) para conectar Claude por URL — self-auth por token
   ],
-  providers: [BillingController, ChannelsController, PrismaService, OAuthTokenService, GoogleBusyService, ChannelStatusService, AssistantThreadsService, AuthService, RefreshSessionService, PasskeysService, QueueService, RateLimitService, TenancyMiddleware, RateLimitMiddleware, PlatformSessionService, PlatformGuard, PaymentSettingsService, RealtimeService, VerticalService, AssistantService, { provide: APP_GUARD, useClass: BillingSuspensionGuard }, { provide: APP_INTERCEPTOR, useClass: ImpersonationAuditInterceptor }],
+  providers: [BillingController, ChannelsController, PrismaService, OAuthTokenService, GoogleBusyService, ChannelStatusService, AssistantThreadsService, AuthService, RefreshSessionService, PasskeysService, QueueService, RateLimitService, TenancyMiddleware, RateLimitMiddleware, PlatformSessionService, PlatformGuard, PaymentSettingsService, RealtimeService, VerticalService, AssistantService, BateriaVendedorService, { provide: APP_GUARD, useClass: BillingSuspensionGuard }, { provide: APP_INTERCEPTOR, useClass: ImpersonationAuditInterceptor }],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {

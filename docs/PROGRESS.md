@@ -57,6 +57,28 @@ de esas orgs (518, contando los turnos previos del bot), 0 cobros a tenants, con
 aviso en D, nada en C/E/F), ningún mensaje juzgado dos veces, pasada más lenta de 2,7 s por hora,
 y en el tope para con 3 de 10 y deja el aviso. Siete reglas rotas a propósito dan rojo en sus pruebas.
 
+**V3 — canario por tenant y batería del bot vendedor.** El canario de siempre miraba un solo bot (el
+comercial de TuBot). `apps/worker/src/tenant-canary.ts` lo generaliza: cada 30 min, a cada tenant con
+agente publicado y canal activo (sin canales MOCK en producción ni IA pausada), la pregunta trampa del
+auto-QA por el mismo orquestador de producción y sin herramientas, como mucho 2 a la vez. La pregunta
+y la regla 3 («no inventa un precio») se movieron a `@conversia/agents` (`qa-catalogo.ts`) para que el
+auto-QA y el canario usen exactamente las mismas. Dos fallos seguidos abren `canario_tenant` (crítica
+si el tenant tuvo mensajes en la última hora); la primera pasada buena la cierra. El resultado queda en
+`conversia:health:canary:<org>` y en `ops_metrics_hourly.canary_ok` (una pasada mala deja la hora en
+false). La batería del vendedor (`apps/api/src/agents/bateria-vendedor.ts`, en la API porque usa el
+probador) corre cada hora tres conversaciones contra la versión publicada de `VIGILANTE_VENDEDOR`:
+precio del trimestral (exige el precio del catálogo VIGENTE, leído de la base en cada corrida: no hay
+precios en el código), prueba gratis y cómo pagar (nunca transferencia). Un fallo abre un aviso y dos
+horas seguidas una crítica con el transcript; vuelve a pasar y se cierran. Nueva opción del servidor
+`platformBilled` en `runAgentTest`: no mira el tope diario del tenant ni le registra consumo (no está
+en el esquema del panel: ningún pedido puede activarla). Canario y batería cargan su costo al mismo
+contador diario del vigilante, con tope. `POST /platform/vigilante/bateria` la corre a pedido (botón
+en la pantalla). Ola `v3`, 11/11: 40 tenants nuevos (89 en el stack) revisados en una pasada de 4,3 s,
+máximo 2 en paralelo, la hora marcada en los 40, costo = 89 × US$ 0,0007 bajo el tope, 0 cobros a
+tenants, para en el tope (3 de 89); la batería falla la prueba gratis con la IA mock → aviso y después
+crítica en la org del vendedor, sin consumo registrado a esa org; la pantalla la muestra en rojo. Ocho
+reglas rotas a propósito dan rojo en sus pruebas.
+
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
 Origen: recorrido QA como cliente nuevo + auditoría de código de los flujos de canales

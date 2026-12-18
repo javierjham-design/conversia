@@ -26,6 +26,9 @@ const TYPE_LABEL: Record<string, string> = {
   bot_respuesta_deficiente: "Bot: respuesta deficiente",
   bot_calidad_baja: "Bot: calidad baja",
   vigilante_tope_alcanzado: "Vigilante: tope de IA",
+  // Vigilante V3: el canario por tenant y la batería del bot vendedor.
+  canario_tenant: "Bot: falló el canario",
+  bateria_vendedor: "Bot vendedor: batería",
 };
 const SEV_COLOR: Record<string, string> = { critical: "var(--danger)", warning: "var(--warn)", info: "var(--ink-dim)" };
 

@@ -505,6 +505,14 @@ export function jobsFailedRedisKey(at: Date): string {
 }
 /** Última pasada de la consolidación (`{ ts, horas, orgs, inbound, ms }`): la pantalla avisa si se atrasa. */
 export const OPS_METRICS_LAST_KEY = "conversia:ops-metrics:ultima";
+/**
+ * Gasto de IA del VIGILANTE del día (UTC), en dólares: lo suman el juez (V2), el canario por tenant y
+ * la batería del vendedor (V3), en el worker y en la API. Es de la plataforma, nunca de un tenant, y
+ * tiene tope diario (`VIGILANTE_IA_TOPE_USD`).
+ */
+export function vigilanteGastoKey(at: Date): string {
+  return `conversia:vigilante:ia-usd:${at.toISOString().slice(0, 10)}`;
+}
 
 /** Fila del export de MENSAJES de Respond.io (histórico, ya parseada). */
 export interface MessageImportRow {
