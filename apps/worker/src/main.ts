@@ -60,6 +60,7 @@ import { startReliabilityMonitor } from "./reliability-monitor";
 import { startWhatsappTokenHealth, runWhatsappTokenHealth } from "./whatsapp-token-health";
 import { startMetaCrmTokenHealth } from "./meta-crm-token-health";
 import { startContactOverageMeter } from "./contact-overage";
+import { contarJobFallido, startOpsMetrics } from "./ops-metrics";
 
 async function main() {
   const env = getEnv();
@@ -268,7 +269,11 @@ async function main() {
     workflowRetryWorker,
   ];
   for (const w of allWorkers) {
-    w.on("failed", (job, err) => console.error(`✖ Job ${w.name}/${job?.id} falló: ${err.message}`));
+    w.on("failed", (job, err) => {
+      console.error(`✖ Job ${w.name}/${job?.id} falló: ${err.message}`);
+      // Vigilante V1: solo los que agotaron sus intentos (BullMQ avisa también los que reintenta).
+      void contarJobFallido(connection, w.name, job);
+    });
   }
 
   const stopScheduler = startScheduler();
@@ -300,6 +305,7 @@ async function main() {
   const stopWaTokenHealth = startWhatsappTokenHealth(connection); // chequeo activo de tokens de WhatsApp (190)
   const stopMetaCrmTokenHealth = startMetaCrmTokenHealth(); // token de Instagram/Messenger (190, vencimiento)
   const stopOverageMeter = startContactOverageMeter(); // excedente de contactos → billable post-pago
+  const stopOpsMetrics = startOpsMetrics(connection); // vigilante V1: métricas por hora cada 5 min
 
   // Latido para monitoreo: el worker escribe su timestamp cada 15 s con TTL 60 s.
   // La API lo lee en /health/status; si envejece, el worker está caído/atascado.
@@ -358,6 +364,7 @@ async function main() {
     stopWaTokenHealth();
     stopMetaCrmTokenHealth();
     stopOverageMeter();
+    stopOpsMetrics();
     stopTemplateSync();
     stopDailyDigests();
     // El scheduler espera su tick en curso (no corta un recordatorio a medias),

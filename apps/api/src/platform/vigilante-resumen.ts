@@ -1,0 +1,181 @@
+/**
+ * VIGILANTE V1 (ADR-26) — lo que arma la pantalla `/admin/vigilante`, en funciones PURAS: el
+ * controlador solo junta los datos (base, Redis, GitHub) y llama a estas. Viven aparte para que su
+ * prueba no tenga que importar Nest, Prisma ni las colas.
+ */
+import type { ChequeosDeEstado } from "../health-estado";
+
+export type Semaforo = "verde" | "amarillo" | "rojo" | "gris";
+
+// ───────────────────────── salud ─────────────────────────
+
+/** Nombre en español de cada chequeo de `/health/status`. Uno nuevo sin nombre sale con su clave. */
+export const NOMBRE_DEL_CHEQUEO: Record<string, string> = {
+  database: "Base de datos",
+  redis: "Redis",
+  worker: "Worker (latido)",
+  queues: "Colas de trabajo",
+  canary: "Canario del bot de TuBot",
+  whatsappToken: "Tokens de WhatsApp",
+  dbRole: "Aislamiento entre clientes",
+  ai: "Proveedor de IA",
+  convi: "Convi (copiloto)",
+};
+
+export function chequeosParaPantalla(checks: ChequeosDeEstado) {
+  return Object.entries(checks).map(([clave, c]) => ({
+    clave,
+    nombre: NOMBRE_DEL_CHEQUEO[clave] ?? clave,
+    semaforo: (c.ok ? "verde" : "rojo") as Semaforo,
+    detalle: c.detail === undefined ? null : String(c.detail),
+  }));
+}
+
+// ───────────────────────── workflows de GitHub ─────────────────────────
+
+export interface WorkflowVigilado {
+  archivo: string;
+  nombre: string;
+  /** Cada cuánto debería correr. Pasado 1,5 veces eso sin una corrida, está «atrasado». */
+  cadaHoras: number;
+}
+export const WORKFLOWS_VIGILADOS: WorkflowVigilado[] = [
+  { archivo: "smoke-prod.yml", nombre: "Humo de producción", cadaHoras: 24 },
+  { archivo: "auditoria-creditos.yml", nombre: "Auditoría de créditos", cadaHoras: 24 },
+  { archivo: "e2e-dueno.yml", nombre: "E2E «como el dueño»", cadaHoras: 24 },
+];
+
+/** Lo que importa de una corrida de la API de GitHub (`/actions/workflows/:f/runs`). */
+export interface CorridaDeWorkflow {
+  status: string | null; // queued | in_progress | completed
+  conclusion: string | null; // success | failure | cancelled | …
+  createdAt: string | null;
+  url: string | null;
+}
+
+/** El semáforo de un workflow vigilado según su última corrida en `main`. PURA. */
+export function estadoDeWorkflow(w: WorkflowVigilado, corrida: CorridaDeWorkflow | null, ahora: number): { semaforo: Semaforo; texto: string; haceHoras: number | null } {
+  if (!corrida || !corrida.createdAt) return { semaforo: "gris", texto: "Sin corridas registradas", haceHoras: null };
+  const haceHoras = Math.round(((ahora - Date.parse(corrida.createdAt)) / 3_600_000) * 10) / 10;
+  if (corrida.status !== "completed") return { semaforo: "amarillo", texto: "Corriendo ahora", haceHoras };
+  if (corrida.conclusion !== "success") return { semaforo: "rojo", texto: `Última corrida: ${corrida.conclusion === "failure" ? "falló" : (corrida.conclusion ?? "sin resultado")}`, haceHoras };
+  if (haceHoras > w.cadaHoras * 1.5) return { semaforo: "amarillo", texto: `Verde, pero no corre hace ${Math.round(haceHoras)} h`, haceHoras };
+  return { semaforo: "verde", texto: "Última corrida en verde", haceHoras };
+}
+
+// ───────────────────────── métricas por hora ─────────────────────────
+
+export interface FilaDeMetrica {
+  hour: Date;
+  organizationId: string | null;
+  inbound: number;
+  botReplied: number;
+  humanReplied: number;
+  p50ReplyMs: number | null;
+  sendFailed: number;
+  api5xx: number;
+  jobsFailed: number;
+  aiCostUsd: number;
+}
+
+export interface Totales {
+  inbound: number;
+  botReplied: number;
+  humanReplied: number;
+  sendFailed: number;
+  aiCostUsd: number;
+  api5xx: number;
+  jobsFailed: number;
+  /** Mediana de la hora (hora en curso) o la PEOR mediana horaria (24 h): no se promedian medianas. */
+  p50ReplyMs: number | null;
+}
+
+const vacio = (): Totales => ({ inbound: 0, botReplied: 0, humanReplied: 0, sendFailed: 0, aiCostUsd: 0, api5xx: 0, jobsFailed: 0, p50ReplyMs: null });
+const peor = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.max(a, b));
+
+/**
+ * Junta las filas de 24 h en lo que muestra la pantalla. PURA.
+ *
+ * - Los totales de MENSAJES y COSTO salen de las filas de las organizaciones de la marca del super
+ *   admin (aislamiento por marca, D8): la fila de plataforma suma todas las marcas.
+ * - 5xx y jobs fallidos no son de ninguna organización: salen de la fila de plataforma.
+ * - La mediana: la de la hora en curso tal cual; en 24 h, la PEOR hora (una mediana de medianas no
+ *   significa nada, y lo que el dueño quiere saber es si hubo una hora mala).
+ */
+export function resumirMetricas(filas: FilaDeMetrica[], orgsDeLaMarca: Set<string>, horaActual: Date, nombres: Map<string, string>) {
+  const enCurso = vacio();
+  const dia = vacio();
+  const porTenant = new Map<string, Totales & { organizationId: string; nombre: string }>();
+  const ts = horaActual.getTime();
+  let horasConDatos = 0;
+
+  for (const f of filas) {
+    const esActual = f.hour.getTime() === ts;
+    if (f.organizationId === null) {
+      horasConDatos++;
+      dia.api5xx += f.api5xx;
+      dia.jobsFailed += f.jobsFailed;
+      if (esActual) {
+        enCurso.api5xx = f.api5xx;
+        enCurso.jobsFailed = f.jobsFailed;
+      }
+      continue;
+    }
+    if (!orgsDeLaMarca.has(f.organizationId)) continue;
+    for (const t of esActual ? [enCurso, dia] : [dia]) {
+      t.inbound += f.inbound;
+      t.botReplied += f.botReplied;
+      t.humanReplied += f.humanReplied;
+      t.sendFailed += f.sendFailed;
+      t.aiCostUsd += f.aiCostUsd;
+    }
+    if (esActual) enCurso.p50ReplyMs = peor(enCurso.p50ReplyMs, f.p50ReplyMs);
+    dia.p50ReplyMs = peor(dia.p50ReplyMs, f.p50ReplyMs);
+    let t = porTenant.get(f.organizationId);
+    if (!t) {
+      t = { ...vacio(), organizationId: f.organizationId, nombre: nombres.get(f.organizationId) ?? f.organizationId };
+      porTenant.set(f.organizationId, t);
+    }
+    t.inbound += f.inbound;
+    t.botReplied += f.botReplied;
+    t.humanReplied += f.humanReplied;
+    t.sendFailed += f.sendFailed;
+    t.aiCostUsd += f.aiCostUsd;
+    t.p50ReplyMs = peor(t.p50ReplyMs, f.p50ReplyMs);
+  }
+  const redondear = (t: Totales) => ({ ...t, aiCostUsd: Math.round(t.aiCostUsd * 10_000) / 10_000 });
+  return {
+    horaEnCurso: { desde: horaActual.toISOString(), ...redondear(enCurso) },
+    ultimas24h: { ...redondear(dia), horasConDatos },
+    porTenant: [...porTenant.values()]
+      .map(redondear)
+      .sort((a, b) => b.inbound - a.inbound || b.sendFailed - a.sendFailed)
+      .slice(0, 25) as Array<Totales & { organizationId: string; nombre: string }>,
+  };
+}
+
+// ───────────────────────── consolidación y canario ─────────────────────────
+
+/** ¿La consolidación del worker está al día? Corre cada 5 min: pasados 15 sin pasada, algo anda mal. PURA. */
+export function estadoDeConsolidacion(ultimaTs: number | null, ahora: number): { semaforo: Semaforo; texto: string } {
+  if (ultimaTs === null) return { semaforo: "amarillo", texto: "Todavía no corrió ninguna consolidación" };
+  const min = Math.round((ahora - ultimaTs) / 60_000);
+  if (min > 15) return { semaforo: "rojo", texto: `La última consolidación fue hace ${min} min (debería correr cada 5)` };
+  return { semaforo: "verde", texto: min <= 1 ? "Al día (hace un momento)" : `Al día (hace ${min} min)` };
+}
+
+/** El canario de TuBot (`conversia:health:canary`): verde, rojo o viejo (debería correr cada 15 min). PURA. */
+export function estadoDelCanario(raw: { ok: boolean; ts: number; detail: string } | null, ahora: number): { semaforo: Semaforo; texto: string; ts: number | null } {
+  if (!raw) return { semaforo: "gris", texto: "Sin datos aún", ts: null };
+  const min = Math.round((ahora - raw.ts) / 60_000);
+  if (min > 25) return { semaforo: "amarillo", texto: `Sin correr hace ${min} min`, ts: raw.ts };
+  return raw.ok ? { semaforo: "verde", texto: `Responde bien (${raw.detail})`, ts: raw.ts } : { semaforo: "rojo", texto: `Falló: ${raw.detail}`, ts: raw.ts };
+}
+
+/** El semáforo general de la pantalla: el peor de todos. PURA. */
+export function peorSemaforo(lista: Semaforo[]): Semaforo {
+  if (lista.includes("rojo")) return "rojo";
+  if (lista.includes("amarillo")) return "amarillo";
+  if (lista.length && lista.every((s) => s === "gris")) return "gris";
+  return "verde";
+}

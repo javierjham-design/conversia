@@ -1,5 +1,29 @@
 # Registro de progreso
 
+## 2026-12-18 — Vigilante (ADR-26): plataforma, calidad del bot y autocorrección (V0–V6)
+
+Origen: el dueño pidió «un vigilante» que revise constantemente cómo responde el bot y la salud de
+la plataforma, y corrija lo que se pueda corregir rápido. Un PR por etapa; cada una trae su ola en
+`tools/sim/vigilante.mjs`, que corre SOLO contra el stack de simulación.
+
+**V1 — métricas por hora y pantalla única.** Nueva tabla `ops_metrics_hourly` (una fila por hora y
+organización con tráfico, más una fila de plataforma con `organization_id` NULL protegida por un
+único parcial). El worker (`apps/worker/src/ops-metrics.ts`) consolida cada 5 min la hora en curso y
+la anterior desde `messages` y `ai_requests`: entrantes, respuestas del bot y de personas, mediana
+del tiempo hasta la siguiente respuesta, envíos fallidos y costo de IA; y desde dos contadores de
+Redis por hora que no son de ninguna organización: los 5xx de la API (los cuenta su filtro de
+excepciones, sin `/health/*`, que responde 503 a propósito) y los jobs que agotaron sus intentos
+(BullMQ avisa también los que reintenta: esos no cuentan). Upsert idempotente: dos réplicas o una
+pasada repetida no duplican. `GET /platform/vigilante` (solo super admin; lo por-tenant acotado a la
+marca) junta en una respuesta los MISMOS chequeos de `/health/status` (extraídos a
+`reunirChequeos`, sin copia), la consolidación, el canario, los workflows de GitHub que vigilan
+producción (leídos con caché de 10 min: la pantalla nunca espera a GitHub), las excepciones
+abiertas y las métricas de la hora en curso y de 24 h por tenant. La página `/admin/vigilante` lo
+muestra con semáforos y se refresca sola cada 60 s. Índice nuevo `messages(created_at)`: la
+consolidación y el juez de V2 leen por fecha entre organizaciones. El humo diario queda listo para
+leer el `MONITOR_TOKEN` (secreto `SMOKE_MONITOR_TOKEN`) cuando V0 lo cargue.
+V1_RESULTADOS_PENDIENTES
+
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
 Origen: recorrido QA como cliente nuevo + auditoría de código de los flujos de canales

@@ -1324,6 +1324,9 @@ model Message {
 
   @@unique([organizationId, externalId])
   @@index([organizationId, conversationId, createdAt])
+  // Vigilante (ADR-26): la consolidación por hora y la muestra del juez leen por fecha ENTRE
+  // organizaciones; el índice de arriba empieza por la org y no sirve para eso.
+  @@index([createdAt])
   @@map("messages")
 }
 
@@ -2513,6 +2516,31 @@ model PlatformException {
   @@index([status, createdAt])
   @@index([organizationId, type, status])
   @@map("platform_exceptions")
+}
+
+// VIGILANTE V1 (ADR-26) — MÉTRICAS POR HORA. El worker consolida cada 5 min la hora en curso y
+// la anterior desde `messages`, `ai_requests` y dos contadores de Redis (5xx de la API y jobs
+// fallidos). Una fila por (hora, organización) con tráfico, más UNA fila de plataforma por hora
+// con `organization_id` NULL: los totales de todas las orgs y lo que no es de nadie (5xx, jobs).
+// La de plataforma la protege un índice único PARCIAL de la migración (un único compuesto no
+// deduplica NULL). Las orgs sin tráfico no tienen fila: cero es ausencia, no una fila de ceros.
+model OpsMetricHourly {
+  id             String   @id @default(cuid())
+  hour           DateTime // inicio de la hora (UTC)
+  organizationId String?  @map("organization_id")
+  inbound        Int      @default(0)
+  botReplied     Int      @default(0) @map("bot_replied")
+  humanReplied   Int      @default(0) @map("human_replied")
+  p50ReplyMs     Int?     @map("p50_reply_ms") // mediana entrada → siguiente respuesta (bot o humano)
+  sendFailed     Int      @default(0) @map("send_failed")
+  api5xx         Int      @default(0) @map("api_5xx") // solo en la fila de plataforma
+  jobsFailed     Int      @default(0) @map("jobs_failed") // solo en la fila de plataforma
+  aiCostUsd      Decimal  @default(0) @map("ai_cost_usd") @db.Decimal(12, 6)
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@unique([hour, organizationId])
+  @@index([organizationId, hour])
+  @@map("ops_metrics_hourly")
 }
 
 // Cupo de conversaciones por período (plan servicio-octubre-2026, E3). Cada
