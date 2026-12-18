@@ -22,7 +22,13 @@ abiertas y las métricas de la hora en curso y de 24 h por tenant. La página `/
 muestra con semáforos y se refresca sola cada 60 s. Índice nuevo `messages(created_at)`: la
 consolidación y el juez de V2 leen por fecha entre organizaciones. El humo diario queda listo para
 leer el `MONITOR_TOKEN` (secreto `SMOKE_MONITOR_TOKEN`) cuando V0 lo cargue.
-V1_RESULTADOS_PENDIENTES
+Ola `v1` (dentro de la red del stack, 18-dic-2026): 20 orgs, 2.000 mensajes en 10 min, todos aceptados;
+la tabla cuadra ±0 con lo que aceptó el webhook y con contar en `messages` (entrantes, bot, humano y
+fallidos, en las 20 orgs y las dos horas que cruzó la carga), la fila de plataforma suma las orgs y
+trae los contadores de Redis tal cual, 0 filas de orgs sin tráfico, consolidación de 490 ms;
+`GET /platform/vigilante` con p95 336 ms en 40 lecturas (meta < 1,5 s) y la página en 42 ms. Seis
+reglas rotas a propósito (5xx de `/health`, fallo reintentado, fila de ceros, cableado del contador,
+workflow viejo, operador) dan rojo en sus pruebas.
 
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
