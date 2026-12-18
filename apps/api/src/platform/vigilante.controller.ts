@@ -1,4 +1,4 @@
-import { Controller, Get, Header, Req, UseGuards } from "@nestjs/common";
+import { Controller, Get, Header, NotFoundException, Param, Req, UseGuards } from "@nestjs/common";
 import { getEnv } from "@conversia/config";
 import { OPS_METRICS_LAST_KEY } from "@conversia/types";
 import { reunirChequeos } from "../health.controller";
@@ -13,7 +13,9 @@ import {
   estadoDeConsolidacion,
   estadoDeWorkflow,
   estadoDelCanario,
+  estadoDelJuez,
   peorSemaforo,
+  resumirCalidad,
   resumirMetricas,
 } from "./vigilante-resumen";
 
@@ -49,7 +51,7 @@ export class VigilanteController {
     const orgs = await db.organization.findMany({ where: { brand: platformReqBrand(req) }, select: { id: true, name: true } });
     const orgIds = orgs.map((o) => o.id);
 
-    const [checks, filas, porSeveridad, recientes, ultimaRaw, canarioRaw, github] = await Promise.all([
+    const [checks, filas, porSeveridad, recientes, ultimaRaw, canarioRaw, github, juicios, juezRaw] = await Promise.all([
       reunirChequeos(this.queues, this.prisma),
       db.opsMetricHourly.findMany({ where: { hour: { gte: desde }, OR: [{ organizationId: { in: orgIds } }, { organizationId: null }] } }),
       db.platformException.groupBy({ by: ["severity"], where: { organizationId: { in: orgIds }, status: { in: ["open", "assigned"] } }, _count: { _all: true } }),
@@ -57,6 +59,12 @@ export class VigilanteController {
       redis.get(OPS_METRICS_LAST_KEY).catch(() => null),
       redis.get("conversia:health:canary").catch(() => null),
       estadoDeGithub(redis, { apagado: env.VIGILANTE_GITHUB === "off", repo: env.VIGILANTE_GITHUB_REPO, token: env.GITHUB_TOKEN }),
+      // V2: juicios de 7 días de la marca (la nota por tenant, las banderas y las peores respuestas).
+      db.botQualityReview.findMany({
+        where: { organizationId: { in: orgIds }, createdAt: { gte: new Date(ahora - 7 * 24 * HORA_MS) } },
+        select: { id: true, organizationId: true, conversationId: true, score: true, flags: true, motivo: true, createdAt: true },
+      }),
+      redis.get("conversia:vigilante:juez:ultima").catch(() => null),
     ]);
 
     const nombres = new Map(orgs.map((o) => [o.id, o.name]));
@@ -71,6 +79,8 @@ export class VigilanteController {
     const ultima = ultimaRaw ? (JSON.parse(ultimaRaw) as { ts: number }) : null;
     const consolidacion = estadoDeConsolidacion(ultima?.ts ?? null, ahora);
     const canario = estadoDelCanario(canarioRaw ? JSON.parse(canarioRaw) : null, ahora);
+    const juez = estadoDelJuez(juezRaw ? JSON.parse(juezRaw) : null, ahora);
+    const calidad = resumirCalidad(juicios, new Set(orgIds), nombres, ahora);
     const workflows = WORKFLOWS_VIGILADOS.map((w) => {
       const corrida = github.corridas[w.archivo] ?? null;
       const estado = github.apagado
@@ -90,6 +100,8 @@ export class VigilanteController {
         ...salud.map((s) => s.semaforo),
         consolidacion.semaforo,
         canario.semaforo,
+        juez.semaforo,
+        ...calidad.porTenant.map((t) => t.semaforo),
         ...workflows.map((w) => w.semaforo),
         abiertas.critical > 0 ? "rojo" : "verde",
       ]),
@@ -107,6 +119,48 @@ export class VigilanteController {
           .map((e) => ({ id: e.id, type: e.type, severity: e.severity, title: e.title, orgName: nombres.get(e.organizationId) ?? null, organizationId: e.organizationId, createdAt: e.createdAt })),
       },
       metricas,
+      calidad: { ...calidad, juez },
+    };
+  }
+
+  /**
+   * V2 — un juicio con su transcript: los turnos previos y la respuesta juzgada se leen de `messages`
+   * al abrirlo (la tabla de juicios no copia el texto de la conversación). 404 si la organización no
+   * es de la marca del super admin (D8).
+   */
+  @Get("revisiones/:id")
+  @Header("cache-control", "no-store")
+  async revision(@Param("id") id: string, @Req() req: PlatformRequest) {
+    const db = this.prisma.admin;
+    const r = await db.botQualityReview.findUnique({ where: { id: String(id).slice(0, 64) } });
+    const org = r ? await db.organization.findUnique({ where: { id: r.organizationId }, select: { name: true, brand: true } }) : null;
+    if (!r || !org || (org.brand ?? "tubot") !== platformReqBrand(req)) throw new NotFoundException("No encontramos ese juicio. Puede que sea de otra marca o que ya no exista.");
+    const juzgado = await db.message.findUnique({ where: { id: r.messageId }, select: { body: true, payload: true, createdAt: true } });
+    const previos = juzgado
+      ? await db.message.findMany({
+          where: { conversationId: r.conversationId, organizationId: r.organizationId, visibility: "PUBLIC", createdAt: { lt: juzgado.createdAt } },
+          orderBy: { createdAt: "desc" },
+          take: 6,
+          select: { direction: true, authorType: true, body: true, createdAt: true },
+        })
+      : [];
+    const eventos = (juzgado?.payload as { toolEvents?: Array<{ name?: string; isError?: boolean; output?: unknown }> } | null)?.toolEvents;
+    return {
+      id: r.id,
+      organizationId: r.organizationId,
+      orgName: org.name,
+      conversationId: r.conversationId,
+      score: r.score,
+      flags: r.flags,
+      motivo: r.motivo,
+      sugerencia: r.sugerencia,
+      judgeModel: r.judgeModel,
+      createdAt: r.createdAt,
+      turnos: previos.reverse().map((m) => ({ rol: m.direction === "INBOUND" ? "cliente" : m.authorType === "AGENT" ? "bot" : "equipo", texto: m.body ?? "", createdAt: m.createdAt })),
+      respuesta: juzgado ? { texto: juzgado.body ?? "", createdAt: juzgado.createdAt } : null,
+      herramientas: Array.isArray(eventos)
+        ? eventos.map((e) => ({ nombre: String(e?.name ?? "herramienta"), ok: e?.isError !== true, resultado: (typeof e?.output === "string" ? e.output : JSON.stringify(e?.output ?? "")).slice(0, 400) }))
+        : [],
     };
   }
 }

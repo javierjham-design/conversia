@@ -172,6 +172,83 @@ export function estadoDelCanario(raw: { ok: boolean; ts: number; detail: string 
   return raw.ok ? { semaforo: "verde", texto: `Responde bien (${raw.detail})`, ts: raw.ts } : { semaforo: "rojo", texto: `Falló: ${raw.detail}`, ts: raw.ts };
 }
 
+// ───────────────────────── calidad de los bots (V2) ─────────────────────────
+
+export interface JuicioDeCalidad {
+  id: string;
+  organizationId: string;
+  conversationId: string;
+  score: number;
+  flags: string[];
+  motivo: string;
+  createdAt: Date;
+}
+
+/** El semáforo de la nota de un tenant: rojo con la misma regla que abre la excepción. PURA. */
+export function semaforoDeCalidad(promedio: number | null, juicios: number): Semaforo {
+  if (promedio === null || juicios === 0) return "gris";
+  if (juicios >= 10 && promedio < 70) return "rojo";
+  return promedio < 80 ? "amarillo" : "verde";
+}
+
+/**
+ * La nota por tenant (24 h y 7 días), las banderas más frecuentes y las peores respuestas de 24 h,
+ * acotado a la marca del super admin. PURA.
+ */
+export function resumirCalidad(juicios: JuicioDeCalidad[], orgsDeLaMarca: Set<string>, nombres: Map<string, string>, ahora: number) {
+  const hace24h = ahora - 24 * 3_600_000;
+  const porTenant = new Map<string, { s24: number; n24: number; s7: number; n7: number }>();
+  const flags = new Map<string, number>();
+  const del24: JuicioDeCalidad[] = [];
+  for (const j of juicios) {
+    if (!orgsDeLaMarca.has(j.organizationId)) continue;
+    const t = porTenant.get(j.organizationId) ?? { s24: 0, n24: 0, s7: 0, n7: 0 };
+    t.s7 += j.score;
+    t.n7++;
+    if (j.createdAt.getTime() >= hace24h) {
+      t.s24 += j.score;
+      t.n24++;
+      del24.push(j);
+      for (const f of j.flags) flags.set(f, (flags.get(f) ?? 0) + 1);
+    }
+    porTenant.set(j.organizationId, t);
+  }
+  const prom = (s: number, n: number) => (n ? Math.round((s / n) * 10) / 10 : null);
+  const total24 = del24.length;
+  return {
+    juicios24h: total24,
+    promedio24h: prom(del24.reduce((s, j) => s + j.score, 0), total24),
+    porTenant: [...porTenant.entries()]
+      .map(([organizationId, t]) => ({
+        organizationId,
+        nombre: nombres.get(organizationId) ?? organizationId,
+        promedio24h: prom(t.s24, t.n24),
+        juicios24h: t.n24,
+        promedio7d: prom(t.s7, t.n7),
+        juicios7d: t.n7,
+        semaforo: semaforoDeCalidad(prom(t.s24, t.n24), t.n24),
+      }))
+      // Lo peor arriba: un tenant sin juicios de 24 h va al final.
+      .sort((a, b) => (a.promedio24h ?? 101) - (b.promedio24h ?? 101) || b.juicios24h - a.juicios24h),
+    flags24h: [...flags.entries()].map(([flag, veces]) => ({ flag, veces })).sort((a, b) => b.veces - a.veces),
+    peores: [...del24]
+      .sort((a, b) => a.score - b.score || b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, 5)
+      .map((j) => ({ id: j.id, organizationId: j.organizationId, nombre: nombres.get(j.organizationId) ?? j.organizationId, score: j.score, flags: j.flags, motivo: j.motivo, createdAt: j.createdAt.toISOString() })),
+  };
+}
+
+/** El estado del juez según su última pasada (`conversia:vigilante:juez:ultima`). PURA. */
+export function estadoDelJuez(raw: { ts: number; juzgadas: number; candidatas: number; modo: string; topeUsd: number; gastadoHoyUsd: number; topeAlcanzado: boolean } | null, ahora: number): { semaforo: Semaforo; texto: string; modo: string | null; topeUsd: number | null; gastadoHoyUsd: number | null } {
+  if (!raw) return { semaforo: "gris", texto: "Todavía no corrió (corre cada hora)", modo: null, topeUsd: null, gastadoHoyUsd: null };
+  const min = Math.round((ahora - raw.ts) / 60_000);
+  const base = { modo: raw.modo, topeUsd: raw.topeUsd, gastadoHoyUsd: raw.gastadoHoyUsd };
+  if (raw.topeAlcanzado) return { semaforo: "amarillo", texto: `Paró por el tope diario de IA (US$ ${raw.topeUsd})`, ...base };
+  if (min > 150) return { semaforo: "rojo", texto: `No corre hace ${Math.round(min / 60)} h (debería cada hora)`, ...base };
+  const modo = raw.modo === "excepciones" ? "abre excepciones" : "solo registra (sin abrir excepciones)";
+  return { semaforo: "verde", texto: `Última pasada hace ${min} min: ${raw.juzgadas} de ${raw.candidatas} respuestas juzgadas · ${modo}`, ...base };
+}
+
 /** El semáforo general de la pantalla: el peor de todos. PURA. */
 export function peorSemaforo(lista: Semaforo[]): Semaforo {
   if (lista.includes("rojo")) return "rojo";

@@ -23,4 +23,7 @@ export * from "./web-fetch.js";
 export * from "./ssrf-guard.js";
 export * from "./sanitize.js";
 export * from "./orchestrator.js";
+// Vigilante V2 (ADR-26): rúbrica del juez de calidad y su juez determinista.
+export * from "./quality-rubric.js";
+export * from "./quality-judge-heuristic.js";
 export * from "./montos.js";

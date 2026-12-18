@@ -61,6 +61,7 @@ import { startWhatsappTokenHealth, runWhatsappTokenHealth } from "./whatsapp-tok
 import { startMetaCrmTokenHealth } from "./meta-crm-token-health";
 import { startContactOverageMeter } from "./contact-overage";
 import { contarJobFallido, startOpsMetrics } from "./ops-metrics";
+import { startBotQualityJudge } from "./bot-quality-judge";
 
 async function main() {
   const env = getEnv();
@@ -306,6 +307,7 @@ async function main() {
   const stopMetaCrmTokenHealth = startMetaCrmTokenHealth(); // token de Instagram/Messenger (190, vencimiento)
   const stopOverageMeter = startContactOverageMeter(); // excedente de contactos → billable post-pago
   const stopOpsMetrics = startOpsMetrics(connection); // vigilante V1: métricas por hora cada 5 min
+  const stopBotQualityJudge = startBotQualityJudge(connection); // vigilante V2: juez de calidad, cada hora
 
   // Latido para monitoreo: el worker escribe su timestamp cada 15 s con TTL 60 s.
   // La API lo lee en /health/status; si envejece, el worker está caído/atascado.
@@ -365,6 +367,7 @@ async function main() {
     stopMetaCrmTokenHealth();
     stopOverageMeter();
     stopOpsMetrics();
+    stopBotQualityJudge();
     stopTemplateSync();
     stopDailyDigests();
     // El scheduler espera su tick en curso (no corta un recordatorio a medias),
