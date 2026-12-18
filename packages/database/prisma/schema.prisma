@@ -2543,6 +2543,32 @@ model OpsMetricHourly {
   @@map("ops_metrics_hourly")
 }
 
+// VIGILANTE V2 (ADR-26) — JUICIOS DE CALIDAD. Cada hora el worker toma una muestra de respuestas
+// reales de los bots y un juez (claude-haiku-4-5) les pone banderas; la nota sale de las banderas
+// (`scoreFromFlags`, packages/agents/src/quality-rubric.ts). Una fila por mensaje juzgado (único:
+// dos réplicas o dos pasadas no juzgan lo mismo dos veces). El costo es de la PLATAFORMA: queda acá
+// y en el contador diario con tope, nunca en el consumo ni en los créditos del tenant. No guarda el
+// texto de la conversación: el transcript se lee de `messages` cuando alguien lo abre.
+model BotQualityReview {
+  id             String   @id @default(cuid())
+  organizationId String   @map("organization_id")
+  conversationId String   @map("conversation_id")
+  messageId      String   @unique @map("message_id")
+  agentId        String?  @map("agent_id")
+  score          Int
+  flags          String[]
+  motivo         String
+  sugerencia     String?
+  judgeModel     String   @map("judge_model")
+  tokens         Int      @default(0)
+  costUsd        Decimal  @default(0) @map("cost_usd") @db.Decimal(12, 6)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@index([createdAt])
+  @@map("bot_quality_reviews")
+}
+
 // Cupo de conversaciones por período (plan servicio-octubre-2026, E3). Cada
 // conversación cuenta UNA sola vez por período de facturación: la marca única
 // garantiza idempotencia entre workers; el counter lleva el agregado atómico.
