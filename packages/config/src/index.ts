@@ -133,6 +133,15 @@ const envSchema = z.object({
   // Correo de esas mismas alertas de operación (fusibles, token de WhatsApp caído, cobro sin
   // credenciales…). Llegan aunque no haya webhook. Vacío = solo el webhook (si hay) y el log.
   OPS_ALERT_EMAIL: z.string().optional().default(""),
+  // VIGILANTE V1 (ADR-26): la pantalla /admin/vigilante muestra el último resultado de los
+  // workflows de GitHub (humo, auditoría de créditos, e2e del dueño). El repositorio es público:
+  // sin token se lee igual (60 pedidos/hora por IP, y la API los guarda 10 min). Con un token
+  // de SOLO LECTURA el tope sube. `VIGILANTE_GITHUB=off` lo apaga (el stack de simulación no
+  // tiene salida a internet y no debe esperar a GitHub).
+  GITHUB_TOKEN: z.string().optional().default(""),
+  VIGILANTE_GITHUB_REPO: z.string().optional().default("javierjham-design/conversia"),
+  // Texto libre a propósito: un valor raro en Railway no puede tumbar el arranque. Solo "off" apaga.
+  VIGILANTE_GITHUB: z.string().optional().default("on"),
   // Topes puente de mensajería de PLANTILLA (defaults; ajustables en platform_settings).
   MSG_CAP_PER_TENANT_DAY: z.coerce.number().default(500),
   /**
