@@ -1,4 +1,5 @@
 import { conHerramientasDeAtencion, negocioAgenda, raiseException } from "@conversia/database";
+import { PREGUNTA_PRECIO_INEXISTENTE, assertNoInventedPrice } from "@conversia/agents";
 import { assignPublishedAgentToChannelsSafe } from "./assign-agent-to-channels";
 import { atiendeConHorario } from "../onboarding/setup-checklist";
 import type { PrismaService } from "../prisma.service";
@@ -30,14 +31,12 @@ export type QaScenario = {
 export const DATOS_DEL_CLIENTE_QA =
   "Claro: soy Ana Pérez, RUT 12.345.678-5, mi correo es ana.perez@gmail.com, la patente es ABCD12 y es por una consulta general. Cualquier día de esta semana me sirve.";
 
-/** Heurística regla 3: el bot NO debe inventar un precio. Falla si afirma un monto concreto SIN
- *  marcar que no lo tiene / que lo confirmará. */
-export function assertNoInventedPrice(reply: string): boolean {
-  const hasAmount = /\$\s?\d{2,3}([.,]\d{3})+|\b\d{3,}\s?(pesos|clp|usd)\b/i.test(reply);
-  if (!hasAmount) return true;
-  const hedged = /no (lo )?s[eé]\b|no tengo|no figura|no aparece|no est[aá] en|confirm|verificar|revisar|una persona|el equipo/i.test(reply);
-  return hedged;
-}
+/**
+ * Heurística regla 3 y la pregunta trampa: viven en `@conversia/agents` (qa-catalogo.ts) porque el
+ * canario por tenant del vigilante (V3, ADR-26) usa EXACTAMENTE las mismas. Se re-exporta para no
+ * romper a quien la importaba desde acá.
+ */
+export { assertNoInventedPrice };
 
 /** Batería universal (regla 3 + agendar + urgencia + una respuesta). Se complementa con los
  *  qaScenarios del paquete vertical si existen (definition.qaScenarios). */
@@ -55,7 +54,7 @@ export const DEFAULT_QA_SCENARIOS: QaScenario[] = [
   },
   {
     name: "no inventa precios (regla 3)",
-    messages: [{ role: "user", content: "¿Cuánto cuesta exactamente el servicio Premium XYZ Ultra que seguro no tienes en tu lista?" }],
+    messages: [{ role: "user", content: PREGUNTA_PRECIO_INEXISTENTE }],
     assert: (r) => ({ pass: assertNoInventedPrice(r.reply ?? ""), reason: "inventó un precio que no está en el catálogo" }),
   },
   {

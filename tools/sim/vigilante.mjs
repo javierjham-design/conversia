@@ -405,8 +405,10 @@ async function v1() {
     if (Number(jobs) !== rJobs) malas.push(`${sello}: jobs ${jobs} vs redis ${rJobs}`);
   }
   CHECK(plataforma.length === horasDeLaVentana && malas.length === 0, "CRITICO", "v1-fila-de-plataforma", malas.length ? malas.join(" · ") : `${plataforma.length} fila(s) de plataforma: suman las orgs y traen los contadores de Redis`, `una por hora (${horasDeLaVentana}), cuadrada`);
-  const quietas = psqlNum(`SELECT count(*) FROM ops_metrics_hourly WHERE organization_id IS NOT NULL AND inbound + bot_replied + human_replied + send_failed = 0 AND ai_cost_usd = 0;`);
-  CHECK(quietas === 0, "MEDIO", "v1-sin-filas-de-ceros", `${quietas} filas de orgs sin tráfico`, "0 (una org sin tráfico no tiene fila)");
+  // Desde V3 el canario por tenant marca su hora aunque el tenant no tenga tráfico (canary_ok): esas
+  // filas no son «de ceros», llevan el resultado del canario.
+  const quietas = psqlNum(`SELECT count(*) FROM ops_metrics_hourly WHERE organization_id IS NOT NULL AND inbound + bot_replied + human_replied + send_failed = 0 AND ai_cost_usd = 0 AND canary_ok IS NULL;`);
+  CHECK(quietas === 0, "MEDIO", "v1-sin-filas-de-ceros", `${quietas} filas de orgs sin tráfico`, "0 (una org sin tráfico no tiene fila de métricas)");
 
   // La pantalla: la API, 20 lecturas seguidas y 20 de a 5, y la página.
   const token = await loginSuperAdmin();
@@ -615,8 +617,102 @@ async function v2() {
   medidas.v2 = { orgs: orgs.map(({ token: _t, ...o }) => o), resumenes, gasto, conTope, maxMs };
 }
 
+// ═════════════════════════ V3 — canario por tenant y batería del vendedor ═════════════════════════
+const COSTO_POR_CANARIO = 0.0007; // una pregunta con gpt-4o-mini y un prompt de ~3.000 tokens
+
+/** Corre UNA pasada del canario por tenant dentro del worker del stack. */
+async function correrCanariosEnElWorker(env = {}) {
+  const e = Object.entries({ VIGILANTE_JUEZ_INCLUYE_MOCK: "on", VIGILANTE_JUEZ_MOCK_COSTO_USD: String(COSTO_POR_CANARIO), ...env }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+  for (let intento = 1; intento <= 5; intento++) {
+    const t0 = Date.now();
+    const out = execFileSync("docker", ["exec", ...e, WORKER, "node", "apps/worker/dist/tenant-canary-cli.js"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    const linea = out.split("\n").find((l) => l.startsWith("RESUMEN:"));
+    if (!linea) throw new Error(`el canario no devolvió resumen: ${out.slice(0, 200)}`);
+    const r = JSON.parse(linea.slice("RESUMEN:".length));
+    if (r) return { ...r, msExec: Date.now() - t0 };
+    await sleep(3000); // la pasada del worker tenía el cerrojo
+  }
+  throw new Error("el canario no tomó el cerrojo en 5 intentos");
+}
+
+/**
+ * 40 tenants nuevos con agente publicado y canal activo (más los que ya tenga el stack). Una pasada
+ * del canario: los 40 revisados dentro de la ventana de 30 min, nunca más de 2 a la vez, cada uno con
+ * su estado en Redis y la hora marcada, el costo de la plataforma = pasadas × costo y bajo el tope,
+ * ningún tenant cobrado. Después la batería del vendedor dos veces (con la IA mock falla la prueba
+ * gratis): un aviso y después una crítica en la org del vendedor, sin consumo registrado a esa org.
+ */
+async function v3() {
+  console.log("\n== V3 — canario por tenant (40) y batería del bot vendedor ==");
+  const N = Number(process.env.V3_ORGS ?? 40);
+  const stamp = Date.now().toString(36);
+  const inicio = new Date();
+  const orgs = [];
+  for (let k = 0; k < N; k++) orgs.push(await crearOrg(`v3-${stamp}-${k}`, ["barberia", "dental", "estetica", "generico"][k % 4]));
+  const ids = orgs.map((o) => o.orgId);
+  CHECK(orgs.length === N, "CRITICO", "v3-tenants", `${orgs.length} tenants con agente publicado y canal activo`, N);
+
+  const cobros = () => psqlFilas(`SELECT (SELECT count(*) FROM ai_requests WHERE organization_id IN ${sqlIn(ids)}), (SELECT count(*) FROM usage_events WHERE organization_id IN ${sqlIn(ids)}), (SELECT count(*) FROM conversation_credit_ledger WHERE organization_id IN ${sqlIn(ids)});`)[0].join("/");
+  const cobrosAntes = cobros();
+  const claveGasto = `conversia:vigilante:ia-usd:${new Date().toISOString().slice(0, 10)}`;
+  redis("DEL", claveGasto);
+
+  const r = await correrCanariosEnElWorker();
+  const revisados = ids.filter((id) => {
+    try {
+      const e = JSON.parse(redis("GET", `conversia:health:canary:${id}`));
+      return e && e.ts >= inicio.getTime();
+    } catch {
+      return false;
+    }
+  }).length;
+  CHECK(revisados === N && r.ms < 30 * 60_000, "CRITICO", "v3-los-40-en-la-ventana", `${revisados}/${N} revisados en una pasada de ${(r.ms / 1000).toFixed(1)} s (${r.corridos} tenants en total en el stack)`, `${N} dentro de 30 min`);
+  CHECK(r.maxParalelo <= 2 && r.maxParalelo >= 1, "CRITICO", "v3-como-mucho-2-a-la-vez", `máximo en paralelo: ${r.maxParalelo}`, "≤ 2");
+  const marcadas = psqlNum(`SELECT count(*) FROM ops_metrics_hourly WHERE organization_id IN ${sqlIn(ids)} AND canary_ok IS NOT NULL AND hour >= ${sqlStr(inicioDeHora(inicio).toISOString())};`);
+  CHECK(marcadas === N, "ALTO", "v3-hora-marcada", `${marcadas} filas de la hora con canary_ok`, N);
+  const bien = r.ok;
+  CHECK(bien === r.corridos && r.fallan.length === 0, "ALTO", "v3-todos-responden", `${bien}/${r.corridos} responden bien`, "todos (la IA del stack responde siempre)");
+  const gasto = Number(redis("GET", claveGasto)) || 0;
+  CHECK(Math.abs(gasto - r.corridos * COSTO_POR_CANARIO) < 1e-6 && gasto <= 3 && !r.topeAlcanzado, "CRITICO", "v3-costo-de-la-plataforma-bajo-el-tope", `contador del día US$ ${gasto.toFixed(4)} = ${r.corridos} × ${COSTO_POR_CANARIO}`, "= pasadas × costo, ≤ US$ 3");
+  CHECK(cobros() === cobrosAntes, "CRITICO", "v3-ningun-tenant-cobrado", `ai_requests/usage_events/ledger: antes ${cobrosAntes}, después ${cobros()}`, "sin cambios");
+
+  // El tope: con presupuesto para 3 canarios, revisa 3 y para.
+  const gastoAntes = Number(redis("GET", claveGasto)) || 0;
+  const conTope = await correrCanariosEnElWorker({ VIGILANTE_IA_TOPE_USD: (gastoAntes + 3 * COSTO_POR_CANARIO + 0.00001).toFixed(6), ASSISTED_SETUP_PROVIDER_ORG_ID: orgs[0].orgId });
+  CHECK(conTope.topeAlcanzado && conTope.corridos === 3, "CRITICO", "v3-para-en-el-tope", `${conTope.corridos} de ${conTope.tenants} · tope alcanzado: ${conTope.topeAlcanzado}`, "3, sí");
+
+  // La batería del vendedor: una org «tubot» con su agente «conversia-ventas» (VIGILANTE_VENDEDOR por defecto).
+  let vendedor = psql("SELECT id FROM organizations WHERE slug='tubot' LIMIT 1;");
+  if (!vendedor) {
+    const v = await crearOrg(`v3-${stamp}-vendedor`, "generico");
+    psql(`UPDATE organizations SET slug='tubot' WHERE id=${sqlStr(v.orgId)};`);
+    psql(`UPDATE agents SET slug='conversia-ventas' WHERE id=${sqlStr(v.agentId)};`);
+    vendedor = v.orgId;
+  }
+  psql(`UPDATE platform_exceptions SET status='resolved', resolved_at=now() WHERE type='bateria_vendedor' AND organization_id=${sqlStr(vendedor)} AND status IN ('open','assigned');`);
+  redis("DEL", "conversia:vigilante:bateria");
+  const consumoVendedor = () => psqlNum(`SELECT count(*) FROM usage_events WHERE organization_id=${sqlStr(vendedor)};`);
+  const consumoAntes = consumoVendedor();
+  const token = await loginSuperAdmin();
+  const b1 = await http("POST", "/platform/vigilante/bateria", { token });
+  const b2 = await http("POST", "/platform/vigilante/bateria", { token });
+  const exc = psqlFilas(`SELECT severity, count(*) FROM platform_exceptions WHERE type='bateria_vendedor' AND organization_id=${sqlStr(vendedor)} AND status IN ('open','assigned') GROUP BY 1 ORDER BY 1;`);
+  CHECK(
+    b1.status < 300 && b2.status < 300 && b1.data?.escenarios?.length === 3 && b1.data?.ok === false && b2.data?.fallosSeguidos === 2 && JSON.stringify(exc) === JSON.stringify([["critical", "1"], ["warning", "1"]]),
+    "CRITICO",
+    "v3-bateria-aviso-y-critica",
+    `HTTP ${b1.status}/${b2.status} · escenarios ${JSON.stringify(b1.data?.escenarios?.map((e) => `${e.id}:${e.ok ? "ok" : "falla"}`))} · fallos seguidos ${b2.data?.fallosSeguidos} · excepciones ${JSON.stringify(exc)}`,
+    "3 escenarios, falla la prueba gratis con la IA mock: aviso y después crítica",
+  );
+  CHECK(consumoVendedor() === consumoAntes, "CRITICO", "v3-bateria-la-paga-la-plataforma", `usage_events del vendedor: antes ${consumoAntes}, después ${consumoVendedor()}`, "sin cambios (platformBilled)");
+
+  const vista = await http("GET", "/platform/vigilante", { token });
+  CHECK(vista.status === 200 && vista.data?.bateria?.semaforo === "rojo" && vista.data?.canarios?.texto?.includes("tenants responden bien"), "ALTO", "v3-pantalla", `batería ${vista.data?.bateria?.semaforo} «${vista.data?.bateria?.texto}» · canarios ${vista.data?.canarios?.semaforo} «${vista.data?.canarios?.texto}»`, "batería en rojo (2 horas seguidas) y el conteo del canario");
+  medidas.v3 = { pasada: r, conTope, bateria: [b1.data, b2.data] };
+}
+
 // ═════════════════════════ ejecución ═════════════════════════
-const OLAS = { v1, v2 };
+const OLAS = { v1, v2, v3 };
 const pedido = process.argv[2] ?? "all";
 const aCorrer = pedido === "all" ? Object.keys(OLAS) : pedido.split(",");
 for (const o of aCorrer) if (!OLAS[o]) {
