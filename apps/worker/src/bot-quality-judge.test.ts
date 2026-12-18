@@ -43,6 +43,7 @@ function deps(over: Partial<DepsDelJuez> & { veredictos?: Array<Veredicto | null
       return true;
     }),
     levantar: vi.fn(async () => true),
+    alertar: vi.fn(async () => undefined),
     promedio24h: vi.fn(async () => ({ promedio: 90, juicios: 20 })),
     gastado: vi.fn(async () => gasto),
     sumarGasto: vi.fn(async (usd: number) => {
@@ -115,6 +116,20 @@ describe("una pasada", () => {
     expect(r.topeAlcanzado).toBe(true);
     expect(d.juzgar).toHaveBeenCalledTimes(1);
     expect(d.levantar).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org_plataforma", type: "vigilante_tope_alcanzado", severity: "warning", dedupeKey: "2026-12-18" }));
+  });
+
+  it("si la excepción del tope no puede quedar (org de plataforma mal configurada), avisa por correo/webhook", async () => {
+    const d = deps({ candidatas: [cand(1)], levantar: vi.fn(async () => false) });
+    const r = await correrJuez(d, { ...CFG, topeUsd: 0 }, VENTANA);
+    expect(r.excepciones).toBe(0); // solo se cuentan las que de verdad quedaron
+    expect(d.alertar).toHaveBeenCalledWith(expect.objectContaining({ severity: "warning", dedupeKey: "vigilante-tope:2026-12-18" }));
+    expect((d.alertar as ReturnType<typeof vi.fn>).mock.calls[0][0].description).toContain("ASSISTED_SETUP_PROVIDER_ORG_ID");
+  });
+
+  it("con la excepción del tope en la cola, no manda además el correo", async () => {
+    const d = deps({ candidatas: [cand(1)] });
+    await correrJuez(d, { ...CFG, topeUsd: 0 }, VENTANA);
+    expect(d.alertar).not.toHaveBeenCalled();
   });
 
   it("el tope rige también en modo «registra» (es plata, no una excepción de calidad)", async () => {

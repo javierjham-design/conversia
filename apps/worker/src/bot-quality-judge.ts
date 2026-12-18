@@ -14,6 +14,7 @@ import {
 } from "@conversia/agents";
 import { getEnv } from "@conversia/config";
 import { getAdminPrisma, raiseException } from "@conversia/database";
+import { opsAlert } from "./ops-alert";
 
 /**
  * VIGILANTE V2 (ADR-26) — EL JUEZ DE CALIDAD DEL BOT.
@@ -170,7 +171,10 @@ export interface DepsDelJuez {
   juzgar(ctx: ContextoDelJuez): Promise<Juicio>;
   /** Guarda el juicio. `false` si ese mensaje ya estaba juzgado (otra réplica llegó antes). */
   guardar(c: Candidata, j: Juicio & { veredicto: Veredicto }): Promise<boolean>;
-  levantar(input: { organizationId: string; type: string; severity: "info" | "warning" | "critical"; title: string; detail: string; dedupeKey: string }): Promise<unknown>;
+  /** Levanta la excepción. `false` si no quedó en la cola (la base la rechazó). */
+  levantar(input: { organizationId: string; type: string; severity: "info" | "warning" | "critical"; title: string; detail: string; dedupeKey: string }): Promise<boolean>;
+  /** Aviso por los canales de operación (correo/webhook) cuando la excepción no pudo quedar. */
+  alertar(input: { summary: string; description: string; severity: "warning" | "critical"; dedupeKey: string }): Promise<void>;
   promedio24h(organizationId: string): Promise<{ promedio: number | null; juicios: number }>;
   gastado(): Promise<number>;
   sumarGasto(usd: number): Promise<void>;
@@ -209,15 +213,13 @@ export async function correrJuez(deps: DepsDelJuez, cfg: ConfigDelJuez, ventana:
     // El tope se mira ANTES de gastar: un juicio que lo pasaría no se hace.
     if ((await deps.gastado()) + estimado > cfg.topeUsd) {
       resumen.topeAlcanzado = true;
-      await deps.levantar({
-        organizationId: deps.orgDePlataforma,
-        type: "vigilante_tope_alcanzado",
-        severity: "warning",
-        title: `El vigilante alcanzó su tope diario de IA (US$ ${cfg.topeUsd})`,
-        detail: `El juez de calidad paró hasta mañana con ${candidatas.length - resumen.juzgadas - resumen.sinVeredicto - resumen.yaJuzgadas} respuestas sin juzgar en esta pasada. Subir VIGILANTE_IA_TOPE_USD da más muestra, no más precisión.`,
-        dedupeKey: dia,
-      });
-      resumen.excepciones++;
+      const title = `El vigilante alcanzó su tope diario de IA (US$ ${cfg.topeUsd})`;
+      const detail = `El juez de calidad paró hasta mañana con ${candidatas.length - resumen.juzgadas - resumen.sinVeredicto - resumen.yaJuzgadas} respuestas sin juzgar en esta pasada. Subir VIGILANTE_IA_TOPE_USD da más muestra, no más precisión.`;
+      const quedo = await deps.levantar({ organizationId: deps.orgDePlataforma, type: "vigilante_tope_alcanzado", severity: "warning", title, detail, dedupeKey: dia });
+      if (quedo) resumen.excepciones++;
+      // La excepción del tope vive en la org de la plataforma: si esa org no existe (variable mal
+      // puesta), la base la rechaza y el aviso se perdería en silencio. Que salga por correo/webhook.
+      else await deps.alertar({ summary: title, description: `${detail}\n\nNo quedó en la cola de excepciones: revisa ASSISTED_SETUP_PROVIDER_ORG_ID.`, severity: "warning", dedupeKey: `vigilante-tope:${dia}` });
       break;
     }
     const ctx = await deps.contexto(c);
@@ -241,7 +243,7 @@ export async function correrJuez(deps: DepsDelJuez, cfg: ConfigDelJuez, ventana:
       const org = await deps.nombreDeOrg(c.organizationId);
       const detalle = detalleDeLaExcepcion(ctx, v, c.conversationId);
       for (const e of excepciones) {
-        await deps.levantar({
+        const quedo = await deps.levantar({
           organizationId: c.organizationId,
           type: e.type,
           severity: e.severity,
@@ -249,7 +251,7 @@ export async function correrJuez(deps: DepsDelJuez, cfg: ConfigDelJuez, ventana:
           detail: detalle,
           dedupeKey: e.clave,
         });
-        resumen.excepciones++;
+        if (quedo) resumen.excepciones++;
       }
     }
   }
@@ -259,7 +261,7 @@ export async function correrJuez(deps: DepsDelJuez, cfg: ConfigDelJuez, ventana:
       const { promedio, juicios } = await deps.promedio24h(orgId);
       if (calidadBaja(promedio, juicios)) {
         const org = await deps.nombreDeOrg(orgId);
-        await deps.levantar({
+        const quedo = await deps.levantar({
           organizationId: orgId,
           type: "bot_calidad_baja",
           severity: "critical",
@@ -267,7 +269,7 @@ export async function correrJuez(deps: DepsDelJuez, cfg: ConfigDelJuez, ventana:
           detail: `Promedio de ${juicios} respuestas juzgadas en las últimas 24 h: ${Math.round(promedio!)}/100 (umbral 70). Ver las peores en /admin/vigilante.`,
           dedupeKey: dia,
         });
-        resumen.excepciones++;
+        if (quedo) resumen.excepciones++;
       }
     }
   }
@@ -417,6 +419,11 @@ export function depsReales(redis: IORedis, cfg: ConfigDelJuez, ahora: Date): Dep
     },
 
     levantar: (input) => raiseException(admin, input),
+
+    // Dedupe de UN DÍA en Redis (el juez corre cada hora: con el dedupe en memoria de una hora volvería a
+    // avisar cada pasada). El `set` de ioredis acepta EX/NX; su tipo con sobrecargas no calza con la firma
+    // mínima de `opsAlert`, de ahí la conversión.
+    alertar: (input) => opsAlert({ summary: input.summary, description: input.description, severity: input.severity }, { connection: redis as never, dedupeKey: input.dedupeKey, dedupeSeconds: 86_400 }),
 
     async promedio24h(organizationId) {
       const r = await admin.botQualityReview.aggregate({
