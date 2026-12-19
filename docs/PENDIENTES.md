@@ -87,6 +87,9 @@ Clínica Demo 0). Pendientes menores:
 | E2 | **Tasa de fallos de envío** como serie temporal | No | Nice-to-have | S |
 | E3 | **Watch paths por servicio** en el deploy (no recompilar los 3) | Pendiente | Menor (costo build) | S |
 | E4 | **Snapshots de uso / reserva atómica de tokens / add-ons / versionado de planes** | Pendiente (requiere DDL) | A futuro (facturación por consumo) | L + migración |
+| E5 | **Paginar `/admin/vigilante`** (tabla por tenant, nota de calidad, canarios) | Hoy trae todo en una lectura. En el stack de simulación, el p95 de la pantalla subió de 552 a 923 ms con 157 → 358 tenants (límite 1,5 s) | Sí, antes de pasar de **300 tenants** (ADR-26) | S-M |
+| E6 | **Resumen diario del vigilante también por WhatsApp** | No construido: hoy sale solo por correo a las 08:00 | Decisión del dueño (costo de Meta por mensaje) | S |
+| E7 | **Alertas del vigilante a BetterStack por webhook** (`OPS_ALERT_WEBHOOK_URL`) | Vacío: el plan gratis de BetterStack no trae webhooks de entrada; las alertas van solo por correo (previsto en `opsAlert`) | Solo si el dueño contrata la licencia de pago | S (config) |
 
 ## F. Cerrados o descartados (para que no reaparezcan)
 - ✅ Filtro **"origen: campaña"** en Contactos (PR #35).
