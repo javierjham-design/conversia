@@ -353,6 +353,18 @@ export function estadoDeAutocorreccion(
   return { semaforo: "verde" as Semaforo, texto: notas, modo, railway: worker.railway, resumen, ultimas };
 }
 
+// ───────────────────────── resumen diario (V5) ─────────────────────────
+
+/** ¿Salió el resumen de las 08:00? Rojo si no salió o si hace más de 26 h que no sale. PURA. */
+export function estadoDelResumenDiario(raw: { ts: number; asunto: string; ok: boolean } | null, ahora: number): { semaforo: Semaforo; texto: string } {
+  if (!raw) return { semaforo: "gris", texto: "Todavía no salió ninguno (sale a las 08:00 de Chile)" };
+  const h = Math.round((ahora - raw.ts) / 3_600_000);
+  if (!raw.ok) return { semaforo: "rojo", texto: "El último no salió: revisa OPS_ALERT_EMAIL y RESEND_API_KEY en el worker" };
+  if (h > 26) return { semaforo: "rojo", texto: `No sale hace ${h} h (debería cada mañana)` };
+  const hora = new Intl.DateTimeFormat("es-CL", { timeZone: "America/Santiago", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(raw.ts));
+  return { semaforo: "verde", texto: `Salió el ${hora}: «${raw.asunto}»` };
+}
+
 /** El semáforo general de la pantalla: el peor de todos. PURA. */
 export function peorSemaforo(lista: Semaforo[]): Semaforo {
   if (lista.includes("rojo")) return "rojo";
