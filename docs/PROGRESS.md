@@ -36,6 +36,24 @@ huella desde una misma IP en 10 min, 50 creados y 0 bloqueados; sin huella corta
 como ninguna; el techo en el 61.º; 139 borradores en la base = 139 respuestas 201; ningún 5xx. Con la API
 del stack sin leer la huella, la ola cae a 10 de 50: lo de antes.
 
+**L4 — el tope diario de IA avisa antes de enmudecer.** El tope por tenant (override → plan →
+`AI_DAILY_TOKEN_BUDGET_PER_ORG`, 3 millones) cortaba sin aviso previo. `apps/worker/src/tope-diario-ia.ts`:
+al 80 % sale `ai.budget_warning` al dueño y una excepción `tope_ia_tenant` en aviso; al 100 %,
+`ai.budget_reached` y la misma excepción en crítica. Cada umbral avisa **una vez por día del tenant** (en
+su zona: a las 23:30 de Chile ya es mañana en UTC), con un `SET NX` en Redis que sirve también entre
+réplicas; un salto del 79 % al 101 % avisa solo el 100 %. Los dos eventos reemplazan a `ai.token_cap`,
+que estaba en el catálogo y nadie mandaba. Al cortar, el cliente recibe «Estamos con alta demanda en este
+momento; te escribimos en breve» (antes: «en un momento te responde una persona», una promesa que nadie
+cumplía de noche), el mensaje va **marcado** como cortesía y la conversación queda con
+`meta.esperaHumana = { motivo: "tope_ia", desde }`. El scan de sin-responder ya no filtra por
+`aiEnabled` en la consulta: decide `debeAlertarSinResponder`, que alerta por una conversación cortada aunque
+tenga la IA apagada y aunque lo último haya sido la frase de cortesía, hasta que responda una persona; la
+marca vence a las 24 h para no alertar por siempre algo que ya atiende alguien. Ola `l4`, 7/7: un tenant
+que consume 3,2 millones en una hora simulada recibe UN aviso al 80 % (tres turnos), UN aviso al 100 %
+(siete turnos), los cuatro clientes del corte reciben la frase y ninguno queda mudo, sus conversaciones
+quedan marcadas, el scan las ve y se calla cuando responde una persona. Con el scan sin la regla nueva,
+la ola cae en rojo; sin el `SET NX`, dos pruebas unitarias.
+
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
 Origen: recorrido QA como cliente nuevo + auditoría de código de los flujos de canales
