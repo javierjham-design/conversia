@@ -49,7 +49,7 @@ export async function pauseAiWithFallback(
   organizationId: string,
   conversationId: string,
   reason: string,
-  opts: { text?: string } = {},
+  opts: { text?: string; cortesia?: string } = {},
 ): Promise<void> {
   try {
     const messageId = await withTenant(organizationId, async (tx) => {
@@ -63,10 +63,19 @@ export async function pauseAiWithFallback(
           status: "PENDING",
           authorType: "AGENT",
           visibility: "PUBLIC",
+          // L4 — la frase de cortesía va MARCADA: no es una respuesta, y el scan de sin-responder
+          // no puede darla por buena (ver `debeAlertarSinResponder`).
+          ...(opts.cortesia ? { payload: { cortesia: opts.cortesia } } : {}),
         },
         select: { id: true },
       });
-      await tx.conversation.update({ where: { id: conversationId }, data: { aiEnabled: false } });
+      // L4 — y la conversación queda esperando a una persona, con el motivo y desde cuándo.
+      let meta: Record<string, unknown> | undefined;
+      if (opts.cortesia) {
+        const c = await tx.conversation.findUnique({ where: { id: conversationId }, select: { meta: true } });
+        meta = { ...((c?.meta as Record<string, unknown> | null) ?? {}), esperaHumana: { motivo: opts.cortesia, desde: new Date().toISOString() } };
+      }
+      await tx.conversation.update({ where: { id: conversationId }, data: { aiEnabled: false, ...(meta ? { meta: meta as object } : {}) } });
       return m.id;
     });
     // Se envía por la cola normal de salientes (con su claim anti-doble-envío).

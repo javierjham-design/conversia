@@ -11,6 +11,7 @@ const TYPE_LABEL: Record<string, string> = {
   qa_failed: "QA falló",
   canario_degradado: "Canario degradado",
   saldo_gracia_sin_recarga: "Saldo 0 sin recarga",
+  tope_ia_tenant: "Tope diario de IA",
   recarga_fallida: "Recarga fallida",
   numero_salud: "Salud del número",
   hsm_rechazada: "Plantilla rechazada",

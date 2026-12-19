@@ -509,14 +509,32 @@ export const NOTIF_EVENTS: NotifEventDef[] = [
     link: "/ajustes",
   },
   {
-    key: "ai.token_cap",
-    title: "Tope de tokens de IA alcanzado",
-    body: "Se alcanzó el tope diario de tokens de IA. La IA queda en pausa.",
-    audience: ["tenant_admins", "owner"],
+    /**
+     * L4 (19-dic-2026) — EL TOPE DIARIO DE IA AVISA ANTES DE CORTAR. Al 80 %, una vez por día del
+     * tenant. Reemplaza a `ai.token_cap`, que estaba en el catálogo pero nadie lo mandaba: el corte
+     * llegaba sin aviso. En Conversia también por correo: el push es opcional en el montaje.
+     */
+    key: "ai.budget_warning",
+    title: "Tu asistente va en el {pct} % de su tope diario de IA",
+    body: "Hoy lleva {usados} de {tope} tokens. Al llegar al 100 % deja de responder con IA hasta la medianoche: tus clientes reciben un «te escribimos en breve» y las conversaciones pasan a tu equipo.",
+    audience: ["owner", "tenant_admins"],
     urgency: "critical",
-    channels: ["in_app", "email"],
+    channels: ["in_app", "web_push", "email", "whatsapp"],
     defaultChannels: ["in_app", "email"],
+    defaultChannelsPorMarca: { conversia: ["in_app", "web_push", "email"] },
     link: "/settings/ia",
+  },
+  {
+    // L4 — al 100 %, una vez por día del tenant. El enlace va a la bandeja: hay clientes esperando.
+    key: "ai.budget_reached",
+    title: "Tu asistente llegó a su tope diario de IA",
+    body: "Usó {usados} de {tope} tokens hoy. Hasta la medianoche, tus clientes reciben «estamos con alta demanda, te escribimos en breve» y las conversaciones quedan para tu equipo. Respóndelas desde la bandeja.",
+    audience: ["owner", "tenant_admins"],
+    urgency: "critical",
+    channels: ["in_app", "web_push", "email", "whatsapp"],
+    defaultChannels: ["in_app", "email"],
+    defaultChannelsPorMarca: { conversia: ["in_app", "web_push", "email"] },
+    link: "/inbox",
   },
   {
     // Notificación de PRUEBA (botón "Enviar prueba" en Ajustes → Notificaciones). El test la

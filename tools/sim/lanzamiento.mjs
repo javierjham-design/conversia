@@ -54,12 +54,12 @@ const psqlNum = (sql) => Number(psql(sql) || 0);
 
 // ───────────────────────── http ─────────────────────────
 /** Sin reintentos a propósito: reintentar un POST que quizá llegó contaría un borrador dos veces. */
-async function http(method, path, { body, headers = {} } = {}) {
+async function http(method, path, { body, headers = {}, token, origin = ORIGIN } = {}) {
   const t0 = Date.now();
   try {
     const res = await fetch(`${API}${path}`, {
       method,
-      headers: { "content-type": "application/json", ...headers },
+      headers: { "content-type": "application/json", ...(origin ? { Origin: origin } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const texto = await res.text();
@@ -73,6 +73,104 @@ async function http(method, path, { body, headers = {} } = {}) {
   } catch (e) {
     return { status: 599, data: String(e.cause?.code ?? e.message), ms: Date.now() - t0 };
   }
+}
+
+// ───────────────────────── tenants y mensajes del stack (como en vigilante.mjs) ─────────────────────────
+const REDIS_CONTAINER = process.env.SIM_REDIS_CONTAINER ?? "conversia-sim-redis";
+const WORKER = process.env.SIM_WORKER_CONTAINER ?? "conversia-sim-worker";
+const MOCK_TOKEN = process.env.MOCK_INBOUND_TOKEN ?? "dev-mock-inbound-token";
+let ORIGIN = process.env.SIM_ORIGIN_CV ?? null;
+
+/** Borra los contadores de antiabuso (una sola IP da de alta decenas de cuentas en la prueba). */
+function limpiarRateLimits() {
+  try {
+    execFileSync("docker", ["exec", "-i", REDIS_CONTAINER, "sh", "-c", "redis-cli --scan --pattern 'rl:*' | xargs -r redis-cli del >/dev/null"], { encoding: "utf8" });
+  } catch {
+    /* sin contadores que borrar */
+  }
+}
+
+function datosDeRegistro(etiqueta, vertical = "barberia") {
+  return {
+    email: `${etiqueta}@lanzamiento.sim.test`,
+    password: `Lanza-${etiqueta.slice(-6)}-A1x!`,
+    name: `Dueño ${etiqueta}`,
+    organizationName: `LAN ${etiqueta}`,
+    country: "CL",
+    vertical,
+    phone: "+56912345678",
+    whatsappConsent: true,
+  };
+}
+
+/** Qué Origin registra cuentas de marca Conversia en este stack (ver `prelanzamiento.mjs`). */
+async function detectarOrigen() {
+  if (ORIGIN) return ORIGIN;
+  for (const cand of ["https://app.conversia.cl", "http://localhost:3002"]) {
+    limpiarRateLimits();
+    const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const r = await http("POST", "/auth/register", { origin: cand, body: datosDeRegistro(`sonda-${stamp}`, "generico") });
+    if (r.status < 300 && r.data?.organizationId && psql(`SELECT brand FROM organizations WHERE id=${sqlStr(r.data.organizationId)};`) === "conversia") {
+      ORIGIN = cand;
+      return cand;
+    }
+  }
+  throw new Error("ningún Origin registra cuentas de marca Conversia en este stack (revisa WEB_URL_CONVERSIA en .env.sim)");
+}
+
+/** Org de marca Conversia con su asistente publicado y un canal MOCK. */
+async function crearOrg(etiqueta, vertical = "barberia") {
+  await detectarOrigen();
+  limpiarRateLimits();
+  const r = await http("POST", "/auth/register", { body: datosDeRegistro(etiqueta, vertical) });
+  if (r.status >= 300 || !r.data?.token) throw new Error(`registro ${etiqueta}: HTTP ${r.status} ${JSON.stringify(r.data).slice(0, 200)}`);
+  const orgId = r.data.organizationId;
+  const token = r.data.token;
+  const slug = psql(`SELECT slug FROM organizations WHERE id=${sqlStr(orgId)};`);
+  psql(`UPDATE agent_versions SET status='PUBLISHED', published_at=now() WHERE id=(SELECT v.id FROM agent_versions v JOIN agents a ON a.id=v.agent_id WHERE a.organization_id=${sqlStr(orgId)} AND a.deleted_at IS NULL ORDER BY v.created_at ASC LIMIT 1);`);
+  psql(`UPDATE agents SET active=true, current_version_id=(SELECT v.id FROM agent_versions v WHERE v.agent_id=agents.id AND v.status='PUBLISHED' ORDER BY v.created_at ASC LIMIT 1) WHERE organization_id=${sqlStr(orgId)} AND deleted_at IS NULL AND current_version_id IS NULL;`);
+  const agentId = psql(`SELECT id FROM agents WHERE organization_id=${sqlStr(orgId)} AND deleted_at IS NULL AND current_version_id IS NOT NULL ORDER BY created_at ASC LIMIT 1;`);
+  if (!agentId) throw new Error(`org ${slug}: sin agente publicado`);
+  const ch = await http("POST", "/channels", { token, body: { type: "MOCK", name: `Canal ${etiqueta}`, defaultAgentId: agentId } });
+  if (ch.status >= 300) throw new Error(`org ${slug}: no se pudo crear el canal MOCK (HTTP ${ch.status} ${JSON.stringify(ch.data).slice(0, 160)})`);
+  return { etiqueta, orgId, slug, token, agentId };
+}
+
+/** Un mensaje entrante de WhatsApp al canal MOCK de la org. */
+async function inbound(slug, phone, text) {
+  const wamid = `wamid.lan.${Date.now().toString(36)}.${randomBytes(4).toString("hex")}`;
+  const r = await http("POST", "/webhooks/whatsapp", {
+    origin: null,
+    headers: { "x-conversia-mock-token": MOCK_TOKEN },
+    body: {
+      object: "whatsapp_business_account",
+      entry: [{ id: "0", changes: [{ field: "messages", value: {
+        messaging_product: "whatsapp",
+        metadata: { display_phone_number: "56900000000", phone_number_id: `mock:${slug}` },
+        contacts: [{ profile: { name: `Cliente ${phone.slice(-4)}` }, wa_id: phone }],
+        messages: [{ from: phone, id: wamid, timestamp: String(Math.floor(Date.now() / 1000)), type: "text", text: { body: text } }],
+      } }] }],
+    },
+  });
+  return r.status < 300;
+}
+
+/** Espera hasta `ms` a que la conversación de `phone` tenga una respuesta saliente posterior a `desde`. */
+async function esperarRespuesta(orgId, phone, desde, ms = 90_000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const fila = psql(
+      `SELECT m.id, coalesce(m.payload->>'cortesia',''), m.body, c.id, c.ai_enabled FROM messages m JOIN conversations c ON c.id = m.conversation_id JOIN contacts k ON k.id = c.contact_id
+        WHERE m.organization_id=${sqlStr(orgId)} AND k.phone LIKE ${sqlStr(`%${phone.slice(-8)}`)} AND m.direction='OUTBOUND' AND m.created_at > ${sqlStr(desde.toISOString())}
+        ORDER BY m.created_at DESC LIMIT 1;`,
+    );
+    if (fila) {
+      const [id, cortesia, body, conversationId, aiEnabled] = fila.split("|");
+      return { id, cortesia, body, conversationId, aiEnabled: aiEnabled === "t" };
+    }
+    await sleep(1500);
+  }
+  return null;
 }
 
 async function puertaDeSeguridad() {
@@ -186,8 +284,81 @@ async function l3() {
   medidas.l3 = { red: RED, minutos: MIN, solicitudes: todos.length, creados, bloqueados: todos.filter((x) => x.status === 429).length };
 }
 
+// ═════════════════════════ L4 — tope diario de IA: avisar antes de enmudecer ═════════════════════════
+const FRASE_ALTA_DEMANDA = "¡Hola! Estamos con alta demanda en este momento; te escribimos en breve. 🙌";
+
+/** Simula consumo de IA del día: una fila `ai_tokens` como las que deja cada turno. */
+function consumir(orgId, tokens) {
+  psql(`INSERT INTO usage_events (id, organization_id, type, quantity, occurred_at) VALUES ('l4u_' || md5(random()::text), ${sqlStr(orgId)}, 'ai_tokens', ${tokens}, now());`);
+}
+const contarAvisos = (orgId, tipo) => psqlNum(`SELECT count(DISTINCT date_trunc('second', created_at)) FROM notifications WHERE organization_id=${sqlStr(orgId)} AND type=${sqlStr(tipo)};`);
+const contarExc = (orgId, sev) => psqlNum(`SELECT count(*) FROM platform_exceptions WHERE organization_id=${sqlStr(orgId)} AND type='tope_ia_tenant' AND severity=${sqlStr(sev)};`);
+
+/**
+ * Un tenant que consume 3,2 millones de tokens en una hora simulada (tope de 3 millones, el de
+ * producción): un aviso al 80 %, uno al 100 %, el bot responde «alta demanda, te escribimos en
+ * breve» en vez de quedarse mudo, y la conversación queda marcada para el scan de sin-responder.
+ */
+async function l4() {
+  console.log("\n== L4 — tope diario de IA: 3,2 millones de tokens en una hora simulada ==");
+  const TOPE = 3_000_000;
+  const stamp = Date.now().toString(36);
+  const o = await crearOrg(`l4-${stamp}`);
+  psql(`UPDATE organizations SET settings = jsonb_set(coalesce(settings, '{}'::jsonb), '{limits}', coalesce(settings->'limits', '{}'::jsonb) || '{"aiTokensDaily": ${TOPE}}'::jsonb) WHERE id=${sqlStr(o.orgId)};`);
+  const tel = (n) => `5697${stamp.slice(-4).replace(/\D/g, "7").padStart(4, "7")}${String(n).padStart(3, "0")}`;
+
+  // Al 82 %: el bot responde normal, y sale UN aviso aunque lleguen tres mensajes.
+  consumir(o.orgId, 2_460_000);
+  const antes = new Date(Date.now() - 1000);
+  for (let i = 1; i <= 3; i++) await inbound(o.slug, tel(i), `Hola, ¿tienen hora para mañana? (${i})`);
+  const normales = [];
+  for (let i = 1; i <= 3; i++) normales.push(await esperarRespuesta(o.orgId, tel(i), antes));
+  CHECK(normales.every((r) => r && !r.cortesia && r.body !== FRASE_ALTA_DEMANDA), "CRITICO", "l4-al-80-responde-normal", `${normales.filter((r) => r && !r.cortesia).length}/3 respuestas normales del bot`, "3 respuestas del bot, ninguna de cortesía");
+  await sleep(4000); // la cola de notificaciones escribe las filas in-app
+  const aviso80 = contarAvisos(o.orgId, "ai.budget_warning");
+  CHECK(aviso80 === 1 && contarExc(o.orgId, "warning") === 1, "CRITICO", "l4-un-aviso-al-80", `${aviso80} aviso(s) ai.budget_warning · ${contarExc(o.orgId, "warning")} excepción(es) tope_ia_tenant en aviso`, "1 y 1 (tres turnos sobre el 80 %, un solo aviso)");
+
+  // Al 107 %: tres clientes nuevos y uno que ya escribía. Cada uno recibe la frase; nadie queda mudo.
+  consumir(o.orgId, 740_000);
+  const despues = new Date(Date.now() - 1000);
+  const quienes = [4, 5, 6, 1];
+  for (const n of quienes) await inbound(o.slug, tel(n), `Hola, quiero agendar (${n})`);
+  const cortadas = [];
+  for (const n of quienes) cortadas.push(await esperarRespuesta(o.orgId, tel(n), despues));
+  const conFrase = cortadas.filter((r) => r && r.cortesia === "tope_ia" && r.body === FRASE_ALTA_DEMANDA);
+  CHECK(conFrase.length === quienes.length, "CRITICO", "l4-al-100-cortesia-no-silencio", `${conFrase.length}/${quienes.length} clientes recibieron «${FRASE_ALTA_DEMANDA}» · ${cortadas.filter((r) => !r).length} sin ninguna respuesta`, "todos con la frase de cortesía, ninguno mudo");
+  const marcadas = psqlNum(`SELECT count(*) FROM conversations WHERE id IN ${sqlIn(cortadas.filter(Boolean).map((r) => r.conversationId))} AND ai_enabled = false AND meta->'esperaHumana'->>'motivo' = 'tope_ia';`);
+  CHECK(marcadas === quienes.length, "ALTO", "l4-conversaciones-marcadas", `${marcadas}/${quienes.length} con la IA en pausa y marcadas «esperaHumana: tope_ia»`, "todas");
+
+  // Más mensajes sobre el tope: el aviso del 100 % sigue siendo uno.
+  for (let n = 7; n <= 9; n++) await inbound(o.slug, tel(n), `Hola (${n})`);
+  for (let n = 7; n <= 9; n++) await esperarRespuesta(o.orgId, tel(n), despues);
+  await sleep(4000);
+  const aviso100 = contarAvisos(o.orgId, "ai.budget_reached");
+  CHECK(aviso100 === 1 && contarExc(o.orgId, "critical") === 1 && contarAvisos(o.orgId, "ai.budget_warning") === 1, "CRITICO", "l4-un-aviso-al-100", `${aviso100} aviso(s) ai.budget_reached · ${contarExc(o.orgId, "critical")} excepción(es) crítica(s) · avisos del 80 % ${contarAvisos(o.orgId, "ai.budget_warning")}`, "1, 1 y sigue 1 (siete turnos sobre el 100 %)");
+
+  // El scan de sin-responder ve la conversación cortada: se la pone 4 min atrás y se corre el scan.
+  const conv = cortadas[0]?.conversationId;
+  psql(`UPDATE conversations SET last_message_at = now() - interval '4 minutes' WHERE id=${sqlStr(conv)};`);
+  const salida = execFileSync("docker", ["exec", WORKER, "node", "-e", "import('/app/apps/worker/dist/reliability-monitor.js').then(m=>m.scanUnanswered()).then(n=>{console.log('ALERTAS:'+n);process.exit(0)}).catch(e=>{console.error(e);process.exit(1)})"], { encoding: "utf8" });
+  await sleep(4000);
+  const alertada = psqlNum(`SELECT count(*) FROM notifications WHERE organization_id=${sqlStr(o.orgId)} AND type='conversation.unanswered' AND (meta->>'conversationId')=${sqlStr(conv)};`);
+  CHECK(alertada >= 1, "CRITICO", "l4-scan-sin-responder-la-ve", `${alertada} alerta(s) conversation.unanswered para la conversación cortada (${salida.trim().split("\n").pop()})`, "≥ 1: la frase de cortesía no cuenta como respuesta");
+
+  // Y en cuanto responde una persona, el scan la suelta.
+  psql(`INSERT INTO messages (id, organization_id, conversation_id, direction, author_type, body, status, created_at) VALUES ('l4h_' || md5(random()::text), ${sqlStr(o.orgId)}, ${sqlStr(conv)}, 'OUTBOUND', 'USER', 'Hola, te ayudo yo', 'SENT', now());`);
+  psql(`UPDATE conversations SET last_message_at = now() - interval '4 minutes' WHERE id=${sqlStr(conv)};`);
+  const antesDelSegundo = alertada;
+  execFileSync("docker", ["exec", WORKER, "node", "-e", "import('/app/apps/worker/dist/reliability-monitor.js').then(m=>m.scanUnanswered()).then(()=>process.exit(0))"], { encoding: "utf8" });
+  await sleep(4000);
+  const despuesDelHumano = psqlNum(`SELECT count(*) FROM notifications WHERE organization_id=${sqlStr(o.orgId)} AND type='conversation.unanswered' AND (meta->>'conversationId')=${sqlStr(conv)};`);
+  CHECK(despuesDelHumano === antesDelSegundo, "ALTO", "l4-responde-una-persona-y-se-calla", `alertas antes ${antesDelSegundo}, después ${despuesDelHumano}`, "sin alertas nuevas");
+
+  medidas.l4 = { org: o.slug, tope: TOPE, consumido: 3_200_000, aviso80, aviso100, cortadas: conFrase.length };
+}
+
 // ═════════════════════════ ejecución ═════════════════════════
-const OLAS = { l3 };
+const OLAS = { l3, l4 };
 const pedido = process.argv[2] ?? "all";
 const aCorrer = pedido === "all" ? Object.keys(OLAS) : pedido.split(",");
 for (const o of aCorrer) if (!OLAS[o]) {
