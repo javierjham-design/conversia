@@ -6,6 +6,7 @@ import { getEnv, allowedOriginsOf } from "@conversia/config";
 import { AppModule } from "./app.module";
 import { AllExceptionsFilter } from "./common/all-exceptions.filter";
 import { LIMITE_GENERAL, montarCuerposConArchivos } from "./common/body-limits";
+import { QueueService } from "./queues";
 
 async function bootstrap() {
   const env = getEnv();
@@ -41,7 +42,8 @@ async function bootstrap() {
     }),
   );
 
-  app.useGlobalFilters(new AllExceptionsFilter());
+  // Con el Redis de las colas: cada 5xx suma al contador por hora del vigilante (ADR-26).
+  app.useGlobalFilters(new AllExceptionsFilter(app.get(QueueService).connection));
   // CORS multi-marca: el panel de cada marca (TuBot y Conversia) debe poder llamar la API.
   // Para cada WEB_URL se permiten también el APEX y www del mismo dominio (hallazgo prod
   // 17-oct-2026: la landing/generador viven en conversia.cl y www.conversia.cl además de

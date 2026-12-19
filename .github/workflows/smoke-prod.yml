@@ -26,6 +26,11 @@ jobs:
           node-version: "22"
       # smoke-prod.mjs no tiene dependencias (fetch nativo) → sin install.
       - name: Smoke contra producción
+        # Vigilante V0 (ADR-26): cuando la API tenga `MONITOR_TOKEN`, `/health/status` responde 401
+        # a quien no lo trae. El humo lo lee de este secreto; mientras no exista, va vacío y el
+        # chequeo 11 sigue como hasta hoy.
+        env:
+          SMOKE_MONITOR_TOKEN: ${{ secrets.SMOKE_MONITOR_TOKEN }}
         run: node tools/sim/smoke-prod.mjs
 
       # Va DESPUÉS del humo a propósito: si el CLI de Railway o su token fallan, que no tape

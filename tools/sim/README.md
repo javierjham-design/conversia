@@ -85,6 +85,19 @@ existen o, peor, verdes vacíos. El orden que funciona, cada bloque con base lim
 Nunca `docker compose start worker` para revivir el worker: compose arranca también `db-init`, que
 vuelve a sembrar la base a mitad de la prueba. `docker start conversia-sim-worker`.
 
+## Vigilante (ADR-26, dic-2026)
+
+`tools/sim/vigilante.mjs` trae una ola por etapa del vigilante (`docs/PROMPT_VIGILANTE_2026-12.md`):
+
+- **v1** — métricas por hora y pantalla `/admin/vigilante`: 2.000 mensajes en 10 min sobre 20 orgs;
+  la tabla `ops_metrics_hourly` tiene que cuadrar ±0 con lo que aceptó el webhook y con la base, y la
+  pantalla responder en menos de 1,5 s. Espera la consolidación del worker (cada 5 min).
+
+Corre en cualquier modo del stack, mejor dentro de su red para medir la API y no el proxy de Windows:
+`bash tools/sim/vigilante-en-red.sh v1`. Para una pasada corta: `V1_MENSAJES=200 V1_MINUTOS=1`.
+El informe queda en `tools/sim/out/vigilante-resultados.json` (acumula las olas). `.env.sim` trae
+`VIGILANTE_GITHUB=off`: la pantalla no consulta GitHub desde la simulación.
+
 ## Carga de PUSH (M6.3)
 
 Verifica el despacho de notificaciones push bajo carga con un **mock del servicio push**.

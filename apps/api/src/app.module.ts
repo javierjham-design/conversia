@@ -49,6 +49,7 @@ import { RateLimitService } from "./common/rate-limit";
 import { RateLimitMiddleware } from "./common/rate-limit.middleware";
 import { PlatformAuthController } from "./platform/platform-auth.controller";
 import { PlatformController } from "./platform/platform.controller";
+import { VigilanteController } from "./platform/vigilante.controller";
 import { PlatformGuard } from "./platform/platform.guard";
 import { PlatformSessionService } from "./platform/platform-session.service";
 import { PublicController } from "./public/public.controller";
@@ -105,6 +106,7 @@ import { WorkflowsController } from "./workflows/workflows.controller";
     // Plataforma (super-admin) — autenticación y audiencia separadas
     PlatformAuthController,
     PlatformController,
+    VigilanteController, // vigilante V1 (ADR-26): la pantalla única /admin/vigilante
     ChargingController,
     CashController,
     ChargingWebhookController,
