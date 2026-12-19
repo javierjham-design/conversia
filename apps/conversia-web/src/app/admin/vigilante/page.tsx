@@ -17,7 +17,8 @@ type Vigilante = {
   salud: Array<{ clave: string; nombre: string; semaforo: Semaforo; detalle: string | null }>;
   consolidacion: { semaforo: Semaforo; texto: string };
   canario: { semaforo: Semaforo; texto: string; ts: number | null };
-  bateria: { semaforo: Semaforo; texto: string; ts: number | null };
+  canarios: { semaforo: Semaforo; texto: string; fallan: Array<{ organizationId: string; nombre: string; detalle: string; fallosSeguidos: number }> };
+  bateria: { semaforo: Semaforo; texto: string; ts: number | null; escenarios: Array<{ id: string; nombre: string; ok: boolean; motivo: string }> };
   workflows: Array<{ archivo: string; nombre: string; semaforo: Semaforo; texto: string; haceHoras: number | null; url: string | null }>;
   githubError: string | null;
   excepciones: {
@@ -110,6 +111,8 @@ export default function AdminVigilante() {
   const [data, setData] = useState<Vigilante | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cargando, setCargando] = useState(false);
+  const [corriendoBateria, setCorriendoBateria] = useState(false);
+  const [avisoBateria, setAvisoBateria] = useState<string | null>(null);
   const vivo = useRef(true);
 
   const cargar = useCallback(() => {
@@ -126,6 +129,20 @@ export default function AdminVigilante() {
       })
       .finally(() => vivo.current && setCargando(false));
   }, []);
+
+  async function correrBateria() {
+    setCorriendoBateria(true);
+    setAvisoBateria(null);
+    try {
+      await padmin("/platform/vigilante/bateria", { method: "POST" });
+      setAvisoBateria("Batería corrida: el resultado ya está arriba.");
+      cargar();
+    } catch (e) {
+      setAvisoBateria((e as Error).message || "No pudimos correr la batería. Vuelve a intentarlo en un minuto.");
+    } finally {
+      setCorriendoBateria(false);
+    }
+  }
 
   useEffect(() => {
     vivo.current = true;
@@ -170,7 +187,25 @@ export default function AdminVigilante() {
             <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
               <Tarjeta titulo="Bots">
                 <Fila s={data.canario.semaforo} nombre="Canario (bot de TuBot, cada 15 min)" texto={data.canario.texto} />
-                <Fila s={data.bateria.semaforo} nombre="Batería del bot vendedor" texto={data.bateria.texto} />
+                <Fila s={data.canarios.semaforo} nombre="Canario por tenant (cada 30 min)" texto={data.canarios.texto} />
+                {data.canarios.fallan.map((f) => (
+                  <p key={f.organizationId} className="text-dim" style={{ margin: "2px 0 0 20px", fontSize: 12 }}>
+                    <a href={`/admin/organizations/${f.organizationId}`} className="text-accent" style={{ textDecoration: "none" }}>{f.nombre}</a>: {f.detalle}
+                    {f.fallosSeguidos > 1 ? ` (${f.fallosSeguidos} seguidos)` : ""}
+                  </p>
+                ))}
+                <Fila s={data.bateria.semaforo} nombre="Batería del bot vendedor (cada hora)" texto={data.bateria.texto} />
+                {data.bateria.escenarios.map((e) => (
+                  <p key={e.id} className="text-dim" style={{ margin: "2px 0 0 20px", fontSize: 12 }}>
+                    {e.ok ? "✓" : "✗"} {e.nombre}: {e.motivo}
+                  </p>
+                ))}
+                <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "8px 0 0 20px", flexWrap: "wrap" }}>
+                  <button onClick={correrBateria} disabled={corriendoBateria} style={{ fontSize: 12, padding: "5px 11px", borderRadius: 999, border: "1px solid var(--line)", background: "transparent", color: "var(--ink)", cursor: "pointer", opacity: corriendoBateria ? 0.6 : 1 }}>
+                    {corriendoBateria ? "Corriendo la batería…" : "Correr la batería ahora"}
+                  </button>
+                  {avisoBateria ? <span className="text-dim" style={{ fontSize: 12 }}>{avisoBateria}</span> : null}
+                </div>
                 <Fila s={data.consolidacion.semaforo} nombre="Métricas por hora" texto={data.consolidacion.texto} />
               </Tarjeta>
               <Tarjeta titulo="Chequeos diarios (GitHub)">

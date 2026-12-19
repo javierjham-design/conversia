@@ -14,6 +14,7 @@ import {
 } from "@conversia/agents";
 import { getEnv } from "@conversia/config";
 import { getAdminPrisma, raiseException } from "@conversia/database";
+import { vigilanteGastoKey } from "@conversia/types";
 import { opsAlert } from "./ops-alert";
 
 /**
@@ -43,10 +44,8 @@ export const MAX_POR_TENANT = 5;
 export const MAX_VENDEDOR = 60;
 const HORA_MS = 3_600_000;
 
-/** Contador diario (UTC) del gasto de IA del vigilante. Lo comparten el juez (V2) y los canarios (V3). */
-export function gastoDelDiaKey(ahora: Date): string {
-  return `conversia:vigilante:ia-usd:${ahora.toISOString().slice(0, 10)}`;
-}
+/** Contador diario (UTC) del gasto de IA del vigilante (`@conversia/types`, compartido con la API). */
+export const gastoDelDiaKey = vigilanteGastoKey;
 
 // ───────────────────────── configuración ─────────────────────────
 

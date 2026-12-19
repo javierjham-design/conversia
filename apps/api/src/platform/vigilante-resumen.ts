@@ -249,6 +249,56 @@ export function estadoDelJuez(raw: { ts: number; juzgadas: number; candidatas: n
   return { semaforo: "verde", texto: `Última pasada hace ${min} min: ${raw.juzgadas} de ${raw.candidatas} respuestas juzgadas · ${modo}`, ...base };
 }
 
+// ───────────────────────── canario por tenant y batería del vendedor (V3) ─────────────────────────
+
+export interface ResumenDeCanarios {
+  ts: number;
+  tenants: number;
+  corridos: number;
+  ok: number;
+  fallan: Array<{ organizationId: string; nombre: string; detalle: string; fallosSeguidos: number }>;
+  topeAlcanzado: boolean;
+}
+
+/**
+ * El canario por tenant (corre cada 30 min). Los que fallan se muestran solo si son de la marca del
+ * super admin (D8); el conteo general es de la plataforma. PURA.
+ */
+export function estadoDeCanarios(raw: ResumenDeCanarios | null, orgsDeLaMarca: Set<string>, ahora: number) {
+  if (!raw) return { semaforo: "gris" as Semaforo, texto: "Todavía no corrió (corre cada 30 min)", fallan: [] as ResumenDeCanarios["fallan"] };
+  const fallan = raw.fallan.filter((f) => orgsDeLaMarca.has(f.organizationId));
+  const min = Math.round((ahora - raw.ts) / 60_000);
+  if (min > 70) return { semaforo: "rojo" as Semaforo, texto: `No corre hace ${min} min (debería cada 30)`, fallan };
+  const base = `${raw.ok} de ${raw.corridos} tenants responden bien (hace ${min} min)`;
+  if (raw.topeAlcanzado) return { semaforo: "amarillo" as Semaforo, texto: `${base} · paró por el tope diario de IA`, fallan };
+  if (fallan.some((f) => f.fallosSeguidos >= 2)) return { semaforo: "rojo" as Semaforo, texto: `${base} · ${fallan.length} con problemas`, fallan };
+  if (fallan.length) return { semaforo: "amarillo" as Semaforo, texto: `${base} · ${fallan.length} fallaron una vez`, fallan };
+  return { semaforo: "verde" as Semaforo, texto: base, fallan };
+}
+
+export interface ResultadoDeBateria {
+  ts: number;
+  ok: boolean;
+  sinVendedor: boolean;
+  topeAlcanzado: boolean;
+  fallosSeguidos: number;
+  escenarios: Array<{ id: string; nombre: string; ok: boolean; motivo: string }>;
+}
+
+/** La batería horaria del bot vendedor. PURA. */
+export function estadoDeLaBateria(raw: ResultadoDeBateria | null, ahora: number) {
+  const escenarios = raw?.escenarios.map((e) => ({ id: e.id, nombre: e.nombre, ok: e.ok, motivo: e.motivo })) ?? [];
+  if (!raw) return { semaforo: "gris" as Semaforo, texto: "Todavía no corrió (corre cada hora)", ts: null, escenarios };
+  if (raw.sinVendedor) return { semaforo: "gris" as Semaforo, texto: "No hay bot vendedor configurado (VIGILANTE_VENDEDOR) o no tiene versión publicada", ts: raw.ts, escenarios };
+  const min = Math.round((ahora - raw.ts) / 60_000);
+  if (min > 150) return { semaforo: "rojo" as Semaforo, texto: `No corre hace ${Math.round(min / 60)} h (debería cada hora)`, ts: raw.ts, escenarios };
+  if (raw.topeAlcanzado) return { semaforo: "amarillo" as Semaforo, texto: "Paró por el tope diario de IA del vigilante", ts: raw.ts, escenarios };
+  const bien = escenarios.filter((e) => e.ok).length;
+  if (raw.ok) return { semaforo: "verde" as Semaforo, texto: `${bien} de ${escenarios.length} escenarios bien (hace ${min} min)`, ts: raw.ts, escenarios };
+  const mal = escenarios.filter((e) => !e.ok).map((e) => e.nombre.toLowerCase()).join(", ");
+  return { semaforo: (raw.fallosSeguidos >= 2 ? "rojo" : "amarillo") as Semaforo, texto: `Falla: ${mal}${raw.fallosSeguidos >= 2 ? ` (${raw.fallosSeguidos} horas seguidas)` : ""}`, ts: raw.ts, escenarios };
+}
+
 /** El semáforo general de la pantalla: el peor de todos. PURA. */
 export function peorSemaforo(lista: Semaforo[]): Semaforo {
   if (lista.includes("rojo")) return "rojo";

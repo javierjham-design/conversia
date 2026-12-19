@@ -2536,6 +2536,8 @@ model OpsMetricHourly {
   api5xx         Int      @default(0) @map("api_5xx") // solo en la fila de plataforma
   jobsFailed     Int      @default(0) @map("jobs_failed") // solo en la fila de plataforma
   aiCostUsd      Decimal  @default(0) @map("ai_cost_usd") @db.Decimal(12, 6)
+  // V3: ¿el canario del tenant respondió bien en TODAS sus pasadas de esta hora? NULL = no corrió.
+  canaryOk       Boolean? @map("canary_ok")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
   @@unique([hour, organizationId])

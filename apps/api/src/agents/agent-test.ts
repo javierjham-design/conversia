@@ -119,7 +119,18 @@ export function modeloDelSimulador(
  * vigencia / tope diario de tokens y registra el consumo (meta.source="agent_tester").
  * Parametrizado por orgId → lo llaman tenant y plataforma por igual.
  */
-export async function runAgentTest(prisma: PrismaService, orgId: string, agentId: string, input: AgentTestInput) {
+/**
+ * `platformBilled` (vigilante V3, ADR-26): la corrida la paga la PLATAFORMA (la batería horaria del bot
+ * vendedor). No se mira el tope diario de tokens del tenant ni se le registra consumo: el que llama
+ * recibe `usage` y lo carga al contador de la plataforma. Lección del 10-dic-2026: el probador
+ * corriendo para la plataforma agotó el tope diario del tenant TuBot. Es una opción del SERVIDOR: no
+ * está en `testSchema`, así que ningún pedido del panel puede activarla.
+ */
+export interface OpcionesDelProbador {
+  platformBilled?: boolean;
+}
+
+export async function runAgentTest(prisma: PrismaService, orgId: string, agentId: string, input: AgentTestInput, opciones: OpcionesDelProbador = {}) {
   const env = getEnv();
 
   const loaded = await prisma.withTenant(orgId, async (tx) => {
@@ -161,7 +172,7 @@ export async function runAgentTest(prisma: PrismaService, orgId: string, agentId
   if (!vigencia.vigente) {
     return { ok: false, blocked: true, error: "La vigencia del servicio venció; la IA está detenida." };
   }
-  const budget = await prisma.withTenant(orgId, async (tx) => {
+  const budget = opciones.platformBilled ? 0 : await prisma.withTenant(orgId, async (tx) => {
     const override = (orgSettings.limits as Record<string, number> | undefined)?.aiTokensDaily;
     if (typeof override === "number") return override;
     const sub = await tx.subscription.findFirst({ where: { status: { in: ["ACTIVE", "TRIALING"] } }, orderBy: { createdAt: "desc" } });
@@ -301,7 +312,7 @@ export async function runAgentTest(prisma: PrismaService, orgId: string, agentId
       }
     }
 
-    await prisma.withTenant(orgId, (tx) =>
+    if (!opciones.platformBilled) await prisma.withTenant(orgId, (tx) =>
       tx.usageEvent.create({
         data: {
           organizationId: orgId,

@@ -1,6 +1,7 @@
-import { Controller, Get, Header, NotFoundException, Param, Req, UseGuards } from "@nestjs/common";
+import { ConflictException, Controller, Get, Header, NotFoundException, Param, Post, Req, UseGuards } from "@nestjs/common";
 import { getEnv } from "@conversia/config";
 import { OPS_METRICS_LAST_KEY } from "@conversia/types";
+import { BATERIA_KEY, BateriaVendedorService } from "../agents/bateria-vendedor.service";
 import { reunirChequeos } from "../health.controller";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
@@ -12,6 +13,8 @@ import {
   chequeosParaPantalla,
   estadoDeConsolidacion,
   estadoDeWorkflow,
+  estadoDeCanarios,
+  estadoDeLaBateria,
   estadoDelCanario,
   estadoDelJuez,
   peorSemaforo,
@@ -36,6 +39,7 @@ export class VigilanteController {
   constructor(
     private prisma: PrismaService,
     private queues: QueueService,
+    private bateriaVendedor: BateriaVendedorService,
   ) {}
 
   @Get()
@@ -51,7 +55,7 @@ export class VigilanteController {
     const orgs = await db.organization.findMany({ where: { brand: platformReqBrand(req) }, select: { id: true, name: true } });
     const orgIds = orgs.map((o) => o.id);
 
-    const [checks, filas, porSeveridad, recientes, ultimaRaw, canarioRaw, github, juicios, juezRaw] = await Promise.all([
+    const [checks, filas, porSeveridad, recientes, ultimaRaw, canarioRaw, github, juicios, juezRaw, canariosRaw, bateriaRaw] = await Promise.all([
       reunirChequeos(this.queues, this.prisma),
       db.opsMetricHourly.findMany({ where: { hour: { gte: desde }, OR: [{ organizationId: { in: orgIds } }, { organizationId: null }] } }),
       db.platformException.groupBy({ by: ["severity"], where: { organizationId: { in: orgIds }, status: { in: ["open", "assigned"] } }, _count: { _all: true } }),
@@ -65,6 +69,9 @@ export class VigilanteController {
         select: { id: true, organizationId: true, conversationId: true, score: true, flags: true, motivo: true, createdAt: true },
       }),
       redis.get("conversia:vigilante:juez:ultima").catch(() => null),
+      // V3: el canario por tenant (cada 30 min) y la batería del vendedor (cada hora).
+      redis.get("conversia:vigilante:canarios:ultima").catch(() => null),
+      redis.get(BATERIA_KEY).catch(() => null),
     ]);
 
     const nombres = new Map(orgs.map((o) => [o.id, o.name]));
@@ -80,6 +87,8 @@ export class VigilanteController {
     const consolidacion = estadoDeConsolidacion(ultima?.ts ?? null, ahora);
     const canario = estadoDelCanario(canarioRaw ? JSON.parse(canarioRaw) : null, ahora);
     const juez = estadoDelJuez(juezRaw ? JSON.parse(juezRaw) : null, ahora);
+    const canarios = estadoDeCanarios(canariosRaw ? JSON.parse(canariosRaw) : null, new Set(orgIds), ahora);
+    const bateria = estadoDeLaBateria(bateriaRaw ? JSON.parse(bateriaRaw) : null, ahora);
     const calidad = resumirCalidad(juicios, new Set(orgIds), nombres, ahora);
     const workflows = WORKFLOWS_VIGILADOS.map((w) => {
       const corrida = github.corridas[w.archivo] ?? null;
@@ -101,6 +110,8 @@ export class VigilanteController {
         consolidacion.semaforo,
         canario.semaforo,
         juez.semaforo,
+        canarios.semaforo,
+        bateria.semaforo,
         ...calidad.porTenant.map((t) => t.semaforo),
         ...workflows.map((w) => w.semaforo),
         abiertas.critical > 0 ? "rojo" : "verde",
@@ -108,8 +119,8 @@ export class VigilanteController {
       salud,
       consolidacion,
       canario,
-      // V3 la llena (batería horaria del bot vendedor contra «Conversia Ventas»).
-      bateria: { semaforo: "gris" as const, texto: "Llega con la etapa V3 del vigilante", ts: null },
+      canarios,
+      bateria,
       workflows,
       githubError: github.error,
       excepciones: {
@@ -121,6 +132,17 @@ export class VigilanteController {
       metricas,
       calidad: { ...calidad, juez },
     };
+  }
+
+  /**
+   * V3 — corre la batería del bot vendedor AHORA (la misma que corre cada hora). Gasta IA de la
+   * plataforma, con el mismo tope diario; reservada al super admin como el resto de esta pantalla.
+   */
+  @Post("bateria")
+  async correrBateria() {
+    const r = await this.bateriaVendedor.correr();
+    if (!r) throw new ConflictException("La batería ya está corriendo. Espera un par de minutos y vuelve a mirar el vigilante.");
+    return r;
   }
 
   /**

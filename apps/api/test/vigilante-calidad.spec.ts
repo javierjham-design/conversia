@@ -79,7 +79,8 @@ describe("el detalle de un juicio", () => {
   const handler = vig.slice(vig.indexOf('@Get("revisiones/:id")'));
   it("es de lectura y verifica la MARCA antes de mostrar una conversación (404 si es de otra)", () => {
     expect(handler).toMatch(/org\.brand \?\? "tubot"\) !== platformReqBrand\(req\)\) throw new NotFoundException/);
-    expect(vig).not.toMatch(/@(Post|Put|Patch|Delete)\(/);
+    // La única escritura de la pantalla es correr la batería del vendedor (V3); el detalle es un GET.
+    expect([...vig.matchAll(/@(Post|Put|Patch|Delete)\(([^)]*)\)/g)].map((m) => `${m[1]} ${m[2]}`)).toEqual(['Post "bateria"']);
   });
   it("el transcript se lee de messages al abrirlo (la tabla de juicios no copia la conversación)", () => {
     expect(handler).toContain("db.message.findMany");
