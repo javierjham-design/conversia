@@ -2,7 +2,7 @@
 
 ## 2026-12-19 — Ajustes de lanzamiento (L1–L7, un PR por etapa)
 
-Origen: `docs/CHECKLIST_LANZAMIENTO_2026-12.md` (B6 y C1–C5) y el encargo `docs/PROMPT_LANZAMIENTO_AJUSTES_2026-12.md`. Las etapas con carga traen su ola en `tools/sim/lanzamiento.mjs`, que corre SOLO contra el stack de simulación; el informe queda en `tools/sim/out/lanzamiento-resultados.json`.
+Origen: el checklist de lanzamiento de la campaña del 19-dic (puntos B6 y C1–C5, los que son de código) y Convi proactivo. Las etapas con carga traen su ola en `tools/sim/lanzamiento.mjs`, que corre SOLO contra el stack de simulación; el informe queda en `tools/sim/out/lanzamiento-resultados.json`.
 
 **L5 — endurecimiento menor.** (1) En producción la API **no arranca** si el Super Admin no tiene su
 propio `SUPER_ADMIN_SESSION_SECRET`, o si es igual a `JWT_SECRET` (`motivoParaNoArrancarSinSecretoDePlataforma`,
