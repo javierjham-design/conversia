@@ -6,9 +6,12 @@ import { getEnv, allowedOriginsOf } from "@conversia/config";
 import { AppModule } from "./app.module";
 import { AllExceptionsFilter } from "./common/all-exceptions.filter";
 import { LIMITE_GENERAL, montarCuerposConArchivos } from "./common/body-limits";
+import { motivoParaNoArrancarSinSecretoDePlataforma } from "./platform/platform.jwt";
 
 async function bootstrap() {
   const env = getEnv();
+  const sinSecretoDePlataforma = motivoParaNoArrancarSinSecretoDePlataforma(env);
+  if (sinSecretoDePlataforma) throw new Error(sinSecretoDePlataforma);
   // rawBody: necesario para verificar la firma HMAC de los webhooks de Meta
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
 
