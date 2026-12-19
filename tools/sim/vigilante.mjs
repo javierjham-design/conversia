@@ -416,9 +416,10 @@ async function v1() {
   const token = await loginSuperAdmin();
   const lat = [];
   let ultima = null;
+  let tsUltima = 0;
   for (let k = 0; k < 20; k++) {
     const r = await http("GET", "/platform/vigilante", { token });
-    if (r.status === 200) ultima = r.data;
+    if (r.status === 200) [ultima, tsUltima] = [r.data, Date.now()];
     lat.push(r.status === 200 ? r.ms : 99_999);
   }
   for (let k = 0; k < 4; k++) {
@@ -427,14 +428,32 @@ async function v1() {
   }
   const p = p95(lat);
   CHECK(p !== null && p < 1500, "ALTO", "v1-pantalla-responde-rapido", `GET /platform/vigilante p95 ${p} ms (máx ${Math.max(...lat)} ms, ${lat.length} lecturas)`, "< 1.500 ms");
-  const vistos = (ultima?.metricas?.porTenant ?? []).filter((t) => aceptados.has(t.organizationId));
+  // La tabla por tenant son los 25 con más entrantes en 24 h. Cada corrida de v1 deja 20 orgs con los
+  // mismos 100 entrantes, así que con corridas anteriores en el día las de ESTA pueden quedar fuera por
+  // empate: lo que se exige es que cada fila diga lo que dice la tabla horaria, que vaya ordenada, que
+  // las de V1 visibles traigan lo aceptado y que una de V1 falte solo si la tabla está llena con
+  // tenants de igual o más tráfico.
+  const porTenant = ultima?.metricas?.porTenant ?? [];
+  const desdeVista = new Date(inicioDeHora(new Date(tsUltima)).getTime() - 23 * HORA_MS);
+  const deLaTabla = new Map(
+    porTenant.length
+      ? psqlFilas(`SELECT organization_id, sum(inbound) FROM ops_metrics_hourly WHERE organization_id IN ${sqlIn(porTenant.map((t) => t.organizationId))} AND hour >= ${sqlStr(desdeVista.toISOString())} GROUP BY 1;`).map(([o, n]) => [o, Number(n)])
+      : [],
+  );
+  const distintas = porTenant.filter((t) => t.inbound !== deLaTabla.get(t.organizationId));
+  const ordenada = porTenant.every((t, i) => i === 0 || porTenant[i - 1].inbound >= t.inbound);
+  const vistos = porTenant.filter((t) => aceptados.has(t.organizationId));
   const malVistos = vistos.filter((t) => t.inbound !== aceptados.get(t.organizationId));
+  const piso = porTenant.length ? porTenant[porTenant.length - 1].inbound : 0;
+  const faltanSinRazon = [...aceptados].filter(([org, n]) => !vistos.some((t) => t.organizationId === org) && (porTenant.length < 25 || n > piso));
   CHECK(
-    ultima && ultima.salud?.length >= 8 && ultima.consolidacion?.semaforo === "verde" && vistos.length > 0 && malVistos.length === 0,
+    ultima && ultima.salud?.length >= 8 && ultima.consolidacion?.semaforo === "verde" && porTenant.length > 0 && distintas.length === 0 && ordenada && malVistos.length === 0 && faltanSinRazon.length === 0,
     "ALTO",
     "v1-pantalla-muestra-todo",
-    ultima ? `general ${ultima.general} · ${ultima.salud.length} chequeos · consolidación ${ultima.consolidacion.semaforo} · ${vistos.length} orgs de V1 en la tabla por tenant, ${malVistos.length} con otro número` : "sin respuesta",
-    "salud completa, consolidación verde y los entrantes por tenant iguales a los aceptados",
+    ultima
+      ? `general ${ultima.general} · ${ultima.salud.length} chequeos · consolidación ${ultima.consolidacion.semaforo} · tabla por tenant: ${porTenant.length} filas${ordenada ? " ordenadas" : " DESORDENADAS"}, ${distintas.length} distintas de la tabla horaria · ${vistos.length} orgs de V1 a la vista, ${malVistos.length} con otro número, ${faltanSinRazon.length} fuera sin razón (piso ${piso})`
+      : "sin respuesta",
+    "salud completa, consolidación verde y la tabla por tenant igual a la tabla horaria",
   );
   const web = await http("GET", "/admin/vigilante", { origin: null, base: WEB, headers: { accept: "text/html" } });
   CHECK(web.status === 200 && web.ms < 1500, "ALTO", "v1-pagina-web", `${WEB}/admin/vigilante → HTTP ${web.status} en ${web.ms} ms`, "200 en < 1.500 ms");
