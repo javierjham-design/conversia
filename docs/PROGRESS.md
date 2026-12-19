@@ -30,6 +30,33 @@ trae los contadores de Redis tal cual, 0 filas de orgs sin tráfico, consolidaci
 reglas rotas a propósito (5xx de `/health`, fallo reintentado, fila de ceros, cableado del contador,
 workflow viejo, operador) dan rojo en sus pruebas.
 
+**V2 — juez de calidad del bot sobre respuestas reales.** La rúbrica vive en
+`packages/agents/src/quality-rubric.ts`: las 11 banderas con su peso, el prompt del juez, el esquema
+zod de su salida y `scoreFromFlags`. La nota sale de las banderas, no del modelo, así es reproducible
+y lo que se calibra es la detección. Cada hora el worker (`apps/worker/src/bot-quality-judge.ts`)
+toma hasta 30 respuestas del bot desde la última pasada (ninguna organización más de 5) más todas las
+del vendedor (`VIGILANTE_VENDEDOR`, tope 60), sin tenants con la IA pausada, organizaciones borradas
+ni canales MOCK. Se las pasa a `claude-haiku-4-5` con las instrucciones del agente (resumidas a
+~1.500 tokens), los últimos 6 turnos y las herramientas que llamó, y guarda un juicio por mensaje en
+`bot_quality_reviews`. Nunca toca un agente. Nunca le cobra a un tenant: el costo queda en la tabla y
+en un contador diario de la plataforma con tope `VIGILANTE_IA_TOPE_USD` (3); al alcanzarlo para y lo
+avisa (y si la excepción no puede quedar, por correo/webhook). Arranca en
+`VIGILANTE_JUEZ_MODO=registra`: no abre excepciones hasta pasar la calibración con el modelo real y
+48 h registrando. En modo `excepciones` abre `bot_falla_critica` (precio inventado o derivación no
+ejecutada), `bot_respuesta_deficiente` (nota < 50, una por día) y `bot_calidad_baja` (promedio de
+24 h < 70 con ≥ 10 juicios). Calibración: 60 casos etiquetados a mano en
+`tools/sim/fixtures/juez/casos.json` (20 buenos, 40 con fallas, negocios ficticios). El juez
+determinista (`quality-judge-heuristic.ts`, el del stack y el de cada PR) pasa con 40/40 y 0/20;
+`juez-calibracion.mjs --real` corre con el modelo, y en GitHub solo a mano
+(`juez-calibracion.yml`, necesita el secreto `ANTHROPIC_API_KEY`). La pantalla suma la nota por
+tenant (24 h y 7 días), las banderas, las peores respuestas y el detalle de cada juicio con su
+conversación, que se lee de `messages` al abrirla (la tabla no copia el texto). Ola `v2`: 500
+respuestas sintéticas en 24 horas simuladas y 6 orgs, 10/10: juzgadas todas las respuestas del bot
+de esas orgs (518, contando los turnos previos del bot), 0 cobros a tenants, contador del día = tabla
+(US$ 2,096 bajo el tope), las excepciones justas por tenant (crítica + aviso en A, calidad baja en B,
+aviso en D, nada en C/E/F), ningún mensaje juzgado dos veces, pasada más lenta de 2,7 s por hora,
+y en el tope para con 3 de 10 y deja el aviso. Siete reglas rotas a propósito dan rojo en sus pruebas.
+
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
 Origen: recorrido QA como cliente nuevo + auditoría de código de los flujos de canales

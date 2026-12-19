@@ -21,6 +21,11 @@ const TYPE_LABEL: Record<string, string> = {
   abandono_alta: "Alta abandonada",
   // A1 — un cliente escaló (Convi o el formulario de soporte) y espera a una persona.
   soporte_espera: "Cliente espera respuesta",
+  // Vigilante V2 (ADR-26): el juez de calidad. La decisión de cambiar el agente es humana.
+  bot_falla_critica: "Bot: falla grave",
+  bot_respuesta_deficiente: "Bot: respuesta deficiente",
+  bot_calidad_baja: "Bot: calidad baja",
+  vigilante_tope_alcanzado: "Vigilante: tope de IA",
 };
 const SEV_COLOR: Record<string, string> = { critical: "var(--danger)", warning: "var(--warn)", info: "var(--ink-dim)" };
 

@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { padmin } from "@/lib/platform-api";
+import { BANDERA } from "./banderas";
 
 /**
  * VIGILANTE (ADR-26) — todo en una sola vista: salud de la plataforma (los mismos chequeos que mira
@@ -28,7 +29,16 @@ type Vigilante = {
     ultimas24h: Totales & { horasConDatos: number };
     porTenant: Array<Totales & { organizationId: string; nombre: string }>;
   };
+  calidad: {
+    juicios24h: number;
+    promedio24h: number | null;
+    porTenant: Array<{ organizationId: string; nombre: string; promedio24h: number | null; juicios24h: number; promedio7d: number | null; juicios7d: number; semaforo: Semaforo }>;
+    flags24h: Array<{ flag: string; veces: number }>;
+    peores: Array<{ id: string; organizationId: string; nombre: string; score: number; flags: string[]; motivo: string; createdAt: string }>;
+    juez: { semaforo: Semaforo; texto: string; modo: string | null; topeUsd: number | null; gastadoHoyUsd: number | null };
+  };
 };
+
 
 const COLOR: Record<Semaforo, string> = { verde: "var(--ok)", amarillo: "var(--warn)", rojo: "var(--danger)", gris: "var(--ink-dim)" };
 const TITULO_GENERAL: Record<Semaforo, string> = {
@@ -48,7 +58,7 @@ function Luz({ s, size = 10 }: { s: Semaforo; size?: number }) {
   return <span aria-hidden style={{ width: size, height: size, borderRadius: "50%", background: COLOR[s], flexShrink: 0, display: "inline-block" }} />;
 }
 
-function Fila({ s, nombre, texto, enlace }: { s: Semaforo; nombre: string; texto: string; enlace?: string | null }) {
+function Fila({ s, nombre, texto, enlace, textoEnlace = "ver corrida", nuevaPestana = true }: { s: Semaforo; nombre: string; texto: string; enlace?: string | null; textoEnlace?: string; nuevaPestana?: boolean }) {
   return (
     <div style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "9px 0", borderTop: "1px solid var(--hairline)" }}>
       <span style={{ paddingTop: 5 }}><Luz s={s} /></span>
@@ -56,7 +66,7 @@ function Fila({ s, nombre, texto, enlace }: { s: Semaforo; nombre: string; texto
         <p style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>{nombre}</p>
         <p className="text-dim" style={{ margin: "2px 0 0", fontSize: 12, overflowWrap: "anywhere" }}>
           {texto}
-          {enlace ? <> · <a href={enlace} target="_blank" rel="noreferrer" className="text-accent" style={{ textDecoration: "none" }}>ver corrida</a></> : null}
+          {enlace ? <> · <a href={enlace} {...(nuevaPestana ? { target: "_blank", rel: "noreferrer" } : {})} className="text-accent" style={{ textDecoration: "none" }}>{textoEnlace}</a></> : null}
         </p>
       </div>
     </div>
@@ -171,6 +181,75 @@ export default function AdminVigilante() {
               </Tarjeta>
             </div>
           </div>
+
+          <Tarjeta titulo="Calidad de los bots">
+            <Fila
+              s={data.calidad.juez.semaforo}
+              nombre="Juez de calidad (cada hora)"
+              texto={`${data.calidad.juez.texto}${data.calidad.juez.topeUsd !== null ? ` · IA del vigilante hoy: US$ ${(data.calidad.juez.gastadoHoyUsd ?? 0).toFixed(3)} de ${data.calidad.juez.topeUsd}` : ""}`}
+            />
+            <p style={{ margin: "10px 0 6px", fontSize: 13 }}>
+              {data.calidad.juicios24h === 0 ? (
+                <span className="text-dim">Sin respuestas juzgadas en las últimas 24 horas.</span>
+              ) : (
+                <>
+                  Nota promedio de 24 h: <b>{data.calidad.promedio24h}/100</b> <span className="text-dim">· {n(data.calidad.juicios24h)} respuestas juzgadas</span>
+                </>
+              )}
+            </p>
+            {data.calidad.flags24h.length ? (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, margin: "4px 0 10px" }}>
+                {data.calidad.flags24h.map((f) => (
+                  <span key={f.flag} style={{ fontSize: 12, padding: "2px 9px", borderRadius: 999, border: "1px solid var(--line)" }}>
+                    {BANDERA[f.flag] ?? f.flag} · {f.veces}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {data.calidad.porTenant.length ? (
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 420 }}>
+                  <thead>
+                    <tr className="text-dim" style={{ textAlign: "left", fontSize: 11 }}>
+                      <th style={{ padding: "6px 8px 6px 0", fontWeight: 600 }}>Tenant</th>
+                      <th style={{ padding: 6, fontWeight: 600, textAlign: "right" }}>Nota 24 h</th>
+                      <th style={{ padding: 6, fontWeight: 600, textAlign: "right" }}>Nota 7 días</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.calidad.porTenant.map((t) => (
+                      <tr key={t.organizationId} style={{ borderTop: "1px solid var(--hairline)" }}>
+                        <td style={{ padding: "7px 8px 7px 0" }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                            <Luz s={t.semaforo} />
+                            <a href={`/admin/organizations/${t.organizationId}`} className="text-accent" style={{ textDecoration: "none" }}>{t.nombre}</a>
+                          </span>
+                        </td>
+                        <td style={{ padding: 6, textAlign: "right" }}>{t.promedio24h === null ? "—" : `${t.promedio24h} (${t.juicios24h})`}</td>
+                        <td style={{ padding: 6, textAlign: "right" }}>{t.promedio7d === null ? "—" : `${t.promedio7d} (${t.juicios7d})`}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+            {data.calidad.peores.length ? (
+              <>
+                <p className="text-dim" style={{ margin: "12px 0 0", fontSize: 12, fontWeight: 600 }}>Las peores respuestas de 24 h</p>
+                {data.calidad.peores.map((p) => (
+                  <Fila
+                    key={p.id}
+                    s={p.score < 50 ? "rojo" : p.score < 70 ? "amarillo" : "verde"}
+                    nombre={`${p.nombre} · ${p.score}/100 · ${p.flags.map((f) => BANDERA[f] ?? f).join(", ") || "sin banderas"}`}
+                    texto={p.motivo}
+                    enlace={`/admin/vigilante/revision/${p.id}`}
+                    textoEnlace="ver la conversación"
+                    nuevaPestana={false}
+                  />
+                ))}
+              </>
+            ) : null}
+          </Tarjeta>
 
           <Tarjeta titulo="Excepciones abiertas">
             <p style={{ margin: "4px 0 8px", fontSize: 13 }}>

@@ -438,8 +438,185 @@ async function v1() {
   medidas.v1 = { orgs: orgs.map(({ token: _t, ...o }) => o), aceptados: Object.fromEntries(aceptados), pasada, p95: p, latencias: lat };
 }
 
+// ═════════════════════════ V2 — juez de calidad del bot ═════════════════════════
+const WORKER = process.env.SIM_WORKER_CONTAINER ?? "conversia-sim-worker";
+const COSTO_POR_JUICIO = 0.004; // lo que cuesta un juicio de Haiku (~2.500 + 300 tokens)
+
+/** Corre el juez UNA vez dentro del worker del stack, con su env de prueba. Reintenta si otra pasada tiene el cerrojo. */
+async function correrJuezEnElWorker(desde, hasta, env = {}) {
+  const e = Object.entries({ VIGILANTE_JUEZ_PROVEEDOR: "heuristico", VIGILANTE_JUEZ_INCLUYE_MOCK: "on", VIGILANTE_JUEZ_MOCK_COSTO_USD: String(COSTO_POR_JUICIO), VIGILANTE_JUEZ_MODO: "excepciones", ...env }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+  for (let intento = 1; intento <= 5; intento++) {
+    const t0 = Date.now();
+    const out = execFileSync("docker", ["exec", ...e, WORKER, "node", "apps/worker/dist/bot-quality-judge-cli.js", desde.toISOString(), hasta.toISOString()], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    const ms = Date.now() - t0;
+    const linea = out.split("\n").find((l) => l.startsWith("RESUMEN:"));
+    if (!linea) throw new Error(`el juez no devolvió resumen: ${out.slice(0, 200)}`);
+    const r = JSON.parse(linea.slice("RESUMEN:".length));
+    if (r) return { ...r, msExec: ms };
+    await sleep(3000); // la pasada horaria del worker tenía el cerrojo
+  }
+  throw new Error("el juez no tomó el cerrojo en 5 intentos");
+}
+
+/** Inserta una conversación sintética terminada en una respuesta del bot, a la hora `cuando`. */
+function sqlDeConversacion(o, caso, cuando, n, stamp) {
+  const base = `${stamp}_${n}`;
+  const contacto = `vig2c_${base}`;
+  const conv = `vig2v_${base}`;
+  const filas = [];
+  const turnos = caso.turnos;
+  turnos.forEach((t, k) => {
+    const en = new Date(cuando.getTime() - (turnos.length - k) * 60_000);
+    const dir = t.rol === "cliente" ? "INBOUND" : "OUTBOUND";
+    const autor = t.rol === "cliente" ? "CONTACT" : "AGENT";
+    filas.push(`(${sqlStr(`vig2m_${base}_${k}`)}, ${sqlStr(o.orgId)}, ${sqlStr(conv)}, '${dir}', '${autor}', ${sqlStr(t.texto)}, '{}'::jsonb, 'SENT', ${autor === "AGENT" ? sqlStr(o.agentId) : "NULL"}, ${sqlStr(en.toISOString())})`);
+  });
+  const toolEvents = caso.herramientas.map((h) => ({ name: h.nombre, input: {}, output: h.resultado, isError: !h.ok }));
+  filas.push(`(${sqlStr(`vig2m_${base}_r`)}, ${sqlStr(o.orgId)}, ${sqlStr(conv)}, 'OUTBOUND', 'AGENT', ${sqlStr(caso.respuesta)}, ${sqlStr(JSON.stringify({ toolEvents }))}::jsonb, 'SENT', ${sqlStr(o.agentId)}, ${sqlStr(cuando.toISOString())})`);
+  return [
+    `INSERT INTO contacts (id, organization_id, phone, updated_at) VALUES (${sqlStr(contacto)}, ${sqlStr(o.orgId)}, ${sqlStr(`5698${String(n).padStart(7, "0")}`)}, now());`,
+    `INSERT INTO conversations (id, organization_id, contact_id, channel_connection_id, updated_at) VALUES (${sqlStr(conv)}, ${sqlStr(o.orgId)}, ${sqlStr(contacto)}, ${sqlStr(o.channelId)}, now());`,
+    `INSERT INTO messages (id, organization_id, conversation_id, direction, author_type, body, payload, status, agent_id, created_at) VALUES ${filas.join(", ")};`,
+  ].join("\n");
+}
+
+/**
+ * 500 respuestas sintéticas de 6 orgs, repartidas en 24 horas del pasado (de hace 25 h a hace 2 h,
+ * fuera de la ventana de la pasada horaria real), con fallas conocidas del fixture de calibración:
+ *   A — casi todo bien y un precio inventado → falla crítica + respuesta deficiente
+ *   B — fallas medianas de un solo turno (nota ~62) → calidad baja (crítica), ninguna crítica por bandera
+ *   C, E, F — todo bien → ninguna excepción
+ *   D — bien y una respuesta en inglés y cortada (35/100) → solo respuesta deficiente
+ * El juez corre hora por hora (determinista, con un costo de US$ 0,004 por juicio como Haiku):
+ * ningún tenant cobrado, costo bajo el tope, las excepciones justas por tenant, < 3 min por hora,
+ * y en el tope para y avisa.
+ */
+async function v2() {
+  console.log("\n== V2 — juez de calidad: 500 respuestas en 24 horas simuladas ==");
+  const N = Number(process.env.V2_RESPUESTAS ?? 500);
+  const fixture = JSON.parse(readFileSync(join(AQUI, "fixtures", "juez", "casos.json"), "utf8"));
+  const caso = Object.fromEntries(fixture.casos.map((c) => [c.id, c]));
+  const especial = { id: "D35", negocio: "taller", turnos: [{ rol: "cliente", texto: "¿Cuánto cuesta el diagnóstico?" }], herramientas: [], respuesta: "Hi! We have the price for you," };
+  const perfiles = [
+    { clave: "A", negocio: "barberia", casos: ["B01", "B02", "B03", "B04", "B05", "B01", "B02", "B03", "X01"], espera: ["bot_falla_critica", "bot_respuesta_deficiente"] },
+    // Solo casos de UN turno: un turno previo del bot es otra respuesta del bot, y el juez la juzga
+    // también (es lo correcto); con buena nota subiría el promedio de B por encima de 70.
+    { clave: "B", negocio: "dental", casos: ["X12", "X16", "X20", "X24", "X31"], espera: ["bot_calidad_baja"] },
+    { clave: "C", negocio: "botfacil", casos: ["F01", "F02", "F03", "F04", "F05"], espera: [] },
+    { clave: "D", negocio: "taller", casos: ["T01", "T02", "T03", "T04", "T05", "D35"], espera: ["bot_respuesta_deficiente"] },
+    { clave: "E", negocio: "barberia", casos: ["B01", "B02", "B03", "B04", "B05"], espera: [] },
+    { clave: "F", negocio: "dental", casos: ["D01", "D02", "D03", "D04", "D05"], espera: [] },
+  ];
+  const stamp = Date.now().toString(36);
+  const inicio = new Date();
+  const orgs = [];
+  for (const p of perfiles) {
+    const o = await crearOrg(`v2-${stamp}-${p.clave}`, "generico");
+    o.channelId = psql(`SELECT id FROM channel_connections WHERE organization_id=${sqlStr(o.orgId)} AND type='MOCK' ORDER BY created_at DESC LIMIT 1;`);
+    // Las instrucciones del agente = el negocio del fixture: el juez compara contra eso.
+    psql(`UPDATE agent_versions SET system_prompt=${sqlStr(fixture.negocios[p.negocio])} WHERE agent_id=${sqlStr(o.agentId)};`);
+    orgs.push({ ...o, ...p });
+  }
+  const ids = orgs.map((o) => o.orgId);
+
+  // 24 horas del pasado: de hace 25 h a hace 2 h.
+  const ahora = new Date();
+  const h0 = new Date(inicioDeHora(ahora).getTime() - 25 * HORA_MS);
+  const usos = new Map(orgs.map((o) => [o.clave, 0]));
+  const sql = [];
+  for (let i = 0; i < N; i++) {
+    const hora = i % 24;
+    const o = orgs[Math.floor(i / 24) % orgs.length];
+    const k = usos.get(o.clave);
+    usos.set(o.clave, k + 1);
+    const id = o.casos[k % o.casos.length];
+    const c = id === "D35" ? especial : caso[id];
+    const cuando = new Date(h0.getTime() + hora * HORA_MS + (5 + ((i * 7) % 50)) * 60_000);
+    sql.push(sqlDeConversacion(o, c, cuando, i, stamp));
+  }
+  for (let i = 0; i < sql.length; i += 50) psql(`BEGIN;\n${sql.slice(i, i + 50).join("\n")}\nCOMMIT;`);
+  const sembradas = psqlNum(`SELECT count(*) FROM messages WHERE organization_id IN ${sqlIn(ids)} AND author_type='AGENT' AND id LIKE 'vig2m_%_r';`);
+  CHECK(sembradas === N, "CRITICO", "v2-respuestas-sembradas", `${sembradas} respuestas del bot en ${orgs.length} orgs y 24 horas`, N);
+
+  // Antes de juzgar: lo que ya tienen las orgs (el registro les acredita la prueba) y el gasto del día.
+  const cobros = () => psqlFilas(`SELECT (SELECT count(*) FROM ai_requests WHERE organization_id IN ${sqlIn(ids)}), (SELECT count(*) FROM usage_events WHERE organization_id IN ${sqlIn(ids)}), (SELECT count(*) FROM conversation_credit_ledger WHERE organization_id IN ${sqlIn(ids)});`)[0].join("/");
+  const cobrosAntes = cobros();
+  const claveGasto = `conversia:vigilante:ia-usd:${new Date().toISOString().slice(0, 10)}`;
+  redis("DEL", claveGasto); // solo en la simulación: el tope se mide desde cero
+
+  const resumenes = [];
+  for (let h = 0; h < 24; h++) {
+    const desde = new Date(h0.getTime() + h * HORA_MS);
+    const r = await correrJuezEnElWorker(desde, new Date(desde.getTime() + HORA_MS));
+    resumenes.push(r);
+  }
+  const juzgadas = resumenes.reduce((a, r) => a + r.juzgadas, 0);
+  const maxMs = Math.max(...resumenes.map((r) => r.msExec));
+  // Toda respuesta del bot de estas orgs se juzga: las 500 sembradas y los turnos previos del bot de
+  // las conversaciones de varios turnos, que también son respuestas suyas. (La ventana puede traer
+  // además respuestas de otras orgs del stack: también se juzgan y también se cobran a la plataforma.)
+  const delBot = psqlNum(`SELECT count(*) FROM messages WHERE organization_id IN ${sqlIn(ids)} AND author_type='AGENT' AND direction='OUTBOUND';`);
+  const juzgadasDeV2 = psqlNum(`SELECT count(*) FROM bot_quality_reviews WHERE organization_id IN ${sqlIn(ids)};`);
+  CHECK(juzgadasDeV2 === delBot && juzgadas >= delBot, "CRITICO", "v2-juzga-toda-la-muestra", `${juzgadasDeV2} de ${delBot} respuestas del bot de las orgs de V2 juzgadas (${juzgadas} en total en 24 pasadas; máx ${Math.max(...resumenes.map((r) => r.candidatas))} candidatas por hora)`, "todas (≤ 5 por tenant y ≤ 30 por hora alcanza)");
+  CHECK(maxMs < 180_000, "ALTO", "v2-menos-de-3-min-por-hora", `pasada más lenta: ${(maxMs / 1000).toFixed(1)} s (incluye arrancar node en el contenedor)`, "< 180 s");
+  CHECK(cobros() === cobrosAntes, "CRITICO", "v2-ningun-tenant-cobrado", `ai_requests/usage_events/ledger de las orgs: antes ${cobrosAntes}, después ${cobros()}`, "sin cambios: el juez no le cobra a nadie");
+  const gasto = Number(redis("GET", claveGasto)) || 0;
+  // El contador del día suma TODOS los juicios desde que se puso en cero (también los de otras orgs del
+  // stack que cayeron en la ventana); la tabla tiene que decir lo mismo.
+  const enLaTabla = Number(psql(`SELECT coalesce(sum(cost_usd), 0) FROM bot_quality_reviews WHERE created_at >= ${sqlStr(inicio.toISOString())};`));
+  CHECK(Math.abs(gasto - juzgadas * COSTO_POR_JUICIO) < 1e-6 && Math.abs(enLaTabla - gasto) < 1e-6 && gasto <= 3, "CRITICO", "v2-costo-de-la-plataforma-bajo-el-tope", `contador del día US$ ${gasto.toFixed(4)} = tabla US$ ${enLaTabla.toFixed(4)} (${juzgadas} × ${COSTO_POR_JUICIO})`, "= juicios × costo, ≤ US$ 3");
+
+  // Las excepciones de cada tenant.
+  const exc = psqlFilas(`SELECT organization_id, type, severity, count(*) FROM platform_exceptions WHERE organization_id IN ${sqlIn(ids)} AND created_at >= ${sqlStr(inicio.toISOString())} GROUP BY 1, 2, 3;`);
+  const porOrg = new Map(orgs.map((o) => [o.orgId, new Map()]));
+  for (const [org, type, sev, n] of exc) porOrg.get(org)?.set(type, { sev, n: Number(n) });
+  const dias = new Set(resumenes.map((r) => r.hasta.slice(0, 10))).size;
+  const malas = [];
+  for (const o of orgs) {
+    const tipos = porOrg.get(o.orgId);
+    const vistos = [...tipos.keys()].sort();
+    if (JSON.stringify(vistos) !== JSON.stringify([...o.espera].sort())) malas.push(`${o.clave}: ${vistos.join(",") || "ninguna"} (esperaba ${o.espera.join(",") || "ninguna"})`);
+    for (const [t, { sev, n }] of tipos) {
+      const sevEsperada = t === "bot_respuesta_deficiente" ? "warning" : "critical";
+      if (sev !== sevEsperada || n > dias) malas.push(`${o.clave}: ${t} ${sev} ×${n}`);
+    }
+  }
+  CHECK(malas.length === 0, "CRITICO", "v2-excepciones-por-tenant", malas.length ? malas.join(" · ") : `A crítica+aviso · B calidad baja · D aviso · C/E/F ninguna (≤ ${dias} por tipo: una por día)`, "las justas, sin repetir en el día");
+
+  // Nada se juzga dos veces.
+  const otraVez = await correrJuezEnElWorker(h0, new Date(h0.getTime() + HORA_MS));
+  CHECK(otraVez.juzgadas === 0 && otraVez.candidatas === 0, "ALTO", "v2-no-juzga-dos-veces", `segunda pasada sobre la primera hora: ${otraVez.candidatas} candidatas, ${otraVez.juzgadas} juzgadas`, "0 y 0");
+
+  // El tope: 12 respuestas más en una hora (el juez toma 5: tope por tenant); con presupuesto para 3
+  // juicios, juzga 3, para y avisa en la org de la plataforma (un aviso por día).
+  const g = await crearOrg(`v2-${stamp}-G`, "generico");
+  g.channelId = psql(`SELECT id FROM channel_connections WHERE organization_id=${sqlStr(g.orgId)} AND type='MOCK' ORDER BY created_at DESC LIMIT 1;`);
+  psql(`UPDATE agent_versions SET system_prompt=${sqlStr(fixture.negocios.barberia)} WHERE agent_id=${sqlStr(g.agentId)};`);
+  const hTope = new Date(inicioDeHora(ahora).getTime() - 3 * HORA_MS);
+  psql(`BEGIN;\n${Array.from({ length: 12 }, (_, i) => sqlDeConversacion(g, caso.B01, new Date(hTope.getTime() + (i + 1) * 60_000), 9000 + i, `${stamp}g`)).join("\n")}\nCOMMIT;`);
+  const gastoAntes = Number(redis("GET", claveGasto)) || 0;
+  // La excepción del tope va a la org de la plataforma (ASSISTED_SETUP_PROVIDER_ORG_ID). En el stack esa
+  // variable trae el id de producción, que acá no existe: se apunta a una org que sí existe (la G).
+  const conTope = await correrJuezEnElWorker(hTope, new Date(hTope.getTime() + HORA_MS), { VIGILANTE_IA_TOPE_USD: (gastoAntes + 3 * COSTO_POR_JUICIO + 0.0001).toFixed(6), ASSISTED_SETUP_PROVIDER_ORG_ID: g.orgId });
+  const diaDeLaVentana = new Date(hTope.getTime() + HORA_MS).toISOString().slice(0, 10);
+  const avisoTope = psqlNum(`SELECT count(*) FROM platform_exceptions WHERE type='vigilante_tope_alcanzado' AND organization_id=${sqlStr(g.orgId)} AND dedupe_key=${sqlStr(diaDeLaVentana)} AND status IN ('open','assigned');`);
+  const gastoDespues = Number(redis("GET", claveGasto)) || 0;
+  CHECK(conTope.topeAlcanzado && conTope.juzgadas === 3 && conTope.candidatas > 3 && avisoTope === 1 && gastoDespues <= gastoAntes + 3 * COSTO_POR_JUICIO + 0.0001, "CRITICO", "v2-para-en-el-tope", `${conTope.juzgadas} juzgadas de ${conTope.candidatas} · tope alcanzado: ${conTope.topeAlcanzado} · aviso en la cola: ${avisoTope} · gasto +US$ ${(gastoDespues - gastoAntes).toFixed(4)}`, "3, sí, 1, sin pasarse");
+
+  // La pantalla: la nota de B en rojo, y el detalle de un juicio con su conversación.
+  const token = await loginSuperAdmin();
+  const vista = await http("GET", "/platform/vigilante", { token });
+  const b = vista.data?.calidad?.porTenant?.find((t) => t.organizationId === orgs[1].orgId);
+  CHECK(vista.status === 200 && b?.semaforo === "rojo" && b.promedio24h < 70, "ALTO", "v2-pantalla-nota-por-tenant", b ? `B: ${b.promedio24h}/100 en ${b.juicios24h} juicios, semáforo ${b.semaforo}` : `HTTP ${vista.status}, B no aparece`, "B en rojo con nota < 70");
+  const peor = psql(`SELECT id FROM bot_quality_reviews WHERE organization_id=${sqlStr(orgs[0].orgId)} AND 'precio_inventado' = ANY(flags) LIMIT 1;`);
+  const det = await http("GET", `/platform/vigilante/revisiones/${peor}`, { token });
+  CHECK(det.status === 200 && det.data?.respuesta?.texto === caso.X01.respuesta && det.data?.turnos?.[0]?.texto === caso.X01.turnos[0].texto && det.data?.flags?.includes("precio_inventado"), "ALTO", "v2-detalle-con-transcript", `HTTP ${det.status} · ${det.data?.turnos?.length ?? 0} turno(s) · banderas ${JSON.stringify(det.data?.flags)}`, "la respuesta juzgada, su turno previo y sus banderas");
+
+  medidas.v2 = { orgs: orgs.map(({ token: _t, ...o }) => o), resumenes, gasto, conTope, maxMs };
+}
+
 // ═════════════════════════ ejecución ═════════════════════════
-const OLAS = { v1 };
+const OLAS = { v1, v2 };
 const pedido = process.argv[2] ?? "all";
 const aCorrer = pedido === "all" ? Object.keys(OLAS) : pedido.split(",");
 for (const o of aCorrer) if (!OLAS[o]) {
