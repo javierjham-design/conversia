@@ -299,6 +299,60 @@ export function estadoDeLaBateria(raw: ResultadoDeBateria | null, ahora: number)
   return { semaforo: (raw.fallosSeguidos >= 2 ? "rojo" : "amarillo") as Semaforo, texto: `Falla: ${mal}${raw.fallosSeguidos >= 2 ? ` (${raw.fallosSeguidos} horas seguidas)` : ""}`, ts: raw.ts, escenarios };
 }
 
+// ───────────────────────── autocorrección (V4) ─────────────────────────
+
+export interface AccionDeAutocorreccion {
+  id: string;
+  rule: string;
+  target: string;
+  reason: string;
+  result: string;
+  dryRun: boolean;
+  detail: string | null;
+  startedAt: Date;
+  resolved: boolean | null;
+  escalatedAt: Date | null;
+}
+
+/** Nombre en español de cada regla de la lista blanca. */
+export const NOMBRE_DE_LA_REGLA: Record<string, string> = {
+  servicio_atrasado: "Servicio atrás de main",
+  worker_sin_latido: "Worker sin latido",
+  job_transitorio: "Job con error transitorio",
+  turno_sin_responder: "Turno sin responder",
+  token_caido: "Token caído",
+  ia_degradada: "IA degradada",
+  cola_atascada: "Cola atascada",
+};
+
+/**
+ * El estado de la autocorrección: en qué modo está (en seco las primeras 48 h), si puede tocar Railway,
+ * las últimas acciones y lo de 24 h. Rojo si algo se escaló (no resolvió) o falló en 24 h. PURA.
+ */
+export function estadoDeAutocorreccion(
+  worker: { ts: number; autofix: boolean; railway: boolean } | null,
+  latido: { ts: number; autofix: boolean } | null,
+  acciones: AccionDeAutocorreccion[],
+  ahora: number,
+) {
+  const hace24h = ahora - 24 * 3_600_000;
+  const dia = acciones.filter((a) => a.startedAt.getTime() >= hace24h);
+  const cuenta = (res: string) => dia.filter((a) => a.result === res).length;
+  const escaladas = dia.filter((a) => a.escalatedAt).length;
+  const resumen = { hechas: cuenta("hecho"), enSeco: cuenta("en_seco"), fallidas: cuenta("fallo"), omitidas: cuenta("omitido_tope"), alertas: cuenta("alerta") + cuenta("degradado_a_alerta"), escaladas };
+  const ultimas = acciones.slice(0, 50).map((a) => ({ ...a, nombre: NOMBRE_DE_LA_REGLA[a.rule] ?? a.rule, startedAt: a.startedAt.toISOString(), escalatedAt: a.escalatedAt?.toISOString() ?? null }));
+  if (!worker) return { semaforo: "gris" as Semaforo, texto: "Todavía no corrió (corre cada minuto)", modo: null, railway: null, resumen, ultimas };
+  const min = Math.round((ahora - worker.ts) / 60_000);
+  const modo = worker.autofix ? "actuando" : "en_seco";
+  const sinLatidoApi = !latido || ahora - latido.ts > 5 * 60_000;
+  const textoModo = worker.autofix ? "Corrige sola (VIGILANTE_AUTOFIX=true)" : "En seco: registra lo que haría, sin hacerlo";
+  const notas = [textoModo, worker.railway ? null : "sin RAILWAY_TOKEN: no puede redesplegar ni reiniciar", sinLatidoApi ? "la regla del latido (API) no corre" : null].filter(Boolean).join(" · ");
+  if (min > 5) return { semaforo: "rojo" as Semaforo, texto: `No corre hace ${min} min (debería cada minuto)`, modo, railway: worker.railway, resumen, ultimas };
+  if (escaladas || resumen.fallidas) return { semaforo: "rojo" as Semaforo, texto: `${notas} · ${escaladas + resumen.fallidas} acción(es) sin resolver en 24 h`, modo, railway: worker.railway, resumen, ultimas };
+  if (!worker.railway || sinLatidoApi) return { semaforo: "amarillo" as Semaforo, texto: notas, modo, railway: worker.railway, resumen, ultimas };
+  return { semaforo: "verde" as Semaforo, texto: notas, modo, railway: worker.railway, resumen, ultimas };
+}
+
 /** El semáforo general de la pantalla: el peor de todos. PURA. */
 export function peorSemaforo(lista: Semaforo[]): Semaforo {
   if (lista.includes("rojo")) return "rojo";
