@@ -133,7 +133,14 @@ stack: el tope del juez es global (30 por hora, repartidas por turnos entre tena
 anteriores dejan horas llenas de respuestas mock sin juzgar (v1 deja 2.000 en una hora), así que en
 esas horas la muestra de V2 competía con ellas y quedaron 27 de 518 sin juzgar. El juez hacía lo
 correcto; la ola suponía estar sola. Ahora toma las 24 horas más recientes sin tráfico ajeno sin
-juzgar y dice cuánto retrocedió: en el mismo stack, 518 de 518.
+juzgar y dice cuánto retrocedió: en el mismo stack, 518 de 518. La segunda corrida destapó lo mismo en
+la v1: la pantalla muestra los 25 tenants con más entrantes en 24 h y cada corrida deja 20 orgs con
+los mismos 100, así que las de la corrida en curso podían quedar fuera por empate. Ahora cada fila se
+compara con `ops_metrics_hourly`, el orden tiene que ser descendente y una org de V1 solo puede faltar
+si la tabla está llena con tenants de igual o más tráfico (probado en rojo invirtiendo el orden en la
+API del stack). Corrida final encadenada: v1 13/13, v2 11/11, v3 11/11, v4 7/7. El p95 de la
+pantalla subió de 552 a 923 ms a medida que el stack acumuló tenants (157 → 358): sigue bajo 1,5 s,
+pero crece con la cantidad de tenants.
 
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
