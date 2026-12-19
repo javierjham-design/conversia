@@ -17,6 +17,14 @@ type Vigilante = {
   salud: Array<{ clave: string; nombre: string; semaforo: Semaforo; detalle: string | null }>;
   consolidacion: { semaforo: Semaforo; texto: string };
   canario: { semaforo: Semaforo; texto: string; ts: number | null };
+  autocorreccion: {
+    semaforo: Semaforo;
+    texto: string;
+    modo: "en_seco" | "actuando" | null;
+    railway: boolean | null;
+    resumen: { hechas: number; enSeco: number; fallidas: number; omitidas: number; alertas: number; escaladas: number };
+    ultimas: Array<{ id: string; nombre: string; target: string; reason: string; result: string; detail: string | null; startedAt: string; resolved: boolean | null; escalatedAt: string | null }>;
+  };
   canarios: { semaforo: Semaforo; texto: string; fallan: Array<{ organizationId: string; nombre: string; detalle: string; fallosSeguidos: number }> };
   bateria: { semaforo: Semaforo; texto: string; ts: number | null; escenarios: Array<{ id: string; nombre: string; ok: boolean; motivo: string }> };
   workflows: Array<{ archivo: string; nombre: string; semaforo: Semaforo; texto: string; haceHoras: number | null; url: string | null }>;
@@ -49,6 +57,14 @@ const TITULO_GENERAL: Record<Semaforo, string> = {
   gris: "Sin datos suficientes todavía",
 };
 const REFRESCO_MS = 60_000;
+const RESULTADO: Record<string, string> = {
+  hecho: "Hecho",
+  en_seco: "En seco (no se hizo)",
+  fallo: "Falló",
+  omitido_tope: "Frenado por el tope",
+  degradado_a_alerta: "Solo aviso (faltan credenciales)",
+  alerta: "Alerta enviada",
+};
 
 const hora = (iso: string) => new Intl.DateTimeFormat("es-CL", { timeZone: "America/Santiago", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
 const ms = (v: number | null) => (v === null ? "—" : v < 1000 ? `${v} ms` : v < 60_000 ? `${(v / 1000).toFixed(1)} s` : `${Math.round(v / 60_000)} min`);
@@ -284,6 +300,43 @@ export default function AdminVigilante() {
                 ))}
               </>
             ) : null}
+          </Tarjeta>
+
+          <Tarjeta titulo="Autocorrección (lista blanca)">
+            <Fila s={data.autocorreccion.semaforo} nombre={data.autocorreccion.modo === "actuando" ? "Corrige sola" : data.autocorreccion.modo === "en_seco" ? "En seco" : "Autocorrección"} texto={data.autocorreccion.texto} />
+            <p className="text-dim" style={{ margin: "8px 0", fontSize: 12 }}>
+              24 h: {data.autocorreccion.resumen.hechas} hechas · {data.autocorreccion.resumen.enSeco} en seco · {data.autocorreccion.resumen.alertas} alertas · {data.autocorreccion.resumen.omitidas} frenadas por el tope · {data.autocorreccion.resumen.fallidas} fallidas · {data.autocorreccion.resumen.escaladas} escaladas
+            </p>
+            {data.autocorreccion.ultimas.length === 0 ? (
+              <p className="text-dim" style={{ margin: 0, fontSize: 13 }}>Ninguna acción en los últimos 7 días.</p>
+            ) : (
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 560 }}>
+                  <thead>
+                    <tr className="text-dim" style={{ textAlign: "left", fontSize: 11 }}>
+                      <th style={{ padding: "6px 8px 6px 0", fontWeight: 600 }}>Cuándo</th>
+                      <th style={{ padding: 6, fontWeight: 600 }}>Regla</th>
+                      <th style={{ padding: 6, fontWeight: 600 }}>Sobre</th>
+                      <th style={{ padding: 6, fontWeight: 600 }}>Resultado</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.autocorreccion.ultimas.map((a) => (
+                      <tr key={a.id} style={{ borderTop: "1px solid var(--hairline)", verticalAlign: "top" }}>
+                        <td style={{ padding: "6px 8px 6px 0", whiteSpace: "nowrap" }}>{hora(a.startedAt)}</td>
+                        <td style={{ padding: 6 }}>{a.nombre}</td>
+                        <td style={{ padding: 6, overflowWrap: "anywhere" }}>{a.target}<br /><span className="text-dim">{a.reason}</span></td>
+                        <td style={{ padding: 6, color: a.escalatedAt || a.result === "fallo" ? "var(--danger)" : undefined }}>
+                          {RESULTADO[a.result] ?? a.result}
+                          {a.resolved === true ? " · resolvió" : a.escalatedAt ? " · no resolvió, escalada" : ""}
+                          {a.detail ? <><br /><span className="text-dim">{a.detail}</span></> : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </Tarjeta>
 
           <Tarjeta titulo="Excepciones abiertas">

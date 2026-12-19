@@ -12,7 +12,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SIM="$ROOT/tools/sim"
 if command -v cygpath >/dev/null 2>&1; then SIM="$(cygpath -w "$SIM")"; fi
 
-MSYS_NO_PATHCONV=1 docker run --rm --network conversia-sim_default \
+# `mock-railway`: la ola v4 levanta adentro un Railway y un GitHub de juguete, y el worker y la API los
+# alcanzan por ese nombre.
+MSYS_NO_PATHCONV=1 docker run --rm --network conversia-sim_default --network-alias mock-railway \
   -v //var/run/docker.sock:/var/run/docker.sock \
   -v "$SIM:/app/tools/sim" -w /app \
   -e SIM_API=http://api:4000 -e SIM_EN_RED=1 -e SIM_OUT=/app/tools/sim/out \

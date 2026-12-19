@@ -2571,6 +2571,30 @@ model BotQualityReview {
   @@map("bot_quality_reviews")
 }
 
+// VIGILANTE V4 (ADR-26) — REGISTRO DE LA AUTOCORRECCIÓN. Cada acción automática (o la que se HABRÍA
+// hecho, en seco) queda acá: qué regla, sobre qué, por qué, con qué resultado y si se verificó que
+// resolvió. El tope por regla se cuenta sobre esta tabla. Es de la PLATAFORMA (no lleva
+// organization_id): el objetivo es un servicio, un job o una conversación, escrito en `target`.
+model OpsAction {
+  id          String    @id @default(cuid())
+  rule        String // servicio_atrasado | worker_sin_latido | job_transitorio | turno_sin_responder | token_caido | ia_degradada | cola_atascada
+  target      String
+  reason      String
+  result      String // hecho | en_seco | fallo | omitido_tope | degradado_a_alerta | alerta
+  dryRun      Boolean   @default(false) @map("dry_run")
+  detail      String?
+  startedAt   DateTime  @default(now()) @map("started_at")
+  finishedAt  DateTime? @map("finished_at")
+  verifyAt    DateTime? @map("verify_at") // cuándo mirar si resolvió
+  resolved    Boolean? // null = sin verificar
+  escalatedAt DateTime? @map("escalated_at") // no resolvió: se avisó crítico
+
+  @@index([rule, startedAt])
+  @@index([verifyAt])
+  @@index([startedAt])
+  @@map("ops_actions")
+}
+
 // Cupo de conversaciones por período (plan servicio-octubre-2026, E3). Cada
 // conversación cuenta UNA sola vez por período de facturación: la marca única
 // garantiza idempotencia entre workers; el counter lleva el agregado atómico.
