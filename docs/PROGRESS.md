@@ -1,5 +1,41 @@
 # Registro de progreso
 
+## 2026-12-19 — Ajustes de lanzamiento (L1–L7, un PR por etapa)
+
+Origen: el checklist de lanzamiento de la campaña del 19-dic (puntos B6 y C1–C5, los que son de código) y Convi proactivo. Las etapas con carga traen su ola en `tools/sim/lanzamiento.mjs`, que corre SOLO contra el stack de simulación; el informe queda en `tools/sim/out/lanzamiento-resultados.json`.
+
+**L5 — endurecimiento menor.** (1) En producción la API **no arranca** si el Super Admin no tiene su
+propio `SUPER_ADMIN_SESSION_SECRET`, o si es igual a `JWT_SECRET` (`motivoParaNoArrancarSinSecretoDePlataforma`,
+consultado en `main.ts` antes de crear la app). Hasta acá solo se avisaba y el secreto estaba vacío en
+Railway: el token de plataforma se firmaba con el secreto de los tenants. La regla vive en la API y no en
+`@conversia/config` porque el worker no firma tokens de plataforma; el aviso viejo de la config se fue.
+El stack de simulación ya traía su secreto de prueba (una prueba lo fija). **Antes de mergear: cargar el
+secreto en el servicio `api`**, o la API no levanta. (2) `apiBase()` usa `||` en vez de `??` en los dos
+sitios de la web: un build con `NEXT_PUBLIC_API_URL` vacía llamaba a su propio dominio en silencio
+(hallazgo de la prueba grande del 14-dic). (3) El verificador de servicios ya compara `conversia-web`
+solo contra los commits que su workflow despliega (#717, mergeado antes para apagar el falso rojo del
+humo diario, que llevaba cuatro días); acá suma la autoprueba con **git de verdad** sobre un repositorio
+de juguete —«commit de API después del último de web» está al día; uno posterior en `packages/` lo deja
+atrás—, porque los dobles no probaban el filtro de rutas: quitarlo pasaba la autoprueba y solo se veía en
+vivo. Tres mutaciones (no lanzar, aceptar un secreto igual, volver a `??`) dan rojo; quitar el filtro de
+`git rev-list` ahora también.
+
+**L3 — antiabuso del generador compatible con una campaña.** `/crear` permitía 3 borradores por IP por
+hora: en una oficina, una universidad o un edificio con una sola IP pública, el cuarto prospecto de la
+hora quedaba fuera justo cuando un anuncio los manda a todos a la vez. Ahora se cuenta por navegador
+cuando se lo reconoce: la API emite una **huella firmada** (`GET /public/crear/huella`, HMAC derivado de
+`JWT_SECRET`, sin guardar nada), la web la guarda en una cookie de SU dominio (una cookie de la API sería
+de terceros y Safari la descarta) y la manda en el cuerpo del borrador. Con huella: 3 por huella+navegador
+por hora y un techo anti-script de 60 por IP (emitir huellas no cuesta nada). Sin huella, o con una mal
+firmada: 10 por IP y 6 por IP+navegador. Decisión del dueño del 19-dic: con huella manda la huella; el
+techo de 10 por IP no le aplica (el encargo se contradecía con su propia prueba de carga). El mensaje dice
+cuánto esperar con la ventana REAL que le queda al contador (el limitador ahora lee el TTL) y, por IP, no
+culpa a la persona: detrás de la misma conexión pudieron ser otros. Ola `l3`, 9/9: 50 prospectos con su
+huella desde una misma IP en 10 min, 50 creados y 0 bloqueados; sin huella corta exactamente en el 11.º
+(navegadores distintos) y en el 7.º (el mismo); la misma huella en el 4.º; una huella inventada cuenta
+como ninguna; el techo en el 61.º; 139 borradores en la base = 139 respuestas 201; ningún 5xx. Con la API
+del stack sin leer la huella, la ola cae a 10 de 50: lo de antes.
+
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
 Origen: recorrido QA como cliente nuevo + auditoría de código de los flujos de canales
