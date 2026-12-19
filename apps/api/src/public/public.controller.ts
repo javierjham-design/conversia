@@ -17,6 +17,7 @@ import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
 import { informarHitoSinCuenta } from "../common/funnel-capi";
 import { RateLimitService } from "../common/rate-limit";
+import { emitirHuella, evaluarBorrador, idDeHuellaValida } from "./antiabuso-generador";
 import { INDUSTRIES } from "../common/industries";
 import { packUnitForBrand } from "../billing/pack-unit";
 import { recargaDeUnPlan } from "../billing/recarga-del-plan";
@@ -596,6 +597,16 @@ export class PublicController {
     };
   }
 
+  /**
+   * L3 — una huella nueva para este navegador. La web la guarda en una cookie de SU dominio y la
+   * manda en el cuerpo de `crear/draft` (una cookie de la API sería de terceros y Safari la bota).
+   * No se guarda nada: la firma es la prueba de que la emitimos nosotros.
+   */
+  @Get("crear/huella")
+  crearHuella() {
+    return { huella: emitirHuella(getEnv().JWT_SECRET) };
+  }
+
   @Post("crear/draft")
   async crearDraft(@Body() body: unknown, @Req() req: Request) {
     const parsed = z
@@ -615,13 +626,21 @@ export class PublicController {
         // permite recuperar a quien arma su bot y no se registra. Opcional a propósito: pedirlo
         // antes de dejar probar el simulador baja la cantidad de gente que llega a convencerse.
         email: z.string().trim().email().max(200).optional(),
+        // L3 — huella del navegador emitida por `GET /public/crear/huella`. Opcional: sin ella se
+        // cuenta por IP. Una huella mal firmada vale lo mismo que ninguna.
+        huella: z.string().trim().max(80).optional(),
       })
       .safeParse(body);
     if (!parsed.success) throw new BadRequestException("Elige un rubro y el nombre de tu negocio.");
     const ipHash = this.ipHash(req);
-    // Antiabuso: máx 3 drafts por IP por hora (el 4.º pide esperar).
-    const rl = await this.rateLimit.custom(`rl:draft:${ipHash}`, 3, 3600);
-    if (!rl.allowed) throw new HttpException("Creaste varios asistentes de prueba. Intenta de nuevo en un rato.", HttpStatus.TOO_MANY_REQUESTS);
+    // L3 — antiabuso por navegador cuando se lo reconoce (huella firmada) y por IP solo cuando no:
+    // una oficina con una sola IP pública ya no deja fuera al cuarto prospecto. Ver antiabuso-generador.ts.
+    const idHuella = idDeHuellaValida(parsed.data.huella, getEnv().JWT_SECRET);
+    const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : "";
+    const decision = await evaluarBorrador(this.rateLimit, ipHash, idHuella, ua);
+    if (!decision.permitido) {
+      throw new HttpException({ statusCode: 429, message: decision.mensaje, retryAfterSeconds: decision.esperaSeg }, HttpStatus.TOO_MANY_REQUESTS);
+    }
 
     const vertical = await this.resolveVertical(parsed.data.vertical);
     // Scrape best-effort si dieron web/IG (leerWeb): servicios/precios/horarios o demo del paquete.

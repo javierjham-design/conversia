@@ -17,6 +17,8 @@ import { getEnv } from "@conversia/config";
 export interface RateStore {
   /** Incrementa el contador de `key` y devuelve el conteo tras esta ventana. */
   hit(key: string, windowSeconds: number): Promise<number>;
+  /** Segundos que le quedan a la ventana de `key` (opcional: sin él se informa la ventana entera). */
+  ttl?(key: string): Promise<number>;
 }
 
 export interface RateResult {
@@ -30,7 +32,15 @@ export class RateLimiter {
 
   async check(key: string, max: number, windowSeconds: number): Promise<RateResult> {
     const count = await this.store.hit(key, windowSeconds);
-    return { allowed: count <= max, count, retryAfterSeconds: windowSeconds };
+    const allowed = count <= max;
+    // Rechazado: lo que REALMENTE falta para que se abra la ventana, para poder decirle a la
+    // persona cuánto esperar (L3). Si el store no lo sabe, la ventana entera, como siempre.
+    let retryAfterSeconds = windowSeconds;
+    if (!allowed && this.store.ttl) {
+      const quedan = await this.store.ttl(key).catch(() => -1);
+      if (quedan > 0) retryAfterSeconds = Math.min(quedan, windowSeconds);
+    }
+    return { allowed, count, retryAfterSeconds };
   }
 }
 
@@ -57,6 +67,11 @@ export class MemoryRateStore implements RateStore {
     b.count += 1;
     return b.count;
   }
+
+  async ttl(key: string): Promise<number> {
+    const b = this.buckets.get(key);
+    return b ? Math.max(0, Math.ceil((b.expiresAt - this.now()) / 1000)) : -1;
+  }
 }
 
 /** Store Redis: INCR + EXPIRE atómico (EXPIRE solo en la primera escritura). */
@@ -66,6 +81,9 @@ export class RedisRateStore implements RateStore {
     const count = await this.redis.incr(key);
     if (count === 1) await this.redis.expire(key, windowSeconds);
     return count;
+  }
+  async ttl(key: string): Promise<number> {
+    return this.redis.ttl(key);
   }
 }
 
