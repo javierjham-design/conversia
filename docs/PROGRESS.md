@@ -123,6 +123,18 @@ datos reales). El envío por WhatsApp quedó sin hacer: es una decisión del due
 Cinco reglas rotas a propósito dan rojo (día sin incidentes que se calla, críticos que no van primero,
 dos resúmenes el mismo día, HTML sin escapar, alerta inmediata de un aviso).
 
+**V6 — cierre.** `docs/OPERACION.md` es el manual del vigilante para quien opera: qué vigila qué y
+cada cuánto, dónde se mira (`/admin/vigilante`, `/admin/excepciones`, el resumen de las 08:00 y las
+alertas inmediatas), qué se corrige solo con su tope y lo que nunca, cómo apagar cada pieza, qué hacer
+ante cada excepción, las variables y el orden de puesta en marcha. El ADR-26 pasa a implementado y
+anota las cinco diferencias con el diseño y su porqué. Las cuatro olas encadenadas
+(`bash tools/sim/vigilante-en-red.sh all`) destaparon una dependencia de la ola v2 con el estado del
+stack: el tope del juez es global (30 por hora, repartidas por turnos entre tenants) y las corridas
+anteriores dejan horas llenas de respuestas mock sin juzgar (v1 deja 2.000 en una hora), así que en
+esas horas la muestra de V2 competía con ellas y quedaron 27 de 518 sin juzgar. El juez hacía lo
+correcto; la ola suponía estar sola. Ahora toma las 24 horas más recientes sin tráfico ajeno sin
+juzgar y dice cuánto retrocedió: en el mismo stack, 518 de 518.
+
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
 Origen: recorrido QA como cliente nuevo + auditoría de código de los flujos de canales

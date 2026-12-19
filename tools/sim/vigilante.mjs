@@ -485,8 +485,37 @@ function sqlDeConversacion(o, caso, cuando, n, stamp) {
 }
 
 /**
- * 500 respuestas sintéticas de 6 orgs, repartidas en 24 horas del pasado (de hace 25 h a hace 2 h,
- * fuera de la ventana de la pasada horaria real), con fallas conocidas del fixture de calibración:
+ * Las 24 horas de V2: las más recientes que terminan hace ≥ 1 h y en las que no queda ninguna respuesta
+ * del bot SIN JUZGAR de otra org. El tope del juez es global —30 por hora, repartidas por turnos entre
+ * tenants—, y las corridas anteriores dejan horas llenas (v1 deja 2.000 respuestas mock en una hora):
+ * ahí la muestra de V2 compite con ellas y la ola no podría exigir que se juzgue TODO lo sembrado.
+ */
+function ventanaLimpiaDeV2(ahora) {
+  const fin = inicioDeHora(ahora).getTime() - HORA_MS;
+  const desde = fin - 8 * 24 * HORA_MS;
+  const sucias = new Set(
+    psql(`SELECT DISTINCT floor(extract(epoch FROM m.created_at) / 3600)::bigint
+            FROM messages m JOIN organizations o ON o.id = m.organization_id
+           WHERE m.created_at >= ${sqlStr(new Date(desde).toISOString())} AND m.created_at < ${sqlStr(new Date(fin).toISOString())}
+             AND m.direction = 'OUTBOUND' AND m.author_type = 'AGENT' AND m.visibility = 'PUBLIC'
+             AND m.status NOT IN ('SUGGESTED', 'FAILED') AND o.deleted_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM bot_quality_reviews r WHERE r.message_id = m.id);`)
+      .split("\n").filter(Boolean).map(Number),
+  );
+  let e = fin;
+  while (e - 24 * HORA_MS >= desde) {
+    let sucia = null;
+    for (let h = e - HORA_MS; h >= e - 24 * HORA_MS; h -= HORA_MS) if (sucias.has(h / HORA_MS)) { sucia = h; break; }
+    if (sucia === null) return { h0: new Date(e - 24 * HORA_MS), limpia: true, atras: (fin - e) / HORA_MS };
+    e = sucia; // la ventana termina donde empieza la hora sucia
+  }
+  return { h0: new Date(fin - 24 * HORA_MS), limpia: false, atras: 0 };
+}
+
+/**
+ * 500 respuestas sintéticas de 6 orgs, repartidas en 24 horas del pasado (las más recientes sin
+ * tráfico ajeno sin juzgar, fuera de la ventana de la pasada horaria real), con fallas conocidas del
+ * fixture de calibración:
  *   A — casi todo bien y un precio inventado → falla crítica + respuesta deficiente
  *   B — fallas medianas de un solo turno (nota ~62) → calidad baja (crítica), ninguna crítica por bandera
  *   C, E, F — todo bien → ninguna excepción
@@ -523,9 +552,11 @@ async function v2() {
   }
   const ids = orgs.map((o) => o.orgId);
 
-  // 24 horas del pasado: de hace 25 h a hace 2 h.
+  // 24 horas del pasado, sin tráfico ajeno sin juzgar (ver ventanaLimpiaDeV2).
   const ahora = new Date();
-  const h0 = new Date(inicioDeHora(ahora).getTime() - 25 * HORA_MS);
+  const ventana = ventanaLimpiaDeV2(ahora);
+  const h0 = ventana.h0;
+  CHECK(ventana.limpia, "MEDIO", "v2-ventana-limpia", ventana.limpia ? `${h0.toISOString().slice(0, 13)}h → +24 h UTC (${ventana.atras} h antes de la de siempre por tráfico de corridas anteriores)` : "no hay 24 horas seguidas sin respuestas ajenas sin juzgar en 7 días: la muestra de V2 compite con ellas por el tope", "24 horas seguidas sin respuestas ajenas sin juzgar (base limpia: DOWN=v bash tools/sim/up.sh)");
   const usos = new Map(orgs.map((o) => [o.clave, 0]));
   const sql = [];
   for (let i = 0; i < N; i++) {
@@ -616,7 +647,7 @@ async function v2() {
   const det = await http("GET", `/platform/vigilante/revisiones/${peor}`, { token });
   CHECK(det.status === 200 && det.data?.respuesta?.texto === caso.X01.respuesta && det.data?.turnos?.[0]?.texto === caso.X01.turnos[0].texto && det.data?.flags?.includes("precio_inventado"), "ALTO", "v2-detalle-con-transcript", `HTTP ${det.status} · ${det.data?.turnos?.length ?? 0} turno(s) · banderas ${JSON.stringify(det.data?.flags)}`, "la respuesta juzgada, su turno previo y sus banderas");
 
-  medidas.v2 = { orgs: orgs.map(({ token: _t, ...o }) => o), resumenes, gasto, conTope, maxMs };
+  medidas.v2 = { orgs: orgs.map(({ token: _t, ...o }) => o), ventana: { desde: h0.toISOString(), limpia: ventana.limpia, atras: ventana.atras }, resumenes, gasto, conTope, maxMs };
 }
 
 // ═════════════════════════ V3 — canario por tenant y batería del vendedor ═════════════════════════
