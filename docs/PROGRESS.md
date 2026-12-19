@@ -1,5 +1,25 @@
 # Registro de progreso
 
+## 2026-12-19 — Ajustes de lanzamiento (L1–L7, un PR por etapa)
+
+Origen: el checklist de lanzamiento de la campaña del 19-dic (puntos B6 y C1–C5, los que son de código) y Convi proactivo. Las etapas con carga traen su ola en `tools/sim/lanzamiento.mjs`, que corre SOLO contra el stack de simulación; el informe queda en `tools/sim/out/lanzamiento-resultados.json`.
+
+**L5 — endurecimiento menor.** (1) En producción la API **no arranca** si el Super Admin no tiene su
+propio `SUPER_ADMIN_SESSION_SECRET`, o si es igual a `JWT_SECRET` (`motivoParaNoArrancarSinSecretoDePlataforma`,
+consultado en `main.ts` antes de crear la app). Hasta acá solo se avisaba y el secreto estaba vacío en
+Railway: el token de plataforma se firmaba con el secreto de los tenants. La regla vive en la API y no en
+`@conversia/config` porque el worker no firma tokens de plataforma; el aviso viejo de la config se fue.
+El stack de simulación ya traía su secreto de prueba (una prueba lo fija). **Antes de mergear: cargar el
+secreto en el servicio `api`**, o la API no levanta. (2) `apiBase()` usa `||` en vez de `??` en los dos
+sitios de la web: un build con `NEXT_PUBLIC_API_URL` vacía llamaba a su propio dominio en silencio
+(hallazgo de la prueba grande del 14-dic). (3) El verificador de servicios ya compara `conversia-web`
+solo contra los commits que su workflow despliega (#717, mergeado antes para apagar el falso rojo del
+humo diario, que llevaba cuatro días); acá suma la autoprueba con **git de verdad** sobre un repositorio
+de juguete —«commit de API después del último de web» está al día; uno posterior en `packages/` lo deja
+atrás—, porque los dobles no probaban el filtro de rutas: quitarlo pasaba la autoprueba y solo se veía en
+vivo. Tres mutaciones (no lanzar, aceptar un secreto igual, volver a `??`) dan rojo; quitar el filtro de
+`git rev-list` ahora también.
+
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
 Origen: recorrido QA como cliente nuevo + auditoría de código de los flujos de canales

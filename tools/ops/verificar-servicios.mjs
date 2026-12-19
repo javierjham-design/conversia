@@ -29,6 +29,9 @@
  * (sin `--from-source` vuelve a desplegar EL MISMO commit viejo y no arregla nada).
  */
 import { execFileSync, execSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
 /**
  * Servicios que NO se despliegan desde el repositorio de GitHub sino subiendo el árbol
@@ -38,6 +41,32 @@ import { execFileSync, execSync } from "node:child_process";
  * la prueba más fuerte: no dice qué se intentó desplegar, dice qué está sirviendo.
  */
 export const POR_VERSION_JSON = { "conversia-web": "https://app.conversia.cl/version.json" };
+
+/**
+ * El workflow que despliega cada servicio de `POR_VERSION_JSON`. Tiene filtro de rutas (`on.push.paths`):
+ * un commit que no las toca no lo despliega, y eso no es atraso. Hasta el 19-dic-2026 se contaba
+ * todo commit, y un merge que solo tocaba la API (#710) dejó `smoke-prod` en ROJO cuatro días
+ * seguidos sin que faltara desplegar nada: un canario que grita siempre deja de mirarse.
+ */
+export const WORKFLOW_DE_DESPLIEGUE = { "conversia-web": ".github/workflows/deploy-conversia-web.yml" };
+
+/**
+ * Las rutas de `on.push.paths` de un workflow, tal como están escritas. Sin parser de YAML: la lista
+ * es plana y es la primera `paths:` del archivo. Si no la encuentra devuelve [] y se cuenta todo
+ * commit, que es lo prudente. PURA.
+ */
+export function rutasDelWorkflow(texto) {
+  const lineas = String(texto).split(/\r?\n/);
+  const i = lineas.findIndex((l) => /^\s*paths:\s*$/.test(l));
+  if (i < 0) return [];
+  const rutas = [];
+  for (const l of lineas.slice(i + 1)) {
+    const m = l.match(/^\s*-\s*["']?([^"'#\s]+)["']?\s*(#.*)?$/);
+    if (!m) break;
+    rutas.push(m[1]);
+  }
+  return rutas;
+}
 
 /** Estados en los que un despliegue todavía se está cociendo: no son un fallo. */
 const EN_CURSO = new Set(["BUILDING", "DEPLOYING", "INITIALIZING", "QUEUED", "WAITING", "NEEDS_APPROVAL"]);
@@ -102,10 +131,18 @@ export function evaluarRailway(servicio, lista, esperado, ayudas) {
   return { fila: [servicio, corto, vivo.status, nota], problemas };
 }
 
-/** Lo mismo para los servicios que se miden por su `version.json`. */
-export function evaluarVersionJson(servicio, sha, esperado, ayudas) {
+/**
+ * Lo mismo para los servicios que se miden por su `version.json`. Con `rutas` (las del filtro de su
+ * workflow), solo cuentan como atraso los commits que las tocan.
+ */
+export function evaluarVersionJson(servicio, sha, esperado, ayudas, rutas = []) {
   if (sha && sha === esperado) return { fila: [servicio, sha.slice(0, 8), "version.json", "al día"], problemas: [] };
-  const detras = sha ? ayudas.contarDetras(sha, esperado) : "?";
+  const conRutas = rutas.length > 0 && sha && ayudas.esAncestro(sha, esperado);
+  const detras = !sha ? "?" : conRutas ? ayudas.contarDetras(sha, esperado, rutas) : ayudas.contarDetras(sha, esperado);
+  if (conRutas && detras === "0") {
+    const nota = `al día (los ${ayudas.contarDetras(sha, esperado)} commit(s) siguientes no tocan sus rutas de despliegue)`;
+    return { fila: [servicio, sha.slice(0, 8), "version.json", nota], problemas: [] };
+  }
   const nota = `ATRÁS ${detras} commit(s) — falta desplegar`;
   return {
     fila: [servicio, sha ? sha.slice(0, 8) : "sin sha", "version.json", nota],
@@ -120,29 +157,47 @@ const arg = (nombre, pordefecto = "") => {
   return hit ? hit.slice(nombre.length + 3) : pordefecto;
 };
 
-function git(args) {
-  return execFileSync("git", args, { encoding: "utf8" }).trim();
+function git(args, cwd) {
+  return execFileSync("git", args, { encoding: "utf8", cwd }).trim();
 }
 
-/** El trato con git, en un sitio, para poder cambiarlo por dobles en la autoprueba. */
-const AYUDAS_GIT = {
-  esAncestro(sha, ref) {
-    try {
-      git(["cat-file", "-e", `${sha}^{commit}`]);
-      git(["merge-base", "--is-ancestor", sha, ref]);
-      return true;
-    } catch {
-      return false;
-    }
-  },
-  contarDetras(sha, ref) {
-    try {
-      return git(["rev-list", "--count", `${sha}..${ref}`]);
-    } catch {
-      return "?"; // clon superficial: da igual, lo que importa es que es distinto
-    }
-  },
-};
+/**
+ * El trato con git, en un sitio, para poder cambiarlo por dobles en la autoprueba. `cwd` existe para
+ * que la autoprueba lo corra de verdad contra un repositorio de juguete (ver `autoprueba`).
+ */
+function ayudasGit(cwd) {
+  return {
+    esAncestro(sha, ref) {
+      try {
+        git(["cat-file", "-e", `${sha}^{commit}`], cwd);
+        git(["merge-base", "--is-ancestor", sha, ref], cwd);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    contarDetras(sha, ref, rutas = []) {
+      try {
+        // `:(glob)` para que `**` signifique lo mismo que en el filtro de rutas de GitHub.
+        return git(["rev-list", "--count", `${sha}..${ref}`, ...(rutas.length ? ["--", ...rutas.map((r) => `:(glob)${r}`)] : [])], cwd);
+      } catch {
+        return "?"; // clon superficial: da igual, lo que importa es que es distinto
+      }
+    },
+  };
+}
+const AYUDAS_GIT = ayudasGit();
+
+/** Las rutas del filtro del workflow que despliega `servicio`, leídas del archivo del repo. */
+function rutasDeDespliegue(servicio) {
+  const wf = WORKFLOW_DE_DESPLIEGUE[servicio];
+  if (!wf) return [];
+  try {
+    return rutasDelWorkflow(readFileSync(new URL(`../../${wf}`, import.meta.url), "utf8"));
+  } catch {
+    return []; // sin el archivo, todo commit cuenta: mejor un rojo de más que un verde falso
+  }
+}
 
 function despliegues(servicio) {
   // Por shell a propósito: en Windows el CLI es `railway.exe`/`railway.cmd` y `execFileSync`
@@ -169,7 +224,9 @@ async function autoprueba() {
   const dep = (status, commitHash) => ({ status, meta: commitHash ? { commitHash } : {} });
 
   const fallos = [];
+  let casos = 0;
   const comprobar = (nombre, cond, detalle = "") => {
+    casos++;
     if (cond) console.log(`  ✔ ${nombre}`);
     else {
       console.log(`  ✘ ${nombre}${detalle ? ` — ${detalle}` : ""}`);
@@ -211,12 +268,57 @@ async function autoprueba() {
   r = evaluarVersionJson("conversia-web", "", NUEVO, ayudas);
   comprobar("version.json sin sha es problema", r.problemas.length === 1);
 
+  // Con el filtro de rutas del workflow: solo es atraso lo que el workflow habría desplegado.
+  const RUTAS = ["apps/conversia-web/**", "packages/**"];
+  const conRutas = (tocan) => ({ ...ayudas, contarDetras: (_s, _r, rutas = []) => (rutas.length ? tocan : "4") });
+  r = evaluarVersionJson("conversia-web", VIEJO, NUEVO, conRutas("0"), RUTAS);
+  comprobar("atrás en commits que NO tocan sus rutas no es problema", r.problemas.length === 0 && /no tocan sus rutas/.test(r.fila[3]), JSON.stringify(r));
+  r = evaluarVersionJson("conversia-web", VIEJO, NUEVO, conRutas("2"), RUTAS);
+  comprobar("atrás en commits que SÍ tocan sus rutas es problema (y cuenta esos)", r.problemas.length === 1 && /ATRÁS 2/.test(r.fila[3]), JSON.stringify(r));
+  r = evaluarVersionJson("conversia-web", AJENO, NUEVO, conRutas("0"), RUTAS);
+  comprobar("un sha que no está en la rama no se salva por las rutas", r.problemas.length === 1, JSON.stringify(r));
+
+  const ejemplo = 'on:\n  push:\n    branches: [main]\n    paths:\n      - "apps/web/**"\n      - packages/**   # compartidos\n      - \'.github/x.yml\'\n  workflow_dispatch: {}\n';
+  comprobar("lee la lista de paths con comillas y comentarios", JSON.stringify(rutasDelWorkflow(ejemplo)) === JSON.stringify(["apps/web/**", "packages/**", ".github/x.yml"]), JSON.stringify(rutasDelWorkflow(ejemplo)));
+  comprobar("un workflow sin paths no tiene filtro", rutasDelWorkflow("on:\n  push:\n    branches: [main]\n").length === 0);
+  // L5 (19-dic-2026) — el caso que dejaba el humo diario en rojo, contra git DE VERDAD (los dobles de
+  // arriba no prueban el filtro `-- :(glob)…`): un repositorio de juguete con un commit de la web y,
+  // después, uno de la API. La web desplegada en el commit de la web está al día; un commit posterior
+  // en `packages/` (que su workflow sí despliega) la deja atrás.
+  const juguete = mkdtempSync(join(tmpdir(), "verificar-servicios-"));
+  try {
+    const g = (...a) => git(["-c", "core.autocrlf=false", "-c", "user.email=autoprueba@local", "-c", "user.name=autoprueba", "-c", "commit.gpgsign=false", ...a], juguete);
+    const commit = (archivo, msj) => {
+      mkdirSync(join(juguete, dirname(archivo)), { recursive: true });
+      writeFileSync(join(juguete, archivo), `${msj}
+`);
+      g("add", "-A");
+      g("commit", "-q", "-m", msj);
+      return g("rev-parse", "HEAD");
+    };
+    g("init", "-q");
+    commit("README.md", "inicio");
+    const deLaWeb = commit("apps/conversia-web/src/page.tsx", "la web");
+    const deLaApi = commit("apps/api/src/main.ts", "la api");
+    const reales = ayudasGit(juguete);
+    r = evaluarVersionJson("conversia-web", deLaWeb, deLaApi, reales, RUTAS);
+    comprobar("commit de API después del último de web: la web está al día (git real)", r.problemas.length === 0 && /no tocan sus rutas/.test(r.fila[3]), JSON.stringify(r));
+    const dePaquetes = commit("packages/types/src/index.ts", "un paquete");
+    r = evaluarVersionJson("conversia-web", deLaWeb, dePaquetes, reales, RUTAS);
+    comprobar("un commit posterior en packages/ sí la deja atrás (git real)", r.problemas.length === 1 && /ATRÁS 1/.test(r.fila[3]), JSON.stringify(r));
+  } finally {
+    rmSync(juguete, { recursive: true, force: true });
+  }
+
+  const reales = rutasDeDespliegue("conversia-web");
+  comprobar("lee el filtro REAL de deploy-conversia-web.yml", reales.includes("apps/conversia-web/**") && reales.includes("packages/**"), JSON.stringify(reales));
+
   if (fallos.length) {
     console.error(`\n✖ autoprueba: ${fallos.length} fallo(s)`);
     process.exitCode = 1;
     return;
   }
-  console.log("\n✔ autoprueba: la lógica decide bien en los 10 casos.");
+  console.log(`\n✔ autoprueba: la lógica decide bien en los ${casos} casos.`);
 }
 
 async function main() {
@@ -246,7 +348,7 @@ async function main() {
         filas.push([servicio, "?", "version.json", "no se pudo leer"]);
         continue;
       }
-      const r = evaluarVersionJson(servicio, sha, esperado, AYUDAS_GIT);
+      const r = evaluarVersionJson(servicio, sha, esperado, AYUDAS_GIT, rutasDeDespliegue(servicio));
       filas.push(r.fila);
       problemas.push(...r.problemas);
       continue;
