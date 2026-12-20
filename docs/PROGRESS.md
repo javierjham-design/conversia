@@ -20,6 +20,22 @@ atrás—, porque los dobles no probaban el filtro de rutas: quitarlo pasaba la 
 vivo. Tres mutaciones (no lanzar, aceptar un secreto igual, volver a `??`) dan rojo; quitar el filtro de
 `git rev-list` ahora también.
 
+**L3 — antiabuso del generador compatible con una campaña.** `/crear` permitía 3 borradores por IP por
+hora: en una oficina, una universidad o un edificio con una sola IP pública, el cuarto prospecto de la
+hora quedaba fuera justo cuando un anuncio los manda a todos a la vez. Ahora se cuenta por navegador
+cuando se lo reconoce: la API emite una **huella firmada** (`GET /public/crear/huella`, HMAC derivado de
+`JWT_SECRET`, sin guardar nada), la web la guarda en una cookie de SU dominio (una cookie de la API sería
+de terceros y Safari la descarta) y la manda en el cuerpo del borrador. Con huella: 3 por huella+navegador
+por hora y un techo anti-script de 60 por IP (emitir huellas no cuesta nada). Sin huella, o con una mal
+firmada: 10 por IP y 6 por IP+navegador. Decisión del dueño del 19-dic: con huella manda la huella; el
+techo de 10 por IP no le aplica (el encargo se contradecía con su propia prueba de carga). El mensaje dice
+cuánto esperar con la ventana REAL que le queda al contador (el limitador ahora lee el TTL) y, por IP, no
+culpa a la persona: detrás de la misma conexión pudieron ser otros. Ola `l3`, 9/9: 50 prospectos con su
+huella desde una misma IP en 10 min, 50 creados y 0 bloqueados; sin huella corta exactamente en el 11.º
+(navegadores distintos) y en el 7.º (el mismo); la misma huella en el 4.º; una huella inventada cuenta
+como ninguna; el techo en el 61.º; 139 borradores en la base = 139 respuestas 201; ningún 5xx. Con la API
+del stack sin leer la huella, la ola cae a 10 de 50: lo de antes.
+
 ## 2026-12-18 — Vigilante (ADR-26): plataforma, calidad del bot y autocorrección (V0–V6)
 
 Origen: el dueño pidió «un vigilante» que revise constantemente cómo responde el bot y la salud de

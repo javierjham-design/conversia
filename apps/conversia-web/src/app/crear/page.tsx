@@ -9,6 +9,7 @@ import { ArrowRight, Send, Sparkles } from "lucide-react";
 import { apiBase } from "@/lib/api-base";
 import { textoDeError } from "@/lib/api";
 import { medirHito } from "@/lib/medicion-pagina";
+import { obtenerHuella } from "@/lib/huella-generador";
 import { usarPrecios } from "@/lib/usar-precios";
 const API = apiBase();
 
@@ -78,6 +79,8 @@ export default function Crear() {
       // M1 — `Lead`: armó su bot, que es el primer paso con intención real. El mismo `event_id`
       // va al navegador y al API para que Meta cuente UNA conversión y no dos.
       const medicion = medirHito("Lead", { content_category: vertical });
+      // L3 — sin huella también se puede: la API cuenta por IP. Nunca bloquea el borrador.
+      const huella = await obtenerHuella(API);
       const r = await fetch(`${API}/public/crear/draft`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -87,6 +90,7 @@ export default function Crear() {
           website: website.trim() || undefined,
           email: email.trim() || undefined,
           eventId: medicion.eventId,
+          ...(huella ? { huella } : {}),
           ...(medicion.attribution ? { attribution: { fbc: medicion.attribution.fbc, fbp: medicion.attribution.fbp } } : {}),
         }),
       });
