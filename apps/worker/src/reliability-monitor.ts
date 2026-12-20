@@ -23,6 +23,7 @@ import {
 import { getEnv } from "@conversia/config";
 import { getAdminPrisma, recordUsage, withTenant } from "@conversia/database";
 import type { AIChatMessage, ToolContext } from "@conversia/types";
+import { debeAlertarSinResponder } from "./tope-diario-ia";
 
 export const CANARY_KEY = "conversia:health:canary";
 const UNANSWERED_MINUTES = 3; // umbral de "sin responder"
@@ -117,27 +118,30 @@ export async function scanUnanswered(): Promise<number> {
   // alertar UNA vez por conversación (el scan corre cada 3 min).
   const upper = new Date(now - UNANSWERED_MINUTES * 60_000);
   const lower = new Date(now - (UNANSWERED_MINUTES + 3) * 60_000);
+  // L4 — sin filtrar por `aiEnabled` en la consulta: una conversación cortada por el tope diario de
+  // IA queda con la IA apagada y esperando a una persona, y también hay que vigilarla. Quién alerta
+  // lo decide `debeAlertarSinResponder`.
   const convs = await admin.conversation.findMany({
     where: {
       status: "OPEN",
-      aiEnabled: true,
       assignedUserId: null,
       assignedTeamId: null,
       lastMessageAt: { gte: lower, lt: upper },
     },
-    select: { id: true, organizationId: true, contactId: true, lastMessageAt: true },
+    select: { id: true, organizationId: true, contactId: true, lastMessageAt: true, aiEnabled: true, meta: true },
     take: 200,
   });
   let alerted = 0;
   for (const c of convs) {
     try {
-      // Confirma que el ÚLTIMO mensaje es entrante del cliente y sin respuesta posterior.
+      // Confirma que el ÚLTIMO mensaje es entrante del cliente (o la frase de cortesía del tope) y
+      // sin respuesta posterior.
       const last = await admin.message.findFirst({
         where: { conversationId: c.id },
         orderBy: { createdAt: "desc" },
-        select: { direction: true, authorType: true, createdAt: true },
+        select: { direction: true, authorType: true, createdAt: true, payload: true },
       });
-      if (!last || last.direction !== "INBOUND") continue;
+      if (!debeAlertarSinResponder({ aiEnabled: c.aiEnabled, meta: c.meta, ultimo: last })) continue;
       const contact = await admin.contact.findUnique({
         where: { id: c.contactId },
         select: { firstName: true, lastName: true, profileName: true, phone: true },

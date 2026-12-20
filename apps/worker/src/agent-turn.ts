@@ -19,6 +19,7 @@ import { getAdminPrisma, getPrisma, raiseException, resolveAgentByNameOrSlug, wi
 import { acquireConversationLock, newLockToken, releaseConversationLock } from "./conversation-lock";
 import { requeueAgentTurn } from "./agent-turn-queue";
 import { pauseAiWithFallback } from "./ai-paused-fallback";
+import { avisarTopeDiario, CORTESIA_TOPE_IA, depsDelAvisoDeTope, diaDelTenant, FRASE_ALTA_DEMANDA, nivelDelTopeDiario } from "./tope-diario-ia";
 import { corteDeServicio, type CorteDeServicio } from "./corte-de-servicio";
 import type { AIChatMessage, ToolContext } from "@conversia/types";
 import { ChannelAuthError, markChannelAuthError, resolveChannelAuth } from "./channel-auth";
@@ -458,7 +459,20 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
         _sum: { quantity: true },
       }),
     );
-    if (Number(spent._sum.quantity ?? 0) >= budget) {
+    const gastado = Number(spent._sum.quantity ?? 0);
+    // L4 — avisa al 80 % y al 100 %, una vez por umbral y por día del tenant. Best-effort: un aviso
+    // que falla no puede frenar la respuesta al cliente.
+    const nivel = nivelDelTopeDiario(gastado, budget);
+    if (nivel !== "normal") {
+      await avisarTopeDiario(depsDelAvisoDeTope(), {
+        organizationId,
+        nivel,
+        gastado,
+        tope: budget,
+        dia: diaDelTenant(new Date(), org?.timezone ?? "America/Santiago"),
+      }).catch((e) => console.error(`✖ aviso de tope diario de IA (${organizationId}):`, (e as Error).message));
+    }
+    if (nivel === "alcanzado") {
       // El mensaje lleva el tope EFECTIVO (override del tenant → plan → default), no el
       // default de la plataforma: antes decía un número que muchas veces no era el que aplicaba.
       const motivo = `Tope diario de tokens IA alcanzado (${budget})`;
@@ -467,8 +481,10 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
           data: { organizationId, provider: "ai", type: "ai.budget_exceeded", status: "warning", message: motivo },
         }),
       );
-      // §8.6 — antes se hacía `return` a secas y el bot quedaba MUDO el resto del día.
-      await pauseAiWithFallback(organizationId, conversationId, motivo);
+      // §8.6 — antes se hacía `return` a secas y el bot quedaba MUDO el resto del día. L4: la frase
+      // dice la verdad («alta demanda, te escribimos») y la conversación queda marcada para el scan
+      // de sin-responder, que la sigue hasta que una persona la atienda.
+      await pauseAiWithFallback(organizationId, conversationId, motivo, { text: FRASE_ALTA_DEMANDA, cortesia: CORTESIA_TOPE_IA });
       return;
     }
   }
