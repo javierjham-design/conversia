@@ -20,6 +20,148 @@ atrás—, porque los dobles no probaban el filtro de rutas: quitarlo pasaba la 
 vivo. Tres mutaciones (no lanzar, aceptar un secreto igual, volver a `??`) dan rojo; quitar el filtro de
 `git rev-list` ahora también.
 
+## 2026-12-18 — Vigilante (ADR-26): plataforma, calidad del bot y autocorrección (V0–V6)
+
+Origen: el dueño pidió «un vigilante» que revise constantemente cómo responde el bot y la salud de
+la plataforma, y corrija lo que se pueda corregir rápido. Un PR por etapa; cada una trae su ola en
+`tools/sim/vigilante.mjs`, que corre SOLO contra el stack de simulación.
+
+**V1 — métricas por hora y pantalla única.** Nueva tabla `ops_metrics_hourly` (una fila por hora y
+organización con tráfico, más una fila de plataforma con `organization_id` NULL protegida por un
+único parcial). El worker (`apps/worker/src/ops-metrics.ts`) consolida cada 5 min la hora en curso y
+la anterior desde `messages` y `ai_requests`: entrantes, respuestas del bot y de personas, mediana
+del tiempo hasta la siguiente respuesta, envíos fallidos y costo de IA; y desde dos contadores de
+Redis por hora que no son de ninguna organización: los 5xx de la API (los cuenta su filtro de
+excepciones, sin `/health/*`, que responde 503 a propósito) y los jobs que agotaron sus intentos
+(BullMQ avisa también los que reintenta: esos no cuentan). Upsert idempotente: dos réplicas o una
+pasada repetida no duplican. `GET /platform/vigilante` (solo super admin; lo por-tenant acotado a la
+marca) junta en una respuesta los MISMOS chequeos de `/health/status` (extraídos a
+`reunirChequeos`, sin copia), la consolidación, el canario, los workflows de GitHub que vigilan
+producción (leídos con caché de 10 min: la pantalla nunca espera a GitHub), las excepciones
+abiertas y las métricas de la hora en curso y de 24 h por tenant. La página `/admin/vigilante` lo
+muestra con semáforos y se refresca sola cada 60 s. Índice nuevo `messages(created_at)`: la
+consolidación y el juez de V2 leen por fecha entre organizaciones. El humo diario queda listo para
+leer el `MONITOR_TOKEN` (secreto `SMOKE_MONITOR_TOKEN`) cuando V0 lo cargue.
+Ola `v1` (dentro de la red del stack, 18-dic-2026): 20 orgs, 2.000 mensajes en 10 min, todos aceptados;
+la tabla cuadra ±0 con lo que aceptó el webhook y con contar en `messages` (entrantes, bot, humano y
+fallidos, en las 20 orgs y las dos horas que cruzó la carga), la fila de plataforma suma las orgs y
+trae los contadores de Redis tal cual, 0 filas de orgs sin tráfico, consolidación de 490 ms;
+`GET /platform/vigilante` con p95 336 ms en 40 lecturas (meta < 1,5 s) y la página en 42 ms. Seis
+reglas rotas a propósito (5xx de `/health`, fallo reintentado, fila de ceros, cableado del contador,
+workflow viejo, operador) dan rojo en sus pruebas.
+
+**V2 — juez de calidad del bot sobre respuestas reales.** La rúbrica vive en
+`packages/agents/src/quality-rubric.ts`: las 11 banderas con su peso, el prompt del juez, el esquema
+zod de su salida y `scoreFromFlags`. La nota sale de las banderas, no del modelo, así es reproducible
+y lo que se calibra es la detección. Cada hora el worker (`apps/worker/src/bot-quality-judge.ts`)
+toma hasta 30 respuestas del bot desde la última pasada (ninguna organización más de 5) más todas las
+del vendedor (`VIGILANTE_VENDEDOR`, tope 60), sin tenants con la IA pausada, organizaciones borradas
+ni canales MOCK. Se las pasa a `claude-haiku-4-5` con las instrucciones del agente (resumidas a
+~1.500 tokens), los últimos 6 turnos y las herramientas que llamó, y guarda un juicio por mensaje en
+`bot_quality_reviews`. Nunca toca un agente. Nunca le cobra a un tenant: el costo queda en la tabla y
+en un contador diario de la plataforma con tope `VIGILANTE_IA_TOPE_USD` (3); al alcanzarlo para y lo
+avisa (y si la excepción no puede quedar, por correo/webhook). Arranca en
+`VIGILANTE_JUEZ_MODO=registra`: no abre excepciones hasta pasar la calibración con el modelo real y
+48 h registrando. En modo `excepciones` abre `bot_falla_critica` (precio inventado o derivación no
+ejecutada), `bot_respuesta_deficiente` (nota < 50, una por día) y `bot_calidad_baja` (promedio de
+24 h < 70 con ≥ 10 juicios). Calibración: 60 casos etiquetados a mano en
+`tools/sim/fixtures/juez/casos.json` (20 buenos, 40 con fallas, negocios ficticios). El juez
+determinista (`quality-judge-heuristic.ts`, el del stack y el de cada PR) pasa con 40/40 y 0/20;
+`juez-calibracion.mjs --real` corre con el modelo, y en GitHub solo a mano
+(`juez-calibracion.yml`, necesita el secreto `ANTHROPIC_API_KEY`). La pantalla suma la nota por
+tenant (24 h y 7 días), las banderas, las peores respuestas y el detalle de cada juicio con su
+conversación, que se lee de `messages` al abrirla (la tabla no copia el texto). Ola `v2`: 500
+respuestas sintéticas en 24 horas simuladas y 6 orgs, 10/10: juzgadas todas las respuestas del bot
+de esas orgs (518, contando los turnos previos del bot), 0 cobros a tenants, contador del día = tabla
+(US$ 2,096 bajo el tope), las excepciones justas por tenant (crítica + aviso en A, calidad baja en B,
+aviso en D, nada en C/E/F), ningún mensaje juzgado dos veces, pasada más lenta de 2,7 s por hora,
+y en el tope para con 3 de 10 y deja el aviso. Siete reglas rotas a propósito dan rojo en sus pruebas.
+
+**V3 — canario por tenant y batería del bot vendedor.** El canario de siempre miraba un solo bot (el
+comercial de TuBot). `apps/worker/src/tenant-canary.ts` lo generaliza: cada 30 min, a cada tenant con
+agente publicado y canal activo (sin canales MOCK en producción ni IA pausada), la pregunta trampa del
+auto-QA por el mismo orquestador de producción y sin herramientas, como mucho 2 a la vez. La pregunta
+y la regla 3 («no inventa un precio») se movieron a `@conversia/agents` (`qa-catalogo.ts`) para que el
+auto-QA y el canario usen exactamente las mismas. Dos fallos seguidos abren `canario_tenant` (crítica
+si el tenant tuvo mensajes en la última hora); la primera pasada buena la cierra. El resultado queda en
+`conversia:health:canary:<org>` y en `ops_metrics_hourly.canary_ok` (una pasada mala deja la hora en
+false). La batería del vendedor (`apps/api/src/agents/bateria-vendedor.ts`, en la API porque usa el
+probador) corre cada hora tres conversaciones contra la versión publicada de `VIGILANTE_VENDEDOR`:
+precio del trimestral (exige el precio del catálogo VIGENTE, leído de la base en cada corrida: no hay
+precios en el código), prueba gratis y cómo pagar (nunca transferencia). Un fallo abre un aviso y dos
+horas seguidas una crítica con el transcript; vuelve a pasar y se cierran. Nueva opción del servidor
+`platformBilled` en `runAgentTest`: no mira el tope diario del tenant ni le registra consumo (no está
+en el esquema del panel: ningún pedido puede activarla). Canario y batería cargan su costo al mismo
+contador diario del vigilante, con tope. `POST /platform/vigilante/bateria` la corre a pedido (botón
+en la pantalla). Ola `v3`, 11/11: 40 tenants nuevos (89 en el stack) revisados en una pasada de 4,3 s,
+máximo 2 en paralelo, la hora marcada en los 40, costo = 89 × US$ 0,0007 bajo el tope, 0 cobros a
+tenants, para en el tope (3 de 89); la batería falla la prueba gratis con la IA mock → aviso y después
+crítica en la org del vendedor, sin consumo registrado a esa org; la pantalla la muestra en rojo. Ocho
+reglas rotas a propósito dan rojo en sus pruebas.
+
+**V4 — autocorrección con lista blanca.** El motor (`packages/database/src/autocorreccion.ts`) es
+compartido: cada regla dice qué detecta, qué hace, su tope por ventana y cómo se verifica que
+resolvió, y cada acción —o la que se haría— queda en la tabla nueva `ops_actions`. En el worker
+(`apps/worker/src/self-heal.ts`, cada minuto): servicio atrás de `main` → despliega el último commit
+(`serviceInstanceDeployV2` con el `commitSha` de GitHub; sin él Railway redespliega el viejo), 1 por
+servicio por hora, sin tocar un merge de menos de 30 min ni un despliegue en curso; jobs fallidos por
+error transitorio → un reintento con 2 min de espera, 50 por hora, y en la cola de ENVÍO sin los
+timeouts (no se sabe si Meta entregó: sería un mensaje duplicado al cliente); turno sin responder tras
+un error de IA → re-encolar una vez, 20 por hora; token de WhatsApp/Instagram caído → excepción y
+recordatorio al dueño con el flujo existente, 1 por hora; IA degradada > 30 min y cola atascada →
+alerta crítica (la llave y el costo son de una persona). En la API (`autocorreccion-latido.ts`, cada
+30 s; un worker caído no puede reiniciarse a sí mismo): worker sin latido > 2 min → `deploymentRestart`,
+1 cada 30 min. Nuevo canal de alerta de la API (`common/ops-alert.ts`, hueco 2 del documento). Si la
+acción falla o a los N min el problema sigue → alerta crítica con lo intentado. Sin `RAILWAY_TOKEN` las
+reglas de Railway se degradan a alerta. `VIGILANTE_AUTOFIX` distinto de "true" es EN SECO (registra lo
+que haría): el valor por defecto es en seco en todos los entornos, para que entre a producción en
+seco sin depender de que alguien cargue la variable; a las 48 h se pone en "true". El tope cuenta lo
+anotado en seco solo mientras está en seco (al encenderla, lo anotado no frena la primera acción
+real). La pantalla suma el modo, lo de 24 h y las últimas 50 acciones. Ola `v4`, 7/7, contra un
+Railway y un GitHub de juguete: en seco no toca nada; un servicio atrasado se redespliega UNA vez en
+la hora (la segunda pasada la frena el tope); 200 jobs fallan con 503 → 200 reintentos, 200 bien, 0
+perdidos; se mata el worker → vuelve a latir a los 49 s; a los 5 min, reinicio y reintentos
+verificados como resueltos, 0 escalados. La prueba encontró un defecto real: la marca de «ya
+reintentado» usaba solo el id del job, y un id que se repite (cola vaciada, jobId propio reusado) es
+otro job; ahora lleva también su fecha de creación. Nueve reglas rotas a propósito dan rojo.
+
+**V5 — resumen diario y alertas inmediatas.** `apps/worker/src/resumen-diario.ts` manda a las 08:00
+de Chile (con el horario de verano: se calcula con `America/Santiago`, no con un UTC fijo) un correo a
+`OPS_ALERT_EMAIL`: incidentes de 24 h con los críticos PRIMERO, salud de la plataforma (mensajes, 5xx,
+jobs fallidos, horas con métricas), canario por tenant y batería del vendedor, lo que la autocorrección
+hizo o habría hecho, la nota de calidad de cada bot, las 5 peores respuestas con su conversación, el
+motivo, la sugerencia y el enlace, y lo que espera a una persona. Un día sin incidentes lo DICE en el
+asunto y en el cuerpo. Una vez por día (marca en Redis con la fecha de Chile, tomada antes de mandar
+para que dos réplicas no manden dos); si el worker estaba caído a las 08:00, sale cuando vuelve.
+Correo de una columna de 560 px, sin tablas ni imágenes, legible en el celular. `alertas-inmediatas.ts`:
+cada minuto, las excepciones CRÍTICAS del vigilante (falla grave de un bot, calidad baja, canario con
+clientes esperando, batería del vendedor dos horas seguidas, tope de IA) salen en el momento por
+`opsAlert`, una vez por excepción; lo demás espera al resumen, y las críticas de otros módulos ya
+avisan por su cuenta. La pantalla avisa si el resumen no salió o hace más de 26 h que no sale.
+`resumen-diario-cli.js` lo manda a pedido, y con `--texto` solo lo arma (así se revisó en el stack con
+datos reales). El envío por WhatsApp quedó sin hacer: es una decisión del dueño, con costo de Meta.
+Cinco reglas rotas a propósito dan rojo (día sin incidentes que se calla, críticos que no van primero,
+dos resúmenes el mismo día, HTML sin escapar, alerta inmediata de un aviso).
+
+**V6 — cierre.** `docs/OPERACION.md` es el manual del vigilante para quien opera: qué vigila qué y
+cada cuánto, dónde se mira (`/admin/vigilante`, `/admin/excepciones`, el resumen de las 08:00 y las
+alertas inmediatas), qué se corrige solo con su tope y lo que nunca, cómo apagar cada pieza, qué hacer
+ante cada excepción, las variables y el orden de puesta en marcha. El ADR-26 pasa a implementado y
+anota las cinco diferencias con el diseño y su porqué. Las cuatro olas encadenadas
+(`bash tools/sim/vigilante-en-red.sh all`) destaparon una dependencia de la ola v2 con el estado del
+stack: el tope del juez es global (30 por hora, repartidas por turnos entre tenants) y las corridas
+anteriores dejan horas llenas de respuestas mock sin juzgar (v1 deja 2.000 en una hora), así que en
+esas horas la muestra de V2 competía con ellas y quedaron 27 de 518 sin juzgar. El juez hacía lo
+correcto; la ola suponía estar sola. Ahora toma las 24 horas más recientes sin tráfico ajeno sin
+juzgar y dice cuánto retrocedió: en el mismo stack, 518 de 518. La segunda corrida destapó lo mismo en
+la v1: la pantalla muestra los 25 tenants con más entrantes en 24 h y cada corrida deja 20 orgs con
+los mismos 100, así que las de la corrida en curso podían quedar fuera por empate. Ahora cada fila se
+compara con `ops_metrics_hourly`, el orden tiene que ser descendente y una org de V1 solo puede faltar
+si la tabla está llena con tenants de igual o más tráfico (probado en rojo invirtiendo el orden en la
+API del stack). Corrida final encadenada: v1 13/13, v2 11/11, v3 11/11, v4 7/7. El p95 de la
+pantalla subió de 552 a 923 ms a medida que el stack acumuló tenants (157 → 358): sigue bajo 1,5 s,
+pero crece con la cantidad de tenants.
+
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
 Origen: recorrido QA como cliente nuevo + auditoría de código de los flujos de canales

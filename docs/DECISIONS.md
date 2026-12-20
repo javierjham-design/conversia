@@ -426,3 +426,25 @@ organización es el cliente que acaba de registrarse. Pasaba una de dos:
 `apps/api/src/common/funnel-capi.ts` y `apps/worker/src/funnel-capi.ts`; transporte en
 `apps/worker/src/capi-funnel.ts`; pantalla en `apps/conversia-web/src/app/admin/marketing/`;
 Pixel y atribución en `apps/conversia-web/src/{lib/pixel.ts,lib/atribucion.ts,components/MarketingPixel.tsx}`.
+
+## ADR-26 — Vigilante en tres capas: la calidad del bot se juzga sobre respuestas reales, y la autocorrección es una lista blanca con tope
+
+**Fecha:** 16-dic-2026. **Estado:** implementado en seis etapas (V1–V6, dic-2026), un PR por etapa; la operación —qué vigila qué, dónde se mira, qué se corrige solo, cómo apagarlo y qué hacer ante cada excepción— está en `docs/OPERACION.md`.
+
+**Contexto.** El dueño pidió «un vigilante» que revise constantemente cómo responde el bot y la salud de la plataforma, y corrija lo que se pueda corregir rápido. Ya existían el canario (un solo agente, cada 15 min), el scan de sin-responder, la salud de tokens, el humo diario y las excepciones; pero nada evaluaba CÓMO responden los bots de los clientes, nadie externo consultaba `/health/status`, la API no tenía canal de alerta y ninguna pieza actuaba por sí sola.
+
+**Decisión.**
+1. La calidad se mide con un **juez** (`claude-haiku-4-5`) sobre una muestra horaria de respuestas reales de todos los tenants, con una rúbrica fija de flags ponderados y calibración obligatoria (≥ 90 % de detección, ≤ 10 % de falsos positivos) antes de abrir excepciones. El costo va a la plataforma con tope diario, nunca al tenant.
+2. El vigilante **no edita prompts publicados**: abre la excepción con transcript y sugerencia; la autocorrección de prompts sigue existiendo solo en borrador (auto-QA).
+3. La **autocorrección de plataforma** es una lista blanca cerrada (redeploy de servicio atrás, reinicio de worker sin latido, reintento de jobs transitorios, re-encolar turnos sin responder), cada regla con tope horario, registro en `ops_actions`, kill-switch `VIGILANTE_AUTOFIX` y escalado a critical si no resuelve. Entra a producción en seco 48 h.
+4. Una sola pantalla (`/admin/vigilante`) y un resumen diario a las 08:00 CLT; alertas inmediatas solo para `critical`.
+
+**Consecuencias.** Más costo fijo de IA (~US$1–3/día). El juez lee mensajes de clientes de los tenants (mismos proveedores que ya los procesan; decirlo en los términos). Railway necesita un token de proyecto en el worker para las acciones automáticas; sin él, las reglas se degradan a alerta.
+
+**Ajustes al implementar.**
+- La nota del juez sale de las banderas (`scoreFromFlags`, pesos fijos), no del número que diga el modelo: así es reproducible y lo que se calibra es la detección.
+- `VIGILANTE_AUTOFIX` es EN SECO por defecto en todos los entornos (el diseño decía «`true` solo en producción»): con `true` por defecto, la autocorrección habría empezado a actuar en el mismo merge salvo que alguien cargara antes la variable, y el plan exige 48 h en seco. Al encenderla, lo anotado en seco no cuenta para el tope de las acciones reales.
+- «Worker sin latido» corre en la API, no en el worker: un worker caído no puede reiniciarse a sí mismo. La API ganó su propio canal de alerta para eso.
+- La cola de envío no reintenta timeouts: un timeout no dice si Meta entregó, y reintentarlo podría duplicarle un mensaje a un cliente. Sí reintenta 429/502/503, que son rechazos explícitos.
+- La batería del vendedor compara el precio contra el catálogo VIGENTE leído de la base en cada corrida: no hay precios escritos en el código.
+

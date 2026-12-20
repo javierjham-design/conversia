@@ -85,6 +85,35 @@ existen o, peor, verdes vacíos. El orden que funciona, cada bloque con base lim
 Nunca `docker compose start worker` para revivir el worker: compose arranca también `db-init`, que
 vuelve a sembrar la base a mitad de la prueba. `docker start conversia-sim-worker`.
 
+## Vigilante (ADR-26, dic-2026)
+
+`tools/sim/vigilante.mjs` trae una ola por etapa del vigilante (ADR-26 en `docs/DECISIONS.md`; la
+operación, en `docs/OPERACION.md`):
+
+- **v1** — métricas por hora y pantalla `/admin/vigilante`: 2.000 mensajes en 10 min sobre 20 orgs;
+  la tabla `ops_metrics_hourly` tiene que cuadrar ±0 con lo que aceptó el webhook y con la base, y la
+  pantalla responder en menos de 1,5 s. Espera la consolidación del worker (cada 5 min).
+- **v2** — juez de calidad: 500 respuestas sintéticas con fallas conocidas en 24 horas simuladas y 6
+  orgs; el juez (el determinista, porque la IA del stack es un mock) corre hora por hora dentro del
+  worker. Ningún tenant cobrado, costo de la plataforma bajo el tope, las excepciones justas por
+  tenant, < 3 min por hora, y en el tope para y avisa.
+- **v3** — canario por tenant (40 tenants nuevos, ≤ 2 a la vez, dentro de la ventana de 30 min, bajo
+  el tope) y batería del vendedor (crea una org `tubot` con su agente `conversia-ventas`; con la IA
+  mock falla la prueba gratis: aviso y después crítica, sin consumo a esa org).
+- **v4** — autocorrección contra un Railway y un GitHub de JUGUETE que levanta la propia ola (por eso
+  tiene que correr con `vigilante-en-red.sh`, que le da el alias `mock-railway`): en seco no toca
+  nada; un servicio atrasado se redespliega una vez en la hora; 200 jobs con 503 → 200 reintentos y 0
+  pérdidas; se mata el worker y vuelve a latir en < 3 min; a los 5 min, todo verificado.
+
+`bash tools/sim/vigilante-en-red.sh all` corre las cuatro (≈ 40 min; v1 manda durante 10 y espera la
+consolidación). Para una pasada corta de v1: `V1_MENSAJES=200 V1_MINUTOS=1`. El informe queda en
+`tools/sim/out/vigilante-resultados.json` (acumula las olas). `.env.sim` trae `VIGILANTE_GITHUB=off`:
+la pantalla no consulta GitHub desde la simulación.
+
+La calibración del juez es aparte: `node tools/sim/juez-calibracion.mjs` (determinista, gratis) o
+`--real` con `ANTHROPIC_API_KEY` (60 llamadas a `claude-haiku-4-5`; en GitHub, solo a mano con el
+workflow `juez-calibracion`).
+
 ## Carga de PUSH (M6.3)
 
 Verifica el despacho de notificaciones push bajo carga con un **mock del servicio push**.

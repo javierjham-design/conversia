@@ -80,22 +80,32 @@ export async function opsAlert(
   }
 }
 
-/** Sale con el remitente de la plataforma (TuBot: su llave de Resend es la de siempre). */
-async function enviarCorreoDeOperacion(to: string, input: OpsAlertInput): Promise<void> {
+/**
+ * Manda un correo de operación con el remitente de la plataforma (TuBot: su llave de Resend es la de
+ * siempre) a una o varias direcciones separadas por coma. Lo usan las alertas y el resumen diario del
+ * vigilante (V5). Devuelve si salió; nunca lanza, pero GRITA en el log cuando no sale.
+ */
+export async function enviarCorreoHtml(to: string, subject: string, html: string): Promise<boolean> {
   const marca = brandOf({ brand: "tubot" });
   if (!marca.resendApiKey) {
-    console.error(`🚨 Alerta de operación SIN correo (falta RESEND_API_KEY): ${input.summary}`);
-    return;
+    console.error(`🚨 Correo de operación SIN enviar (falta RESEND_API_KEY): ${subject}`);
+    return false;
   }
-  const { subject, html } = correoDeLaAlerta(input);
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { authorization: `Bearer ${marca.resendApiKey}`, "content-type": "application/json" },
       body: JSON.stringify({ from: marca.mailFrom, to: to.split(",").map((s) => s.trim()).filter(Boolean), subject, html }),
     });
-    if (!res.ok) console.error(`🚨 El correo de la alerta «${input.summary}» NO salió: Resend ${res.status}`);
+    if (!res.ok) console.error(`🚨 El correo «${subject}» NO salió: Resend ${res.status}`);
+    return res.ok;
   } catch (err) {
-    console.error(`🚨 El correo de la alerta «${input.summary}» NO salió: ${(err as Error).message?.slice(0, 160)}`);
+    console.error(`🚨 El correo «${subject}» NO salió: ${(err as Error).message?.slice(0, 160)}`);
+    return false;
   }
+}
+
+async function enviarCorreoDeOperacion(to: string, input: OpsAlertInput): Promise<void> {
+  const { subject, html } = correoDeLaAlerta(input);
+  await enviarCorreoHtml(to, subject, html);
 }
