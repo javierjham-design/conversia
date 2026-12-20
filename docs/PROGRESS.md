@@ -105,6 +105,24 @@ verificados como resueltos, 0 escalados. La prueba encontró un defecto real: la
 reintentado» usaba solo el id del job, y un id que se repite (cola vaciada, jobId propio reusado) es
 otro job; ahora lleva también su fecha de creación. Nueve reglas rotas a propósito dan rojo.
 
+**V5 — resumen diario y alertas inmediatas.** `apps/worker/src/resumen-diario.ts` manda a las 08:00
+de Chile (con el horario de verano: se calcula con `America/Santiago`, no con un UTC fijo) un correo a
+`OPS_ALERT_EMAIL`: incidentes de 24 h con los críticos PRIMERO, salud de la plataforma (mensajes, 5xx,
+jobs fallidos, horas con métricas), canario por tenant y batería del vendedor, lo que la autocorrección
+hizo o habría hecho, la nota de calidad de cada bot, las 5 peores respuestas con su conversación, el
+motivo, la sugerencia y el enlace, y lo que espera a una persona. Un día sin incidentes lo DICE en el
+asunto y en el cuerpo. Una vez por día (marca en Redis con la fecha de Chile, tomada antes de mandar
+para que dos réplicas no manden dos); si el worker estaba caído a las 08:00, sale cuando vuelve.
+Correo de una columna de 560 px, sin tablas ni imágenes, legible en el celular. `alertas-inmediatas.ts`:
+cada minuto, las excepciones CRÍTICAS del vigilante (falla grave de un bot, calidad baja, canario con
+clientes esperando, batería del vendedor dos horas seguidas, tope de IA) salen en el momento por
+`opsAlert`, una vez por excepción; lo demás espera al resumen, y las críticas de otros módulos ya
+avisan por su cuenta. La pantalla avisa si el resumen no salió o hace más de 26 h que no sale.
+`resumen-diario-cli.js` lo manda a pedido, y con `--texto` solo lo arma (así se revisó en el stack con
+datos reales). El envío por WhatsApp quedó sin hacer: es una decisión del dueño, con costo de Meta.
+Cinco reglas rotas a propósito dan rojo (día sin incidentes que se calla, críticos que no van primero,
+dos resúmenes el mismo día, HTML sin escapar, alerta inmediata de un aviso).
+
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
 Origen: recorrido QA como cliente nuevo + auditoría de código de los flujos de canales
