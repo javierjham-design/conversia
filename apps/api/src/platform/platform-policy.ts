@@ -42,6 +42,7 @@ export const OPERATOR_DENY_PREFIXES = [
   "/platform/invoices", // listado/pago global de facturas (crear factura per-org va bajo /organizations)
   "/platform/margins", // P&L por tenant (dato sensible de negocio)
   "/platform/infra", // monitoreo de infraestructura
+  "/platform/vigilante", // vigilante (ADR-26): salud de la plataforma + métricas y calidad por tenant
   "/platform/test-ai", // probar llaves/modelos globales
   "/platform/assistant", // proveedor y modelo de Convi (config global del copiloto + prueba en vivo)
   "/platform/audit", // bitácora de cumplimiento (solo super admin)

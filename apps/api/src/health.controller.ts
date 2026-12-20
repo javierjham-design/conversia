@@ -13,6 +13,143 @@ const QUEUE_FAILED_ALERT = 100;
 /** Edad máxima del latido del worker antes de considerarlo caído. */
 const WORKER_STALE_MS = 90_000;
 
+/**
+ * Los chequeos del estado profundo, sin decidir qué se publica ni a quién: eso lo hace
+ * `cuerpoDeEstado` (health-estado.ts). Vive fuera del controlador para que la pantalla del
+ * vigilante (`/platform/vigilante`, ADR-26) muestre EXACTAMENTE los mismos chequeos que mira el
+ * monitor externo, en vez de una copia que se desalinee con el tiempo.
+ */
+export async function reunirChequeos(queues: QueueService, prisma: PrismaService): Promise<ChequeosDeEstado> {
+  const checks: ChequeosDeEstado = {};
+
+  // 1. Base de datos.
+  try {
+    await prisma.admin.$queryRaw`SELECT 1`;
+    checks.database = { ok: true };
+  } catch (e) {
+    checks.database = { ok: false, detail: (e as Error).message };
+  }
+
+  // 2. Redis + latido del worker.
+  try {
+    const redis = queues.connection;
+    checks.redis = { ok: (await redis.ping()) === "PONG" };
+    const raw = await redis.get("conversia:health:worker");
+    const beat = raw ? (JSON.parse(raw) as { ts: number }) : null;
+    const age = beat ? Date.now() - beat.ts : Infinity;
+    checks.worker = { ok: age < WORKER_STALE_MS, detail: beat ? `${Math.round(age / 1000)}s` : "sin latido" };
+  } catch (e) {
+    checks.redis = { ok: false, detail: (e as Error).message };
+    checks.worker = { ok: false, detail: "redis no disponible" };
+  }
+
+  // 3. Backlog de las colas críticas (esperando/retrasadas + fallidas).
+  try {
+    let waiting = 0;
+    let failed = 0;
+    for (const q of [queues.inbound, queues.outbound, queues.events]) {
+      const c = await q.getJobCounts("waiting", "failed", "delayed");
+      waiting += (c.waiting ?? 0) + (c.delayed ?? 0);
+      failed += c.failed ?? 0;
+    }
+    checks.queues = { ok: waiting < QUEUE_BACKLOG_ALERT && failed < QUEUE_FAILED_ALERT, detail: `esperando ${waiting} · fallidas ${failed}` };
+  } catch (e) {
+    checks.queues = { ok: false, detail: (e as Error).message };
+  }
+
+  // 4. Canario del bot de TuBot: responde, completo y con sentido. Lo escribe el
+  //    worker (reliability-monitor) cada 15 min. Tolerante al arranque en frío.
+  try {
+    const raw = await queues.connection.get("conversia:health:canary");
+    if (!raw) {
+      checks.canary = { ok: true, detail: "sin datos aún" };
+    } else {
+      const c = JSON.parse(raw) as { ok: boolean; ts: number; detail: string };
+      const stale = Date.now() - c.ts > 25 * 60_000; // debería correr cada 15 min
+      checks.canary = { ok: c.ok && !stale, detail: stale ? `viejo ${Math.round((Date.now() - c.ts) / 60000)}min` : c.detail };
+    }
+  } catch (e) {
+    checks.canary = { ok: false, detail: (e as Error).message };
+  }
+
+  // 5. Salud de los TOKENS de WhatsApp: lo escribe el worker (whatsapp-token-health) cada 15
+  //    min. Un token muerto (Meta 190) hace que los ENVÍOS fallen en silencio aunque todo "se
+  //    vea" normal → el monitor externo debe verlo como caída. Tolerante al arranque en frío.
+  try {
+    const raw = await queues.connection.get("conversia:health:whatsapp-token");
+    if (!raw) {
+      checks.whatsappToken = { ok: true, detail: "sin datos aún" };
+    } else {
+      const c = JSON.parse(raw) as { ok: boolean; ts: number; globalOk: boolean; checked: number; dead: unknown[] };
+      const stale = Date.now() - c.ts > 25 * 60_000; // debería correr cada 15 min
+      const deadN = Array.isArray(c.dead) ? c.dead.length : 0;
+      checks.whatsappToken = {
+        ok: c.ok && !stale,
+        detail: stale ? `viejo ${Math.round((Date.now() - c.ts) / 60000)}min` : c.ok ? `${c.checked} canal(es) OK` : `${deadN} caído(s)${c.globalOk ? "" : " + token global caído"}`,
+      };
+    }
+  } catch (e) {
+    checks.whatsappToken = { ok: false, detail: (e as Error).message };
+  }
+
+  // 6. Rol de BD del cliente de TENANT (auditoría §2.0 / etapa 2): si el usuario de
+  //    DATABASE_URL puede saltarse la RLS (rolsuper/rolbypassrls), el aislamiento entre
+  //    clientes queda dependiendo solo de los filtros del código → caída para el monitor.
+  //    "sin verificar" (dev, o no se pudo consultar) NO rompe el health.
+  // Reintenta el chequeo si sigue "sin verificar" (tope 1/min): no depende de una única
+  // pasada al arrancar, que en prod podía fallar en silencio y quedar así para siempre.
+  const dbRole = await ensureTenantDbRoleChecked(getEnv().NODE_ENV === "production");
+  checks.dbRole =
+    dbRole.ok === false
+      ? { ok: false, detail: "el usuario de DATABASE_URL puede saltarse la RLS (rolsuper/rolbypassrls)" }
+      : { ok: true, detail: dbRole.checked ? "rol restringido" : "sin verificar" };
+
+  // 7. Degradación SILENCIOSA del router de IA: el worker marca
+  //    `conversia:ai:degraded:<provider>` cuando responde con un proveedor distinto al del
+  //    modelo configurado (p. ej. gpt-* → Haiku porque murió OPENAI_API_KEY). El bot sigue
+  //    respondiendo, pero con otro modelo y a otro costo, y hay que reponer la llave → el
+  //    monitor externo debe verlo como caída. Sin marca = sano. La marca caduca sola (TTL) si
+  //    deja de haber tráfico, y se borra cuando el proveedor vuelve (el incidente se resuelve).
+  try {
+    const claves = AI_DEGRADED_PROVIDERS.map(aiDegradedRedisKey);
+    const valores = await queues.connection.mget(...claves);
+    const caidos = AI_DEGRADED_PROVIDERS.map((p, i) => ({ p, raw: valores[i] })).filter((x) => x.raw);
+    if (caidos.length === 0) {
+      checks.ai = { ok: true };
+    } else {
+      const detalle = caidos
+        .map(({ p, raw }) => {
+          try {
+            const j = JSON.parse(raw as string) as { actualProvider?: string; respondedModel?: string };
+            return `${p}→${j.actualProvider ?? "?"}(${j.respondedModel ?? "?"})`;
+          } catch {
+            return p;
+          }
+        })
+        .join(", ");
+      checks.ai = { ok: false, detail: `IA degradada: ${detalle}` };
+    }
+  } catch {
+    // redis ya está cubierto en el check 2; aquí no afirmamos degradación si no se pudo leer.
+    checks.ai = { ok: true, detail: "no verificable" };
+  }
+
+  // 8. CONVI. El chequeo `ai` de arriba NO lo cubre: mira la degradación que marca el
+  //    worker, o sea los bots de WhatsApp. El 2-nov-2026 Convi quedó contestando "estoy
+  //    teniendo un problema para responder" a todo el mundo y estuvo SIETE DÍAS así con
+  //    este endpoint en verde; lo encontró el dueño mirando la pantalla. La marca la pone
+  //    el propio copiloto al fallarle el proveedor y se borra sola en el primer turno
+  //    bueno, así que un incidente resuelto no deja la alarma encendida.
+  //
+  //    VA ANTES del agregado a propósito: `ok` se calcula sobre `checks`, así que un
+  //    chequeo añadido después sale en el detalle pero NO tumba el `ok` — una alarma que
+  //    se publica y no suena.
+  const conviCaido = await leerConviCaido();
+  checks.convi = conviCaido ? { ok: false, detail: detalleConviCaido(conviCaido) } : { ok: true };
+
+  return checks;
+}
+
 @Controller("health")
 export class HealthController {
   constructor(private queues: QueueService, private prisma: PrismaService) {}
@@ -102,132 +239,7 @@ export class HealthController {
     // falla CERRADA: sin token configurado, nadie ve el detalle.
     const conDetalle = detalleAutorizado(monitorToken, token);
 
-    const checks: ChequeosDeEstado = {};
-
-    // 1. Base de datos.
-    try {
-      await this.prisma.admin.$queryRaw`SELECT 1`;
-      checks.database = { ok: true };
-    } catch (e) {
-      checks.database = { ok: false, detail: (e as Error).message };
-    }
-
-    // 2. Redis + latido del worker.
-    try {
-      const redis = this.queues.connection;
-      checks.redis = { ok: (await redis.ping()) === "PONG" };
-      const raw = await redis.get("conversia:health:worker");
-      const beat = raw ? (JSON.parse(raw) as { ts: number }) : null;
-      const age = beat ? Date.now() - beat.ts : Infinity;
-      checks.worker = { ok: age < WORKER_STALE_MS, detail: beat ? `${Math.round(age / 1000)}s` : "sin latido" };
-    } catch (e) {
-      checks.redis = { ok: false, detail: (e as Error).message };
-      checks.worker = { ok: false, detail: "redis no disponible" };
-    }
-
-    // 3. Backlog de las colas críticas (esperando/retrasadas + fallidas).
-    try {
-      let waiting = 0;
-      let failed = 0;
-      for (const q of [this.queues.inbound, this.queues.outbound, this.queues.events]) {
-        const c = await q.getJobCounts("waiting", "failed", "delayed");
-        waiting += (c.waiting ?? 0) + (c.delayed ?? 0);
-        failed += c.failed ?? 0;
-      }
-      checks.queues = { ok: waiting < QUEUE_BACKLOG_ALERT && failed < QUEUE_FAILED_ALERT, detail: `esperando ${waiting} · fallidas ${failed}` };
-    } catch (e) {
-      checks.queues = { ok: false, detail: (e as Error).message };
-    }
-
-    // 4. Canario del bot de TuBot: responde, completo y con sentido. Lo escribe el
-    //    worker (reliability-monitor) cada 15 min. Tolerante al arranque en frío.
-    try {
-      const raw = await this.queues.connection.get("conversia:health:canary");
-      if (!raw) {
-        checks.canary = { ok: true, detail: "sin datos aún" };
-      } else {
-        const c = JSON.parse(raw) as { ok: boolean; ts: number; detail: string };
-        const stale = Date.now() - c.ts > 25 * 60_000; // debería correr cada 15 min
-        checks.canary = { ok: c.ok && !stale, detail: stale ? `viejo ${Math.round((Date.now() - c.ts) / 60000)}min` : c.detail };
-      }
-    } catch (e) {
-      checks.canary = { ok: false, detail: (e as Error).message };
-    }
-
-    // 5. Salud de los TOKENS de WhatsApp: lo escribe el worker (whatsapp-token-health) cada 15
-    //    min. Un token muerto (Meta 190) hace que los ENVÍOS fallen en silencio aunque todo "se
-    //    vea" normal → el monitor externo debe verlo como caída. Tolerante al arranque en frío.
-    try {
-      const raw = await this.queues.connection.get("conversia:health:whatsapp-token");
-      if (!raw) {
-        checks.whatsappToken = { ok: true, detail: "sin datos aún" };
-      } else {
-        const c = JSON.parse(raw) as { ok: boolean; ts: number; globalOk: boolean; checked: number; dead: unknown[] };
-        const stale = Date.now() - c.ts > 25 * 60_000; // debería correr cada 15 min
-        const deadN = Array.isArray(c.dead) ? c.dead.length : 0;
-        checks.whatsappToken = {
-          ok: c.ok && !stale,
-          detail: stale ? `viejo ${Math.round((Date.now() - c.ts) / 60000)}min` : c.ok ? `${c.checked} canal(es) OK` : `${deadN} caído(s)${c.globalOk ? "" : " + token global caído"}`,
-        };
-      }
-    } catch (e) {
-      checks.whatsappToken = { ok: false, detail: (e as Error).message };
-    }
-
-    // 6. Rol de BD del cliente de TENANT (auditoría §2.0 / etapa 2): si el usuario de
-    //    DATABASE_URL puede saltarse la RLS (rolsuper/rolbypassrls), el aislamiento entre
-    //    clientes queda dependiendo solo de los filtros del código → caída para el monitor.
-    //    "sin verificar" (dev, o no se pudo consultar) NO rompe el health.
-    // Reintenta el chequeo si sigue "sin verificar" (tope 1/min): no depende de una única
-    // pasada al arrancar, que en prod podía fallar en silencio y quedar así para siempre.
-    const dbRole = await ensureTenantDbRoleChecked(getEnv().NODE_ENV === "production");
-    checks.dbRole =
-      dbRole.ok === false
-        ? { ok: false, detail: "el usuario de DATABASE_URL puede saltarse la RLS (rolsuper/rolbypassrls)" }
-        : { ok: true, detail: dbRole.checked ? "rol restringido" : "sin verificar" };
-
-    // 7. Degradación SILENCIOSA del router de IA: el worker marca
-    //    `conversia:ai:degraded:<provider>` cuando responde con un proveedor distinto al del
-    //    modelo configurado (p. ej. gpt-* → Haiku porque murió OPENAI_API_KEY). El bot sigue
-    //    respondiendo, pero con otro modelo y a otro costo, y hay que reponer la llave → el
-    //    monitor externo debe verlo como caída. Sin marca = sano. La marca caduca sola (TTL) si
-    //    deja de haber tráfico, y se borra cuando el proveedor vuelve (el incidente se resuelve).
-    try {
-      const claves = AI_DEGRADED_PROVIDERS.map(aiDegradedRedisKey);
-      const valores = await this.queues.connection.mget(...claves);
-      const caidos = AI_DEGRADED_PROVIDERS.map((p, i) => ({ p, raw: valores[i] })).filter((x) => x.raw);
-      if (caidos.length === 0) {
-        checks.ai = { ok: true };
-      } else {
-        const detalle = caidos
-          .map(({ p, raw }) => {
-            try {
-              const j = JSON.parse(raw as string) as { actualProvider?: string; respondedModel?: string };
-              return `${p}→${j.actualProvider ?? "?"}(${j.respondedModel ?? "?"})`;
-            } catch {
-              return p;
-            }
-          })
-          .join(", ");
-        checks.ai = { ok: false, detail: `IA degradada: ${detalle}` };
-      }
-    } catch {
-      // redis ya está cubierto en el check 2; aquí no afirmamos degradación si no se pudo leer.
-      checks.ai = { ok: true, detail: "no verificable" };
-    }
-
-    // 8. CONVI. El chequeo `ai` de arriba NO lo cubre: mira la degradación que marca el
-    //    worker, o sea los bots de WhatsApp. El 2-nov-2026 Convi quedó contestando "estoy
-    //    teniendo un problema para responder" a todo el mundo y estuvo SIETE DÍAS así con
-    //    este endpoint en verde; lo encontró el dueño mirando la pantalla. La marca la pone
-    //    el propio copiloto al fallarle el proveedor y se borra sola en el primer turno
-    //    bueno, así que un incidente resuelto no deja la alarma encendida.
-    //
-    //    VA ANTES del agregado a propósito: `ok` se calcula sobre `checks`, así que un
-    //    chequeo añadido después sale en el detalle pero NO tumba el `ok` — una alarma que
-    //    se publica y no suena.
-    const conviCaido = await leerConviCaido();
-    checks.convi = conviCaido ? { ok: false, detail: detalleConviCaido(conviCaido) } : { ok: true };
+    const checks = await reunirChequeos(this.queues, this.prisma);
 
     const cuerpo = cuerpoDeEstado(checks, conDetalle);
     // El 503 lleva el MISMO cuerpo redactado: el camino de error es justo donde más se
