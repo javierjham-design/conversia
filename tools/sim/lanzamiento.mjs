@@ -15,7 +15,7 @@
  * sale con 1 si falló un CRITICO o un ALTO.
  */
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +51,7 @@ function psql(sql) {
   }
 }
 const psqlNum = (sql) => Number(psql(sql) || 0);
+const psqlFilas = (sql) => psql(sql).split("\n").filter(Boolean).map((l) => l.split("|"));
 
 // ───────────────────────── http ─────────────────────────
 /** Sin reintentos a propósito: reintentar un POST que quizá llegó contaría un borrador dos veces. */
@@ -357,8 +358,185 @@ async function l4() {
   medidas.l4 = { org: o.slug, tope: TOPE, consumido: 3_200_000, aviso80, aviso100, cortadas: conFrase.length };
 }
 
+// ═════════════════════════ L2 — atribución: ref corto y Purchase por CAPI ═════════════════════════
+const MOCK_GRAPH = process.env.SIM_MOCK_GRAPH_CONTAINER ?? "conversia-sim-mock-graph";
+const ALFABETO_REF = "23456789abcdefghjkmnpqrstuvwxyz";
+const refNuevo = () => Array.from(randomBytes(8), (b) => ALFABETO_REF[b % ALFABETO_REF.length]).join("");
+/** Token del Flow de juguete: lleva el pago dentro (ver tools/sim/mock-flow.mjs). */
+const tokenMockFlow = (pago) => `simtok.${Buffer.from(JSON.stringify(pago), "utf8").toString("base64url")}`;
+
+/** Cifra como `encryptSecret` de la API (AES-256-GCM con CREDENTIALS_ENCRYPTION_KEY de .env.sim). */
+function cifrar(plano) {
+  const env = readFileSync(join(AQUI, ".env.sim"), "utf8");
+  const clave = /^CREDENTIALS_ENCRYPTION_KEY=(.*)$/m.exec(env)?.[1]?.trim();
+  if (!clave) throw new Error("no encontré CREDENTIALS_ENCRYPTION_KEY en tools/sim/.env.sim");
+  const iv = randomBytes(12);
+  const c = createCipheriv("aes-256-gcm", Buffer.from(clave, "hex"), iv);
+  const enc = Buffer.concat([c.update(plano, "utf8"), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), enc]).toString("base64");
+}
+
+/** Habla con el Graph de juguete desde adentro de su contenedor (el puerto no se publica). */
+function mockGraph(ruta, metodo = "GET", cuerpo = null) {
+  const js = `fetch('http://localhost:4022${ruta}',{method:'${metodo}',headers:{'content-type':'application/json'},body:${cuerpo ? JSON.stringify(JSON.stringify(cuerpo)) : "undefined"}}).then(r=>r.text()).then(t=>{process.stdout.write(t);process.exit(0)}).catch(e=>{console.error(e.message);process.exit(1)})`;
+  return JSON.parse(execFileSync("docker", ["exec", MOCK_GRAPH, "node", "-e", js], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }) || "null");
+}
+
+/** Una pasada de la cola CAPI dentro del worker (en producción corre cada 10 min). */
+function vaciarColaCapi() {
+  const out = execFileSync("docker", ["exec", WORKER, "node", "-e", "import('/app/apps/worker/dist/capi-funnel.js').then(m=>m.reintentarCapiPendientes()).then(r=>{console.log('COLA:'+JSON.stringify(r));process.exit(0)}).catch(e=>{console.error(e);process.exit(1)})"], { encoding: "utf8" });
+  return JSON.parse(out.split("\n").find((l) => l.startsWith("COLA:"))?.slice(5) ?? "null");
+}
+
+/** Espera a que la condición se cumpla (la cola de eventos y la de CAPI son asíncronas). */
+async function hasta(fn, ms = 60_000, paso = 1500) {
+  const t0 = Date.now();
+  let v = fn();
+  while (!v && Date.now() - t0 < ms) {
+    await sleep(paso);
+    v = fn();
+  }
+  return v;
+}
+
+/**
+ * 200 pagos simulados con y sin `ref` → 200 Purchase en el Meta de juguete, 0 duplicados, y la
+ * atribución correcta en el 100 % de los que traían `ref`. Las fases:
+ *   1. SIN credenciales de la marca: los 200 quedan en la cola pendiente (no se pierden, no fallan el
+ *      pago) y Meta no recibe nada; las 100 conversaciones de origen quedan «pagado».
+ *   2. Se cargan las credenciales de Conversia y la cola se vacía: 200 Purchase, uno por pago.
+ *   3. El webhook repetido (Flow reintenta) no manda nada nuevo ni vuelve a etiquetar.
+ *   4. Meta caído: los pagos esperan en la cola y salen cuando vuelve.
+ *   5. Registrarse con la compra deja el origen y el pago en `organizations.acquisition`.
+ * Necesita el worker con FUNNEL_CAPI_ENABLED=true (el cortafuegos de entorno): sin él las fases 2 y 4
+ * no pueden mandar nada, y la ola lo dice antes de empezar.
+ */
+async function l2() {
+  console.log("\n== L2 — atribución: 200 pagos con y sin ref → Purchase por CAPI ==");
+  const N = Number(process.env.L2_PAGOS ?? 200);
+  if (execFileSync("docker", ["exec", WORKER, "sh", "-c", "echo ${FUNNEL_CAPI_ENABLED:-}"], { encoding: "utf8" }).trim() !== "true") {
+    throw new Error("el worker del stack no tiene FUNNEL_CAPI_ENABLED=true: recréalo con esa variable (ver tools/sim/README.md, «Lanzamiento») y vuelve a copiar su dist.");
+  }
+  // El vendedor del stack: org `tubot` con su agente `conversia-ventas` (VIGILANTE_VENDEDOR por defecto).
+  const vendedor = psql(`SELECT o.id FROM organizations o JOIN agents a ON a.organization_id = o.id WHERE o.slug = 'tubot' AND a.slug = 'conversia-ventas' AND a.deleted_at IS NULL LIMIT 1;`);
+  if (!vendedor) throw new Error("el stack no tiene la org `tubot` con el agente `conversia-ventas` (la crea la ola v3 de vigilante.mjs)");
+  // El plan de entrada de Créditos IA, el único tipo que vende `/precios` (si el stack no lo trae).
+  psql(`INSERT INTO plans (id, code, name, price_clp, brand, active, is_public, period_days) VALUES ('plan_l2_creditos_base', 'conversia_creditos_base', 'Mensual', 24990, 'conversia', true, true, 30) ON CONFLICT (code) DO UPDATE SET active = true, is_public = true;`);
+  const precio = psqlNum(`SELECT price_clp FROM plans WHERE code = 'conversia_creditos_base';`);
+  // La pasarela de juguete y la medición SIN credenciales (fase 1).
+  psql(
+    `INSERT INTO platform_settings (key, value, updated_at) VALUES ('flow.apiKey', '${cifrar("sim-flow-api-key")}', now()), ('flow.secretKey', '${cifrar("sim-flow-secret-key")}', now()), ('flow.baseUrl', 'http://mock-flow:4021/api', now()) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now();` +
+      ` DELETE FROM platform_settings WHERE key LIKE 'marketing:meta%' AND key <> 'marketing:meta:ultimo';`,
+  );
+  mockGraph("/__reiniciar", "POST");
+
+  // 100 conversaciones del bot vendedor con su ref (lo que deja el worker al mandar un enlace).
+  const stamp = Date.now().toString(36);
+  const conRef = [];
+  const sql = [];
+  for (let i = 0; i < N / 2; i++) {
+    const conv = `l2v_${stamp}_${i}`;
+    const contacto = `l2c_${stamp}_${i}`;
+    const ref = refNuevo();
+    conRef.push({ ref, conv, campana: `camp-l2-${i % 4}` });
+    sql.push(
+      `INSERT INTO contacts (id, organization_id, phone, campaign_id, updated_at) VALUES (${sqlStr(contacto)}, ${sqlStr(vendedor)}, ${sqlStr(`5695${String(i).padStart(7, "0")}`)}, ${sqlStr(`camp-l2-${i % 4}`)}, now());`,
+      `INSERT INTO conversations (id, organization_id, contact_id, updated_at) VALUES (${sqlStr(conv)}, ${sqlStr(vendedor)}, ${sqlStr(contacto)}, now());`,
+      `INSERT INTO attribution_refs (ref, organization_id, conversation_id, contact_id, campaign_id) VALUES (${sqlStr(ref)}, ${sqlStr(vendedor)}, ${sqlStr(conv)}, ${sqlStr(contacto)}, ${sqlStr(`camp-l2-${i % 4}`)});`,
+    );
+  }
+  for (let i = 0; i < sql.length; i += 60) psql(`BEGIN;\n${sql.slice(i, i + 60).join("\n")}\nCOMMIT;`);
+
+  // Los pagos: checkout público (una IP por compra: el antiabuso deja 5 por IP) y el webhook de Flow.
+  const compras = [];
+  const pagar = async (i, ref) => {
+    const r = await http("POST", "/public/checkout", {
+      headers: { "x-forwarded-for": `10.${200 + (i % 50)}.${Math.floor(i / 50)}.${i % 250}` },
+      body: { planCode: "conversia_creditos_base", email: `l2-${stamp}-${i}@cliente.sim.test`, phone: "+56911112222", ...(ref ? { ref } : {}) },
+    });
+    if (r.status >= 300 || !r.data?.token) throw new Error(`checkout ${i}: HTTP ${r.status} ${JSON.stringify(r.data).slice(0, 160)}`);
+    const orden = psql(`SELECT commerce_order FROM pending_purchases WHERE token = ${sqlStr(r.data.token)};`);
+    const flow = tokenMockFlow({ commerceOrder: orden, amount: precio, status: 2 });
+    const w = await http("POST", "/billing/webhooks/flow", { body: { token: flow } });
+    const c = { i, ref, orden, compra: r.data.token, flow, webhook: w.status };
+    compras.push(c);
+    return c;
+  };
+  for (let i = 0; i < N; i++) await pagar(i, i % 2 === 0 ? conRef[i / 2].ref : null);
+  const pagadas = psqlNum(`SELECT count(*) FROM pending_purchases WHERE commerce_order IN ${sqlIn(compras.map((c) => c.orden))} AND status = 'PAID';`);
+  CHECK(pagadas === N && compras.every((c) => c.webhook < 300), "CRITICO", "l2-pagos-confirmados", `${pagadas}/${N} compras pagadas por el webhook de Flow`, `${N}, ningún webhook rechazado`);
+
+  // Fase 1 — sin credenciales: todo en la cola, nada a Meta.
+  const llaves = compras.map((c) => `compra_sin_cuenta:${c.orden}`);
+  const enCola = await hasta(() => psqlNum(`SELECT count(*) FROM capi_outbox WHERE event_key IN ${sqlIn(llaves)} AND status = 'pending';`) === N && N);
+  const aMeta1 = mockGraph("/__capi").length;
+  CHECK(enCola === N && aMeta1 === 0, "CRITICO", "l2-sin-credenciales-espera-en-la-cola", `${psqlNum(`SELECT count(*) FROM capi_outbox WHERE event_key IN ${sqlIn(llaves)} AND status = 'pending';`)} pendientes · ${aMeta1} eventos en Meta`, `${N} pendientes y 0 en Meta (el pago no falla)`);
+
+  // La atribución: las 100 conversaciones con ref quedan «pagado», y ninguna otra.
+  const etiquetadas = () =>
+    psqlFilas(
+      `SELECT ta.entity_id FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id WHERE ta.organization_id = ${sqlStr(vendedor)} AND t.name = 'pagado' AND ta.entity_type = 'conversation' AND ta.entity_id LIKE ${sqlStr(`l2v_${stamp}_%`)};`,
+    ).map((f) => f[0]);
+  const marcadas = new Set(await hasta(() => (etiquetadas().length >= N / 2 ? etiquetadas() : null), 30_000) ?? etiquetadas());
+  const bien = conRef.filter((x) => marcadas.has(x.conv)).length;
+  CHECK(bien === N / 2 && marcadas.size === N / 2, "CRITICO", "l2-atribucion-100", `${bien}/${N / 2} conversaciones con ref quedaron «pagado» · ${marcadas.size} etiquetadas en total`, "100 % de las que traían ref, ninguna de más");
+  // El disparador del flujo «pagado» del tenant vendedor: un `tag.added` por conversación (el worker
+  // lo registra en integration_events y lo convierte en `tag_added` para sus flujos).
+  const eventosDelFlujo = () => psqlNum(`SELECT count(*) FROM integration_events WHERE organization_id = ${sqlStr(vendedor)} AND provider = 'events' AND type = 'tag.added' AND (payload->>'tag') = 'pagado' AND (payload->>'ref') IN ${sqlIn(conRef.map((x) => x.ref))};`);
+  const flujo = await hasta(() => (eventosDelFlujo() >= N / 2 ? eventosDelFlujo() : 0), 30_000) || eventosDelFlujo();
+  CHECK(flujo === N / 2, "ALTO", "l2-dispara-el-flujo-pagado", `${flujo} eventos tag.added «pagado» en el tenant vendedor`, `${N / 2}, uno por conversación`);
+
+  // Fase 2 — se cargan las credenciales de Conversia y la cola sale.
+  psql(`INSERT INTO platform_settings (key, value, updated_at) VALUES ('marketing:meta:conversia', ${sqlStr(JSON.stringify({ datasetId: DATASET_L2, tokenCipher: cifrar("sim-capi-token"), enabled: true, pixelId: "PX-SIM" }))}, now()) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now();`);
+  const pasada = vaciarColaCapi();
+  const recibidos = mockGraph("/__capi").filter((e) => e.dataset === DATASET_L2);
+  const purchases = recibidos.filter((e) => e.event_name === "Purchase");
+  const ids = new Set(purchases.map((e) => e.event_id));
+  const valorOk = purchases.every((e) => e.custom_data?.currency === "CLP" && e.custom_data?.value === Math.round(precio / 1.19));
+  CHECK(purchases.length === N && ids.size === N && valorOk, "CRITICO", "l2-200-purchase-0-duplicados", `${purchases.length} Purchase (${ids.size} event_id distintos) · pasada ${JSON.stringify(pasada)} · valor ${purchases[0]?.custom_data?.value} CLP sin IVA`, `${N} Purchase, ${N} distintos, en CLP sin IVA`);
+  const conIdDelPago = purchases.filter((e) => compras.some((c) => String(e.event_id).includes(c.orden))).length;
+  CHECK(conIdDelPago === N, "ALTO", "l2-event-id-es-el-pago", `${conIdDelPago}/${N} Purchase con el commerceOrder del pago en su event_id`, "todos (Meta deduplica por ahí)");
+  CHECK(psqlNum(`SELECT count(*) FROM capi_outbox WHERE event_key IN ${sqlIn(llaves)} AND status = 'sent';`) === N, "ALTO", "l2-cola-vacia", `${psqlNum(`SELECT count(*) FROM capi_outbox WHERE event_key IN ${sqlIn(llaves)} AND status = 'sent';`)} de ${N} en «sent»`, `${N}`);
+
+  // Fase 3 — Flow reintenta el webhook de 20 pagos: nada nuevo a Meta, nada nuevo etiquetado.
+  for (const c of compras.slice(0, 20)) await http("POST", "/billing/webhooks/flow", { body: { token: c.flow } });
+  await sleep(4000);
+  vaciarColaCapi();
+  const despuesDelReintento = mockGraph("/__capi").filter((e) => e.dataset === DATASET_L2 && e.event_name === "Purchase").length;
+  CHECK(despuesDelReintento === N && etiquetadas().length === N / 2, "CRITICO", "l2-webhook-repetido-no-duplica", `${despuesDelReintento} Purchase · ${etiquetadas().length} conversaciones «pagado»`, `${N} y ${N / 2}: sin duplicados`);
+
+  // Fase 4 — Meta caído: 10 pagos más esperan en la cola y salen cuando vuelve.
+  mockGraph("/__config", "POST", { capiFalla: true });
+  const extra = [];
+  for (let i = N; i < N + 10; i++) extra.push(await pagar(i, null));
+  const llavesExtra = extra.map((c) => `compra_sin_cuenta:${c.orden}`);
+  const esperando = await hasta(() => psqlNum(`SELECT count(*) FROM capi_outbox WHERE event_key IN ${sqlIn(llavesExtra)} AND status = 'pending' AND last_error = 'meta_503';`) === 10 && 10);
+  mockGraph("/__config", "POST", { capiFalla: false });
+  vaciarColaCapi();
+  const finales = mockGraph("/__capi").filter((e) => e.dataset === DATASET_L2 && e.event_name === "Purchase");
+  CHECK(esperando === 10 && finales.length === N + 10 && new Set(finales.map((e) => e.event_id)).size === N + 10, "ALTO", "l2-meta-caido-espera-y-sale", `${esperando}/10 esperaron con meta_503 · ${finales.length} Purchase en total, ${new Set(finales.map((e) => e.event_id)).size} distintos`, `10 · ${N + 10} · ${N + 10}`);
+
+  // Fase 5 — registrarse con la compra: la cuenta lleva su origen y su pago.
+  const muestra = compras.filter((c) => c.ref).slice(0, 10);
+  await detectarOrigen();
+  let conOrigen = 0;
+  for (const c of muestra) {
+    limpiarRateLimits();
+    const r = await http("POST", "/auth/register", { body: { ...datosDeRegistro(`l2r-${stamp}-${c.i}`), email: `l2-${stamp}-${c.i}@cliente.sim.test`, purchaseToken: c.compra } });
+    if (r.status >= 300 || !r.data?.organizationId) continue;
+    const a = JSON.parse(psql(`SELECT coalesce(acquisition::text, 'null') FROM organizations WHERE id = ${sqlStr(r.data.organizationId)};`) || "null");
+    const esperado = conRef.find((x) => x.ref === c.ref);
+    if (a?.ref === c.ref && a?.conversationId === esperado.conv && a?.campaignId === esperado.campana && a?.pago?.referencia === c.orden && a?.fuente === "bot_vendedor") conOrigen++;
+  }
+  CHECK(conOrigen === muestra.length, "ALTO", "l2-acquisition-al-registrarse", `${conOrigen}/${muestra.length} cuentas con ref, conversación, campaña y pago en organizations.acquisition`, "todas");
+
+  medidas.l2 = { pagos: N, etiquetadas: marcadas.size, purchases: purchases.length, eventosTagAdded: flujo, metaCaido: esperando };
+  psql(`DELETE FROM platform_settings WHERE key IN ('flow.apiKey','flow.secretKey','flow.baseUrl','marketing:meta:conversia');`);
+}
+const DATASET_L2 = "DS-L2-SIM";
+
 // ═════════════════════════ ejecución ═════════════════════════
-const OLAS = { l3, l4 };
+const OLAS = { l3, l4, l2 };
 const pedido = process.argv[2] ?? "all";
 const aCorrer = pedido === "all" ? Object.keys(OLAS) : pedido.split(",");
 for (const o of aCorrer) if (!OLAS[o]) {
