@@ -195,3 +195,38 @@ mergear), y re-aplicando `sql/setup.sql` cuando la tabla nueva lleva `organizati
   - con el juez determinista, en cada PR y gratis (`packages/agents/src/quality-rubric.test.ts`);
   - con el modelo real, solo a mano (workflow `juez-calibracion`).
 - **El resumen con datos reales**, sin mandarlo: `node apps/worker/dist/resumen-diario-cli.js --texto` dentro del worker.
+
+---
+
+## 9. Convi toma la iniciativa (L1, dic-2026)
+
+Cada 15 min el worker (`apps/worker/src/convi-proactivo.ts`) revisa los tenants de Conversia y le propone
+al dueño lo que su cuenta necesita, como mensaje de Convi en su hilo, con «Aplicar», «Después» y «No me
+interesa». El aviso sale por la cola de siempre (evento `convi.propuesta`: campana, push y correo).
+
+| Propuesta | Cuándo | Lo que hace «Aplicar» |
+|---|---|---|
+| `montaje_incompleto` | asistente sin canal a las 2 h; canal sin publicar a las 24 h | pone el botón de conectar WhatsApp / prueba y publica |
+| `sin_prueba_real` | publicado, canal de hace 24 h y ninguna conversación | revisa si la prueba ya respondió |
+| `primeras_conversaciones` | a las 3, 10 y 30 conversaciones reales | agrega el ajuste a las instrucciones, en borrador |
+| `respuesta_deficiente` | el juez del vigilante marcó una respuesta (nota < 50 o bandera crítica) | agrega la corrección del juez, en borrador |
+| `sin_responder` | aviso `conversation.unanswered` y el cliente sigue esperando | la acción del diagnóstico (retomar la IA, asignar el asistente, enlace de pago) |
+| `creditos` | aviso de saldo bajo | prepara el enlace de recarga (no cobra) |
+| `tope_ia` | aviso del 80 % o del 100 % del tope diario | abre un caso para que el equipo revise el tope |
+| `resumen_semanal` | lunes desde las 09:00 del tenant | informativo |
+
+**Reglas fijas:** silencio de 22:00 a 08:00 en la hora del tenant (`organizations.timezone`), nunca más
+de 2 abiertas, una por tipo, enfriamiento por tipo y 30 días de silencio tras «No me interesa». **Nada se
+aplica solo:** la acción queda en `convi_nudges.payload` y corre en la API con el «sí» del dueño (botón o
+chat), una sola vez, auditada (`convi.propuesta.aplicada.<tipo>` con el texto que leyó). Un ajuste de
+instrucciones queda en borrador; publicar es otra propuesta con su propio botón.
+
+| Para… | Variable | Servicio | Valor |
+|---|---|---|---|
+| Apagar Convi proactivo (no propone nada nuevo) | `CONVI_PROACTIVO` | worker | `off` |
+| Leer las conversaciones sin IA | `CONVI_PROACTIVO_IA` | worker | `heuristico` |
+| Tope diario de IA de la lectura (cuenta de la plataforma) | `CONVI_PROACTIVO_IA_TOPE_USD` | worker | dólares por día (por defecto `1`) |
+
+**Qué mirar:** `SELECT kind, status, count(*) FROM convi_nudges GROUP BY 1, 2;` (abiertas, aplicadas,
+pospuestas, descartadas, vencidas). Muchas `dismissed` de un tipo = esa propuesta molesta más de lo que
+ayuda. **Prueba de carga:** `node tools/sim/lanzamiento.mjs l1` (45 tenants, 48 h simuladas).

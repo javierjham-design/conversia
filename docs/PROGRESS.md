@@ -72,6 +72,36 @@ cosas: la cola tomaba las 100 más viejas sin marcarlas (dos pasadas simultánea
 arreglo tiene su prueba, que cae en rojo sin él), y la API también exige `FUNNEL_CAPI_ENABLED` para ENCOLAR:
 sin esa variable en la api y en el worker no se manda ni se guarda nada.
 
+**L1 — Convi toma la iniciativa.** Hasta acá Convi solo respondía. Ahora el worker (`apps/worker/src/
+convi-proactivo.ts`) pasa cada 15 min por los tenants de Conversia y, con ocho reglas PURAS
+(`packages/agents/src/convi-proactivo.ts`), decide si hay algo que proponerle al dueño: el paso del montaje
+que falta (asistente sin canal a las 2 h, canal sin publicar a las 24 h), cómo hacer la prueba real desde su
+celular, la lectura de sus primeras 3, 10 y 30 conversaciones con el ajuste concreto («tres clientes
+preguntaron por estacionamiento y el asistente no lo sabía»; con IA de la plataforma con tope diario, o con
+una lectura sin IA que nunca inventa el dato), la corrección de una respuesta que el juez del vigilante marcó
+(nota < 50 o bandera crítica, con su sugerencia), el cliente que espera con el diagnóstico de por qué el bot
+no le respondió y la acción que lo arregla, los créditos que se acaban (saldo y días, nunca «≈ N
+respuestas»), el tope diario de IA (L4) y el resumen del lunes a las 09:00 con una sola sugerencia. Silencio
+de 22 a 08 en la hora DEL TENANT, nunca más de 2 abiertas, una por tipo, enfriamiento por tipo y 30 días de
+silencio tras «No me interesa». La propuesta queda como mensaje de Convi en el hilo del dueño, con
+«Aplicar», «Después» y «No me interesa», y el aviso sale por la cola de siempre (`convi.propuesta`: panel,
+push y correo). NADA SE APLICA SOLO: la acción vive en `convi_nudges.payload` y corre en la API cuando el
+dueño pulsa «Aplicar» o dice que sí en el chat (herramienta `aplicarPropuesta`, con las propuestas abiertas
+en el contexto de Convi); se toma antes de ejecutar (dos clics no la aplican dos veces), solo con
+herramientas de una lista blanca que no cobran ni borran, se audita con el texto que leyó el dueño, y si
+falla vuelve a quedar abierta. Un ajuste de instrucciones queda en BORRADOR (la versión publicada sigue
+atendiendo) y deja listo «Probar y publicar» con otro botón. El diagnóstico de «por qué no respondió» se mudó
+a `@conversia/agents` para que lo use también el worker. Interruptor: `CONVI_PROACTIVO=off`.
+Ola `l1`, 11/11: 45 tenants en 9 estados de montaje durante 48 h simuladas (domingo 12:00 → martes
+12:00, una pasada cada 15 min, uno de cada grupo en Bogotá): 45/45 con exactamente sus propuestas (86), 0 de
+noche en la hora de su tenant (la respuesta mala de las 22:00 sale a las 08:00; el saldo bajo de la medianoche
+de Bogotá, a las 08:00 de Bogotá), máximo 2 abiertas medido tras cada una de las 193 pasadas (un grupo recibe
+tres avisos a la vez: salen dos), «Aplicar» deja el ajuste en borrador con «Probar y publicar» listo (5/5),
+«Después» vuelve con la corrección siguiente y «No me interesa» calla, el cliente esperando trae la acción
+de su diagnóstico, y 81 avisos por la cola para 81 propuestas. Con el silencio nocturno roto la ola cae en
+tres chequeos; romper el tope, el silencio por «No me interesa» o la regla de una abierta por tipo da rojo en
+las pruebas unitarias (la última estaba tapada por el enfriamiento: se arregló la prueba).
+
 ## 2026-12-18 — Vigilante (ADR-26): plataforma, calidad del bot y autocorrección (V0–V6)
 
 Origen: el dueño pidió «un vigilante» que revise constantemente cómo responde el bot y la salud de
