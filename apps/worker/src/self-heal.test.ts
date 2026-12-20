@@ -32,6 +32,20 @@ describe("qué job se reintenta solo", () => {
     expect(esReintentable(QUEUE_NAMES.outbound, fallo("503 Service Unavailable"), AHORA)).toBe(true);
     expect(esReintentable(QUEUE_NAMES.outbound, fallo("429"), AHORA)).toBe(true);
   });
+  it("un fallo VIEJO no se reintenta: el turno de octubre que apareció en seco en producción (20-dic)", () => {
+    // El conjunto de fallidos guarda fallos de meses. Reintentar un turno del agente de hace dos meses
+    // le manda al cliente la respuesta a un mensaje viejo.
+    expect(esReintentable(QUEUE_NAMES.agentTurn, fallo("Transaction already closed: timeout 5000 ms", 29 * 60_000), AHORA)).toBe(true);
+    expect(esReintentable(QUEUE_NAMES.agentTurn, fallo("Transaction already closed: timeout 5000 ms", 31 * 60_000), AHORA)).toBe(false);
+    const octubre = AHORA - Date.parse("2026-10-04T02:38:48Z");
+    expect(esReintentable(QUEUE_NAMES.agentTurn, fallo("Transaction already closed: timeout 5000 ms", octubre), AHORA)).toBe(false);
+  });
+  it("lo ya anotado en el día (también EN SECO) no se vuelve a anotar cada minuto", () => {
+    const src = readFileSync(join(__dirname, "self-heal.ts"), "utf8");
+    const regla = src.slice(src.indexOf('id: "job_transitorio"'), src.indexOf('id: "turno_sin_responder"'));
+    expect(regla).toMatch(/opsAction\.findMany\(\{ where: \{ rule: "job_transitorio", startedAt: \{ gte: new Date\(ahora - 24 \* HORA_MS\) \} \}/);
+    expect(regla).toMatch(/if \(yaAnotados\.has\(target\)\) continue;/);
+  });
   it("sin motivo o sin fecha de fallo, no", () => {
     expect(esReintentable(QUEUE_NAMES.inbound, { failedReason: null, finishedOn: AHORA - 600_000 }, AHORA)).toBe(false);
     expect(esReintentable(QUEUE_NAMES.inbound, { failedReason: "503", finishedOn: null }, AHORA)).toBe(false);
