@@ -14,6 +14,7 @@ import {
   estadoDeConsolidacion,
   estadoDeWorkflow,
   estadoDeAutocorreccion,
+  estadoDelResumenDiario,
   estadoDeCanarios,
   estadoDeLaBateria,
   estadoDelCanario,
@@ -56,7 +57,7 @@ export class VigilanteController {
     const orgs = await db.organization.findMany({ where: { brand: platformReqBrand(req) }, select: { id: true, name: true } });
     const orgIds = orgs.map((o) => o.id);
 
-    const [checks, filas, porSeveridad, recientes, ultimaRaw, canarioRaw, github, juicios, juezRaw, canariosRaw, bateriaRaw, autoRaw, latidoRaw, acciones] = await Promise.all([
+    const [checks, filas, porSeveridad, recientes, ultimaRaw, canarioRaw, github, juicios, juezRaw, canariosRaw, bateriaRaw, autoRaw, latidoRaw, acciones, resumenRaw] = await Promise.all([
       reunirChequeos(this.queues, this.prisma),
       db.opsMetricHourly.findMany({ where: { hour: { gte: desde }, OR: [{ organizationId: { in: orgIds } }, { organizationId: null }] } }),
       db.platformException.groupBy({ by: ["severity"], where: { organizationId: { in: orgIds }, status: { in: ["open", "assigned"] } }, _count: { _all: true } }),
@@ -77,6 +78,8 @@ export class VigilanteController {
       redis.get("conversia:selfheal:ultima").catch(() => null),
       redis.get("conversia:selfheal:latido:ultima").catch(() => null),
       db.opsAction.findMany({ where: { startedAt: { gte: new Date(ahora - 7 * 24 * HORA_MS) } }, orderBy: { startedAt: "desc" }, take: 500 }),
+      // V5: el resumen diario de las 08:00.
+      redis.get("conversia:vigilante:resumen:ultimo").catch(() => null),
     ]);
 
     const nombres = new Map(orgs.map((o) => [o.id, o.name]));
@@ -94,6 +97,7 @@ export class VigilanteController {
     const juez = estadoDelJuez(juezRaw ? JSON.parse(juezRaw) : null, ahora);
     const canarios = estadoDeCanarios(canariosRaw ? JSON.parse(canariosRaw) : null, new Set(orgIds), ahora);
     const bateria = estadoDeLaBateria(bateriaRaw ? JSON.parse(bateriaRaw) : null, ahora);
+    const resumenDiario = estadoDelResumenDiario(resumenRaw ? JSON.parse(resumenRaw) : null, ahora);
     const autocorreccion = estadoDeAutocorreccion(autoRaw ? JSON.parse(autoRaw) : null, latidoRaw ? JSON.parse(latidoRaw) : null, acciones, ahora);
     const calidad = resumirCalidad(juicios, new Set(orgIds), nombres, ahora);
     const workflows = WORKFLOWS_VIGILADOS.map((w) => {
@@ -119,6 +123,7 @@ export class VigilanteController {
         canarios.semaforo,
         bateria.semaforo,
         autocorreccion.semaforo,
+        resumenDiario.semaforo,
         ...calidad.porTenant.map((t) => t.semaforo),
         ...workflows.map((w) => w.semaforo),
         abiertas.critical > 0 ? "rojo" : "verde",
@@ -129,6 +134,7 @@ export class VigilanteController {
       canarios,
       bateria,
       autocorreccion,
+      resumenDiario,
       workflows,
       githubError: github.error,
       excepciones: {

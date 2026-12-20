@@ -9,6 +9,8 @@ import { configDeAutocorreccion, esReintentable, marcaDeReintento } from "./self
  * transitorio, una sola vez, con espera) y que un envío ambiguo no se reintente (podría duplicarle un
  * mensaje a un cliente).
  */
+/** El código fuente con saltos de línea LF: con `core.autocrlf` (Windows) la copia de trabajo trae CRLF. */
+const leerFuente = (archivo: string) => readFileSync(join(__dirname, archivo), "utf8").replace(/\r\n/g, "\n");
 const AHORA = Date.parse("2026-12-19T15:00:00Z");
 const fallo = (failedReason: string, haceMs = 5 * 60_000) => ({ failedReason, finishedOn: AHORA - haceMs });
 
@@ -31,6 +33,20 @@ describe("qué job se reintenta solo", () => {
     expect(esReintentable(QUEUE_NAMES.outbound, fallo("ECONNRESET"), AHORA)).toBe(false);
     expect(esReintentable(QUEUE_NAMES.outbound, fallo("503 Service Unavailable"), AHORA)).toBe(true);
     expect(esReintentable(QUEUE_NAMES.outbound, fallo("429"), AHORA)).toBe(true);
+  });
+  it("un fallo VIEJO no se reintenta: el turno de octubre que apareció en seco en producción (20-dic)", () => {
+    // El conjunto de fallidos guarda fallos de meses. Reintentar un turno del agente de hace dos meses
+    // le manda al cliente la respuesta a un mensaje viejo.
+    expect(esReintentable(QUEUE_NAMES.agentTurn, fallo("Transaction already closed: timeout 5000 ms", 29 * 60_000), AHORA)).toBe(true);
+    expect(esReintentable(QUEUE_NAMES.agentTurn, fallo("Transaction already closed: timeout 5000 ms", 31 * 60_000), AHORA)).toBe(false);
+    const octubre = AHORA - Date.parse("2026-10-04T02:38:48Z");
+    expect(esReintentable(QUEUE_NAMES.agentTurn, fallo("Transaction already closed: timeout 5000 ms", octubre), AHORA)).toBe(false);
+  });
+  it("lo ya anotado en el día (también EN SECO) no se vuelve a anotar cada minuto", () => {
+    const src = leerFuente("self-heal.ts");
+    const regla = src.slice(src.indexOf('id: "job_transitorio"'), src.indexOf('id: "turno_sin_responder"'));
+    expect(regla).toMatch(/opsAction\.findMany\(\{ where: \{ rule: "job_transitorio", startedAt: \{ gte: new Date\(ahora - 24 \* HORA_MS\) \} \}/);
+    expect(regla).toMatch(/if \(yaAnotados\.has\(target\)\) continue;/);
   });
   it("sin motivo o sin fecha de fallo, no", () => {
     expect(esReintentable(QUEUE_NAMES.inbound, { failedReason: null, finishedOn: AHORA - 600_000 }, AHORA)).toBe(false);
@@ -58,7 +74,7 @@ describe("configuración", () => {
 });
 
 describe("límites del vigilante", () => {
-  const fuente = readFileSync(join(__dirname, "self-heal.ts"), "utf8");
+  const fuente = leerFuente("self-heal.ts");
   it("la lista blanca es la del documento: seis reglas en el worker (+ el latido en la API)", () => {
     const ids = [...fuente.matchAll(/id: "([a-z_]+)",\n\s+tipo:/g)].map((m) => m[1]).sort();
     expect(ids).toEqual(["cola_atascada", "ia_degradada", "job_transitorio", "servicio_atrasado", "token_caido", "turno_sin_responder"]);
@@ -67,7 +83,7 @@ describe("límites del vigilante", () => {
     expect(fuente).not.toMatch(/agentVersion\.(update|create|upsert|delete)|agent\.(update|create|upsert|delete)|UPDATE (agents|agent_versions)|systemPrompt|replicas|numReplicas/i);
   });
   it("el worker la arranca cada minuto y la apaga en el cierre", () => {
-    const main = readFileSync(join(__dirname, "main.ts"), "utf8");
+    const main = leerFuente("main.ts");
     expect(main).toMatch(/const stopSelfHeal = startSelfHeal\(connection\);/);
     expect(main).toMatch(/\n\s+stopSelfHeal\(\);/);
   });

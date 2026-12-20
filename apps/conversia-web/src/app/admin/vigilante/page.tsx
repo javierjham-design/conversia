@@ -17,6 +17,7 @@ type Vigilante = {
   salud: Array<{ clave: string; nombre: string; semaforo: Semaforo; detalle: string | null }>;
   consolidacion: { semaforo: Semaforo; texto: string };
   canario: { semaforo: Semaforo; texto: string; ts: number | null };
+  resumenDiario: { semaforo: Semaforo; texto: string };
   autocorreccion: {
     semaforo: Semaforo;
     texto: string;
@@ -224,7 +225,8 @@ export default function AdminVigilante() {
                 </div>
                 <Fila s={data.consolidacion.semaforo} nombre="Métricas por hora" texto={data.consolidacion.texto} />
               </Tarjeta>
-              <Tarjeta titulo="Chequeos diarios (GitHub)">
+              <Tarjeta titulo="Chequeos diarios">
+                <Fila s={data.resumenDiario.semaforo} nombre="Resumen de las 08:00 (correo)" texto={data.resumenDiario.texto} />
                 {data.workflows.map((w) => (
                   <Fila key={w.archivo} s={w.semaforo} nombre={w.nombre} texto={w.haceHoras !== null ? `${w.texto} · hace ${w.haceHoras} h` : w.texto} enlace={w.url} />
                 ))}
