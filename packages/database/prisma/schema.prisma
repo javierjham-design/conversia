@@ -2523,11 +2523,13 @@ model CapiOutbox {
   eventKey  String    @unique @map("event_key")
   brand     String
   job       Json
-  status    String    @default("pending") // pending | sent | expired
+  status    String    @default("pending") // pending | sending | sent | expired
   attempts  Int       @default(0)
   lastError String?   @map("last_error")
   createdAt DateTime  @default(now()) @map("created_at")
   sentAt    DateTime? @map("sent_at")
+  /// Cuándo la tomó la pasada que la está mandando: una tomada hace más de 10 min vuelve a la cola.
+  claimedAt DateTime? @map("claimed_at")
 
   @@index([status, createdAt])
   @@map("capi_outbox")

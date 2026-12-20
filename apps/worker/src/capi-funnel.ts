@@ -281,9 +281,18 @@ export async function reintentarCapiPendientes(ahora: Date = new Date(), lote = 
     where: { status: "pending", createdAt: { lt: limite } },
     data: { status: "expired", lastError: "vencido: más de 7 días en la cola" },
   });
+  // Una fila TOMADA hace más de 10 min es de una pasada que se cayó a mitad: vuelve a la cola.
+  await admin.capiOutbox.updateMany({
+    where: { status: "sending", claimedAt: { lt: new Date(ahora.getTime() - 10 * 60_000) } },
+    data: { status: "pending" },
+  });
   const filas = await admin.capiOutbox.findMany({ where: { status: "pending" }, orderBy: { createdAt: "asc" }, take: lote });
   const r = { enviados: 0, siguenPendientes: 0, vencidos: vencidos.count, descartados: 0 };
   for (const f of filas) {
+    // Se TOMA la fila antes de mandarla: dos pasadas a la vez (dos réplicas, o el intervalo y una
+    // corrida a mano) mandarían el mismo Purchase dos veces y la cuenta de «enviados» saldría doble.
+    const tomada = await admin.capiOutbox.updateMany({ where: { id: f.id, status: "pending" }, data: { status: "sending", claimedAt: new Date(), attempts: { increment: 1 } } });
+    if (!tomada.count) continue;
     const resultado = await processFunnelCapiJob(f.job as unknown as CapiJob, { desdeLaCola: true }).catch(() => "pendiente" as const);
     if (resultado === "enviado") {
       await admin.capiOutbox.update({ where: { id: f.id }, data: { status: "sent", sentAt: new Date() } });
@@ -293,6 +302,7 @@ export async function reintentarCapiPendientes(ahora: Date = new Date(), lote = 
       await admin.capiOutbox.update({ where: { id: f.id }, data: { status: "expired", lastError: "descartado al reintentar" } });
       r.descartados++;
     } else {
+      await admin.capiOutbox.updateMany({ where: { id: f.id, status: "sending" }, data: { status: "pending" } });
       r.siguenPendientes++;
     }
   }

@@ -14,7 +14,7 @@
  * El informe queda en `tools/sim/out/lanzamiento-resultados.json` (acumula las olas); el proceso
  * sale con 1 si falló un CRITICO o un ALTO.
  */
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -377,16 +377,37 @@ function cifrar(plano) {
   return Buffer.concat([iv, c.getAuthTag(), enc]).toString("base64");
 }
 
-/** Habla con el Graph de juguete desde adentro de su contenedor (el puerto no se publica). */
+/**
+ * Habla con el Graph de juguete desde adentro de su contenedor (el puerto no se publica).
+ * Sale DESDE el callback del write: `write(t); process.exit()` corta la tubería a los 64 KB y los 200
+ * Purchase guardados no caben (la ola abortaba con «Unterminated string in JSON at position 65536»).
+ */
 function mockGraph(ruta, metodo = "GET", cuerpo = null) {
-  const js = `fetch('http://localhost:4022${ruta}',{method:'${metodo}',headers:{'content-type':'application/json'},body:${cuerpo ? JSON.stringify(JSON.stringify(cuerpo)) : "undefined"}}).then(r=>r.text()).then(t=>{process.stdout.write(t);process.exit(0)}).catch(e=>{console.error(e.message);process.exit(1)})`;
+  const js = `fetch('http://localhost:4022${ruta}',{method:'${metodo}',headers:{'content-type':'application/json'},body:${cuerpo ? JSON.stringify(JSON.stringify(cuerpo)) : "undefined"}}).then(r=>r.text()).then(t=>{process.stdout.write(t,()=>process.exit(0))}).catch(e=>{console.error(e.message);process.exit(1)})`;
   return JSON.parse(execFileSync("docker", ["exec", MOCK_GRAPH, "node", "-e", js], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }) || "null");
 }
 
-/** Una pasada de la cola CAPI dentro del worker (en producción corre cada 10 min). */
-function vaciarColaCapi() {
-  const out = execFileSync("docker", ["exec", WORKER, "node", "-e", "import('/app/apps/worker/dist/capi-funnel.js').then(m=>m.reintentarCapiPendientes()).then(r=>{console.log('COLA:'+JSON.stringify(r));process.exit(0)}).catch(e=>{console.error(e);process.exit(1)})"], { encoding: "utf8" });
-  return JSON.parse(out.split("\n").find((l) => l.startsWith("COLA:"))?.slice(5) ?? "null");
+const PASADA_CAPI_JS = "import('/app/apps/worker/dist/capi-funnel.js').then(m=>m.reintentarCapiPendientes()).then(r=>{console.log('COLA:'+JSON.stringify(r));process.exit(0)}).catch(e=>{console.error(e);process.exit(1)})";
+const leerPasada = (out) => JSON.parse(String(out).split("\n").find((l) => l.startsWith("COLA:"))?.slice(5) ?? "null");
+const sumarPasadas = (ps) => ps.reduce((a, p) => ({ enviados: a.enviados + (p?.enviados ?? 0), siguenPendientes: p?.siguenPendientes ?? a.siguenPendientes, vencidos: a.vencidos + (p?.vencidos ?? 0), descartados: a.descartados + (p?.descartados ?? 0), pasadas: a.pasadas + 1 }), { enviados: 0, siguenPendientes: 0, vencidos: 0, descartados: 0, pasadas: 0 });
+
+/**
+ * Pasadas de la cola CAPI dentro del worker, una tras otra como las del intervalo de producción (cada
+ * 10 min, de a 100), hasta que una no mande nada. `paralelas` corre varias A LA VEZ en cada vuelta: es
+ * lo que pasa con dos réplicas del worker, y ninguna fila puede salir dos veces.
+ */
+async function vaciarColaCapi({ paralelas = 1, maxVueltas = 8 } = {}) {
+  const todas = [];
+  for (let v = 0; v < maxVueltas; v++) {
+    const vuelta = await Promise.all(
+      Array.from({ length: paralelas }, () =>
+        new Promise((ok, mal) => execFile("docker", ["exec", WORKER, "node", "-e", PASADA_CAPI_JS], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }, (e, out) => (e ? mal(e) : ok(leerPasada(out))))),
+      ),
+    );
+    todas.push(...vuelta);
+    if (vuelta.every((p) => !p?.enviados)) break;
+  }
+  return sumarPasadas(todas);
 }
 
 /** Espera a que la condición se cumpla (la cola de eventos y la de CAPI son asíncronas). */
@@ -433,6 +454,9 @@ async function l2() {
       ` DELETE FROM platform_settings WHERE key LIKE 'marketing:meta%' AND key <> 'marketing:meta:ultimo';`,
   );
   mockGraph("/__reiniciar", "POST");
+  // Lo que dejó en la cola una corrida anterior (abortada) se adelantaría a las filas de esta: las
+  // pasadas toman primero las más viejas.
+  psql(`UPDATE capi_outbox SET status = 'expired', last_error = 'sim: resto de una corrida anterior' WHERE status IN ('pending', 'sending');`);
 
   // 100 conversaciones del bot vendedor con su ref (lo que deja el worker al mandar un enlace).
   const stamp = Date.now().toString(36);
@@ -492,7 +516,8 @@ async function l2() {
 
   // Fase 2 — se cargan las credenciales de Conversia y la cola sale.
   psql(`INSERT INTO platform_settings (key, value, updated_at) VALUES ('marketing:meta:conversia', ${sqlStr(JSON.stringify({ datasetId: DATASET_L2, tokenCipher: cifrar("sim-capi-token"), enabled: true, pixelId: "PX-SIM" }))}, now()) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now();`);
-  const pasada = vaciarColaCapi();
+  // Dos pasadas A LA VEZ en cada vuelta (dos réplicas del worker): la fila se TOMA antes de mandarla.
+  const pasada = await vaciarColaCapi({ paralelas: 2 });
   const recibidos = mockGraph("/__capi").filter((e) => e.dataset === DATASET_L2);
   const purchases = recibidos.filter((e) => e.event_name === "Purchase");
   const ids = new Set(purchases.map((e) => e.event_id));
@@ -505,7 +530,7 @@ async function l2() {
   // Fase 3 — Flow reintenta el webhook de 20 pagos: nada nuevo a Meta, nada nuevo etiquetado.
   for (const c of compras.slice(0, 20)) await http("POST", "/billing/webhooks/flow", { body: { token: c.flow } });
   await sleep(4000);
-  vaciarColaCapi();
+  await vaciarColaCapi();
   const despuesDelReintento = mockGraph("/__capi").filter((e) => e.dataset === DATASET_L2 && e.event_name === "Purchase").length;
   CHECK(despuesDelReintento === N && etiquetadas().length === N / 2, "CRITICO", "l2-webhook-repetido-no-duplica", `${despuesDelReintento} Purchase · ${etiquetadas().length} conversaciones «pagado»`, `${N} y ${N / 2}: sin duplicados`);
 
@@ -516,7 +541,7 @@ async function l2() {
   const llavesExtra = extra.map((c) => `compra_sin_cuenta:${c.orden}`);
   const esperando = await hasta(() => psqlNum(`SELECT count(*) FROM capi_outbox WHERE event_key IN ${sqlIn(llavesExtra)} AND status = 'pending' AND last_error = 'meta_503';`) === 10 && 10);
   mockGraph("/__config", "POST", { capiFalla: false });
-  vaciarColaCapi();
+  await vaciarColaCapi();
   const finales = mockGraph("/__capi").filter((e) => e.dataset === DATASET_L2 && e.event_name === "Purchase");
   CHECK(esperando === 10 && finales.length === N + 10 && new Set(finales.map((e) => e.event_id)).size === N + 10, "ALTO", "l2-meta-caido-espera-y-sale", `${esperando}/10 esperaron con meta_503 · ${finales.length} Purchase en total, ${new Set(finales.map((e) => e.event_id)).size} distintos`, `10 · ${N + 10} · ${N + 10}`);
 

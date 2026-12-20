@@ -46,6 +46,7 @@ CREATE TABLE "capi_outbox" (
     "last_error" TEXT,
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "sent_at" TIMESTAMP(3),
+    "claimed_at" TIMESTAMP(3),
 
     CONSTRAINT "capi_outbox_pkey" PRIMARY KEY ("id")
 );

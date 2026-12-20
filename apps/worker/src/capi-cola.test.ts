@@ -52,10 +52,18 @@ vi.mock("@conversia/database", () => {
         return fila;
       },
       updateMany: async ({ where, data }: any) => {
+        // Filtros que usa la cola: por estado, por id, y «antes de» sobre createdAt o claimedAt.
+        const cumple = (f: any) =>
+          (where.id === undefined || f.id === where.id) &&
+          (where.status === undefined || f.status === where.status) &&
+          (where.createdAt?.lt === undefined || f.createdAt < where.createdAt.lt) &&
+          (where.claimedAt?.lt === undefined || (f.claimedAt != null && f.claimedAt < where.claimedAt.lt));
         let count = 0;
         for (const f of estado.cola.values()) {
-          if (f.status === where.status && f.createdAt < where.createdAt.lt) {
-            Object.assign(f, data);
+          if (cumple(f)) {
+            const { attempts, ...resto } = data;
+            Object.assign(f, resto);
+            if (attempts?.increment) f.attempts += attempts.increment;
             count++;
           }
         }
@@ -192,5 +200,27 @@ describe("L2 — la cola se vacía cuando se puede", () => {
     expect(r).toMatchObject({ vencidos: 1, enviados: 0 });
     expect(estado.cola.get("compra_sin_cuenta:VIEJO")?.status).toBe("expired");
     expect(estado.llamadasAMeta).toHaveLength(0);
+  });
+
+  it("dos pasadas A LA VEZ (dos réplicas del worker) no mandan la misma fila dos veces", async () => {
+    for (const o of ["P1", "P2", "P3", "P4", "P5"]) await processFunnelCapiJob(pago(o) as never);
+    credenciales();
+    const [a, b] = await Promise.all([reintentarCapiPendientes(), reintentarCapiPendientes()]);
+    expect(a.enviados + b.enviados).toBe(5);
+    // Cada pago manda Subscribe + Purchase en UNA llamada: cinco llamadas, no diez.
+    expect(estado.llamadasAMeta).toHaveLength(5);
+    expect([...estado.cola.values()].every((f) => f.status === "sent")).toBe(true);
+  });
+
+  it("una fila tomada por una pasada que se cayó vuelve a la cola a los 10 min (y no antes)", async () => {
+    await processFunnelCapiJob(pago("CAIDA") as never);
+    const fila = estado.cola.get("compra_sin_cuenta:CAIDA")! as any;
+    Object.assign(fila, { status: "sending", claimedAt: new Date(Date.now() - 5 * 60_000) });
+    credenciales();
+    expect(await reintentarCapiPendientes()).toMatchObject({ enviados: 0 });
+    expect(fila.status).toBe("sending");
+    fila.claimedAt = new Date(Date.now() - 11 * 60_000);
+    expect(await reintentarCapiPendientes()).toMatchObject({ enviados: 1 });
+    expect(fila.status).toBe("sent");
   });
 });
