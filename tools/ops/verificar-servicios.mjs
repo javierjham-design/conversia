@@ -29,6 +29,7 @@
  * (sin `--from-source` vuelve a desplegar EL MISMO commit viejo y no arregla nada).
  */
 import { execFileSync, execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 
 /**
  * Servicios que NO se despliegan desde el repositorio de GitHub sino subiendo el árbol
@@ -38,6 +39,32 @@ import { execFileSync, execSync } from "node:child_process";
  * la prueba más fuerte: no dice qué se intentó desplegar, dice qué está sirviendo.
  */
 export const POR_VERSION_JSON = { "conversia-web": "https://app.conversia.cl/version.json" };
+
+/**
+ * El workflow que despliega cada servicio de `POR_VERSION_JSON`. Tiene filtro de rutas (`on.push.paths`):
+ * un commit que no las toca no lo despliega, y eso no es atraso. Hasta el 19-dic-2026 se contaba
+ * todo commit, y un merge que solo tocaba la API (#710) dejó `smoke-prod` en ROJO cuatro días
+ * seguidos sin que faltara desplegar nada: un canario que grita siempre deja de mirarse.
+ */
+export const WORKFLOW_DE_DESPLIEGUE = { "conversia-web": ".github/workflows/deploy-conversia-web.yml" };
+
+/**
+ * Las rutas de `on.push.paths` de un workflow, tal como están escritas. Sin parser de YAML: la lista
+ * es plana y es la primera `paths:` del archivo. Si no la encuentra devuelve [] y se cuenta todo
+ * commit, que es lo prudente. PURA.
+ */
+export function rutasDelWorkflow(texto) {
+  const lineas = String(texto).split(/\r?\n/);
+  const i = lineas.findIndex((l) => /^\s*paths:\s*$/.test(l));
+  if (i < 0) return [];
+  const rutas = [];
+  for (const l of lineas.slice(i + 1)) {
+    const m = l.match(/^\s*-\s*["']?([^"'#\s]+)["']?\s*(#.*)?$/);
+    if (!m) break;
+    rutas.push(m[1]);
+  }
+  return rutas;
+}
 
 /** Estados en los que un despliegue todavía se está cociendo: no son un fallo. */
 const EN_CURSO = new Set(["BUILDING", "DEPLOYING", "INITIALIZING", "QUEUED", "WAITING", "NEEDS_APPROVAL"]);
@@ -102,10 +129,18 @@ export function evaluarRailway(servicio, lista, esperado, ayudas) {
   return { fila: [servicio, corto, vivo.status, nota], problemas };
 }
 
-/** Lo mismo para los servicios que se miden por su `version.json`. */
-export function evaluarVersionJson(servicio, sha, esperado, ayudas) {
+/**
+ * Lo mismo para los servicios que se miden por su `version.json`. Con `rutas` (las del filtro de su
+ * workflow), solo cuentan como atraso los commits que las tocan.
+ */
+export function evaluarVersionJson(servicio, sha, esperado, ayudas, rutas = []) {
   if (sha && sha === esperado) return { fila: [servicio, sha.slice(0, 8), "version.json", "al día"], problemas: [] };
-  const detras = sha ? ayudas.contarDetras(sha, esperado) : "?";
+  const conRutas = rutas.length > 0 && sha && ayudas.esAncestro(sha, esperado);
+  const detras = !sha ? "?" : conRutas ? ayudas.contarDetras(sha, esperado, rutas) : ayudas.contarDetras(sha, esperado);
+  if (conRutas && detras === "0") {
+    const nota = `al día (los ${ayudas.contarDetras(sha, esperado)} commit(s) siguientes no tocan sus rutas de despliegue)`;
+    return { fila: [servicio, sha.slice(0, 8), "version.json", nota], problemas: [] };
+  }
   const nota = `ATRÁS ${detras} commit(s) — falta desplegar`;
   return {
     fila: [servicio, sha ? sha.slice(0, 8) : "sin sha", "version.json", nota],
@@ -135,14 +170,26 @@ const AYUDAS_GIT = {
       return false;
     }
   },
-  contarDetras(sha, ref) {
+  contarDetras(sha, ref, rutas = []) {
     try {
-      return git(["rev-list", "--count", `${sha}..${ref}`]);
+      // `:(glob)` para que `**` signifique lo mismo que en el filtro de rutas de GitHub.
+      return git(["rev-list", "--count", `${sha}..${ref}`, ...(rutas.length ? ["--", ...rutas.map((r) => `:(glob)${r}`)] : [])]);
     } catch {
       return "?"; // clon superficial: da igual, lo que importa es que es distinto
     }
   },
 };
+
+/** Las rutas del filtro del workflow que despliega `servicio`, leídas del archivo del repo. */
+function rutasDeDespliegue(servicio) {
+  const wf = WORKFLOW_DE_DESPLIEGUE[servicio];
+  if (!wf) return [];
+  try {
+    return rutasDelWorkflow(readFileSync(new URL(`../../${wf}`, import.meta.url), "utf8"));
+  } catch {
+    return []; // sin el archivo, todo commit cuenta: mejor un rojo de más que un verde falso
+  }
+}
 
 function despliegues(servicio) {
   // Por shell a propósito: en Windows el CLI es `railway.exe`/`railway.cmd` y `execFileSync`
@@ -169,7 +216,9 @@ async function autoprueba() {
   const dep = (status, commitHash) => ({ status, meta: commitHash ? { commitHash } : {} });
 
   const fallos = [];
+  let casos = 0;
   const comprobar = (nombre, cond, detalle = "") => {
+    casos++;
     if (cond) console.log(`  ✔ ${nombre}`);
     else {
       console.log(`  ✘ ${nombre}${detalle ? ` — ${detalle}` : ""}`);
@@ -211,12 +260,28 @@ async function autoprueba() {
   r = evaluarVersionJson("conversia-web", "", NUEVO, ayudas);
   comprobar("version.json sin sha es problema", r.problemas.length === 1);
 
+  // Con el filtro de rutas del workflow: solo es atraso lo que el workflow habría desplegado.
+  const RUTAS = ["apps/conversia-web/**", "packages/**"];
+  const conRutas = (tocan) => ({ ...ayudas, contarDetras: (_s, _r, rutas = []) => (rutas.length ? tocan : "4") });
+  r = evaluarVersionJson("conversia-web", VIEJO, NUEVO, conRutas("0"), RUTAS);
+  comprobar("atrás en commits que NO tocan sus rutas no es problema", r.problemas.length === 0 && /no tocan sus rutas/.test(r.fila[3]), JSON.stringify(r));
+  r = evaluarVersionJson("conversia-web", VIEJO, NUEVO, conRutas("2"), RUTAS);
+  comprobar("atrás en commits que SÍ tocan sus rutas es problema (y cuenta esos)", r.problemas.length === 1 && /ATRÁS 2/.test(r.fila[3]), JSON.stringify(r));
+  r = evaluarVersionJson("conversia-web", AJENO, NUEVO, conRutas("0"), RUTAS);
+  comprobar("un sha que no está en la rama no se salva por las rutas", r.problemas.length === 1, JSON.stringify(r));
+
+  const ejemplo = 'on:\n  push:\n    branches: [main]\n    paths:\n      - "apps/web/**"\n      - packages/**   # compartidos\n      - \'.github/x.yml\'\n  workflow_dispatch: {}\n';
+  comprobar("lee la lista de paths con comillas y comentarios", JSON.stringify(rutasDelWorkflow(ejemplo)) === JSON.stringify(["apps/web/**", "packages/**", ".github/x.yml"]), JSON.stringify(rutasDelWorkflow(ejemplo)));
+  comprobar("un workflow sin paths no tiene filtro", rutasDelWorkflow("on:\n  push:\n    branches: [main]\n").length === 0);
+  const reales = rutasDeDespliegue("conversia-web");
+  comprobar("lee el filtro REAL de deploy-conversia-web.yml", reales.includes("apps/conversia-web/**") && reales.includes("packages/**"), JSON.stringify(reales));
+
   if (fallos.length) {
     console.error(`\n✖ autoprueba: ${fallos.length} fallo(s)`);
     process.exitCode = 1;
     return;
   }
-  console.log("\n✔ autoprueba: la lógica decide bien en los 10 casos.");
+  console.log(`\n✔ autoprueba: la lógica decide bien en los ${casos} casos.`);
 }
 
 async function main() {
@@ -246,7 +311,7 @@ async function main() {
         filas.push([servicio, "?", "version.json", "no se pudo leer"]);
         continue;
       }
-      const r = evaluarVersionJson(servicio, sha, esperado, AYUDAS_GIT);
+      const r = evaluarVersionJson(servicio, sha, esperado, AYUDAS_GIT, rutasDeDespliegue(servicio));
       filas.push(r.fila);
       problemas.push(...r.problemas);
       continue;
