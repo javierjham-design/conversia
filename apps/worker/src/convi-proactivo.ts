@@ -43,6 +43,12 @@ import { enqueueNotification } from "./notifications/queue";
 
 const HORA_MS = 3_600_000;
 const DIA_MS = 24 * HORA_MS;
+/**
+ * Cuánto atrás se mira un aviso para acompañarlo. 12 h y no 2: un cliente que escribió a las 23:00 o un
+ * saldo que se acabó a medianoche caen en el silencio nocturno, y con una ventana corta Convi no lo
+ * diría NUNCA. Con 12 h lo dice a las 08:00 (y lo de un cliente, solo si sigue esperando).
+ */
+export const VENTANA_DE_AVISOS_MS = 12 * HORA_MS;
 
 export interface ConfigDeConviProactivo {
   encendido: boolean;
@@ -123,13 +129,13 @@ export async function leerHechos(admin: Admin, org: TenantParaConvi, ahora: Date
       select: { messageId: true, conversationId: true, score: true, flags: true, motivo: true, sugerencia: true, createdAt: true },
     }),
     admin.notification.findMany({
-      where: { organizationId, type: "conversation.unanswered", createdAt: { gte: new Date(ahora.getTime() - 2 * HORA_MS), lte: ahora } },
+      where: { organizationId, type: "conversation.unanswered", createdAt: { gte: new Date(ahora.getTime() - VENTANA_DE_AVISOS_MS), lte: ahora } },
       orderBy: { createdAt: "asc" },
       select: { meta: true, createdAt: true },
       take: 50,
     }),
-    admin.notification.findFirst({ where: { organizationId, type: { in: ["credits.low", "wallet.low"] }, createdAt: { gte: new Date(ahora.getTime() - 6 * HORA_MS), lte: ahora } }, orderBy: { createdAt: "desc" }, select: { type: true, createdAt: true } }),
-    admin.notification.findFirst({ where: { organizationId, type: { in: ["ai.budget_warning", "ai.budget_reached"] }, createdAt: { gte: new Date(ahora.getTime() - 6 * HORA_MS), lte: ahora } }, orderBy: { createdAt: "desc" }, select: { type: true, title: true, createdAt: true } }),
+    admin.notification.findFirst({ where: { organizationId, type: { in: ["credits.low", "wallet.low"] }, createdAt: { gte: new Date(ahora.getTime() - VENTANA_DE_AVISOS_MS), lte: ahora } }, orderBy: { createdAt: "desc" }, select: { type: true, createdAt: true } }),
+    admin.notification.findFirst({ where: { organizationId, type: { in: ["ai.budget_warning", "ai.budget_reached"] }, createdAt: { gte: new Date(ahora.getTime() - VENTANA_DE_AVISOS_MS), lte: ahora } }, orderBy: { createdAt: "desc" }, select: { type: true, title: true, createdAt: true } }),
   ]);
 
   // Sin responder: solo las que SIGUEN esperando (el último mensaje es del cliente).

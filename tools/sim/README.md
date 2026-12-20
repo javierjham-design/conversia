@@ -108,8 +108,12 @@ l3`, o `all` encadenadas). El informe queda en `tools/sim/out/lanzamiento-result
 - **l2** — atribución y conversiones: 100 conversaciones del bot vendedor con `ref`, 200 pagos con y sin él,
   la cola de Meta sin credenciales, el webhook repetido y Meta caído. **Necesita el worker con
   `FUNNEL_CAPI_ENABLED=true`**: `docker compose -f tools/sim/docker-compose.sim.yml -f
-  tools/sim/docker-compose.lanzamiento.yml up -d --no-deps worker` (recrear el contenedor borra un dist copiado
-  a mano: copiarlo después).
+  tools/sim/docker-compose.lanzamiento.yml up -d --no-deps api worker` (recrear el contenedor borra un dist
+  copiado a mano: copiarlo después).
+- **l1** — Convi proactivo: 45 tenants en 9 estados de montaje durante 48 h SIMULADAS (el reloj se le pasa a
+  `convi-proactivo-cli.js --ahora … --hasta …`), uno de cada grupo en Bogotá. Cada tenant recibe exactamente
+  sus propuestas, ninguna de noche en su hora, nunca más de 2 abiertas, y «Aplicar» deja el ajuste en
+  borrador. Necesita el worker con `CONVI_PROACTIVO=off` (el mismo override): su intervalo usaría el reloj real.
 
 ## Carga de PUSH (M6.3)
 

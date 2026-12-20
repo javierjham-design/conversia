@@ -126,8 +126,11 @@ describe("los topes", () => {
     expect(tipos(filtrarCandidatas(tres, [previa({ kind: "montaje_incompleto" })], LUNES_MEDIODIA, z))).toEqual(["sin_responder"]);
     expect(filtrarCandidatas(tres, [previa({ kind: "montaje_incompleto" }), previa({ kind: "tope_ia" })], LUNES_MEDIODIA, z)).toEqual([]);
   });
-  it("una abierta por tipo", () => {
-    expect(tipos(filtrarCandidatas(tres, [previa({ kind: "sin_responder", dedupeKey: "sin_responder:otro" })], LUNES_MEDIODIA, z))).toEqual(["creditos"]);
+  it("una abierta por tipo (aunque ya pasó su enfriamiento)", () => {
+    // Abierta hace 4 h: el enfriamiento de sin_responder (3 h) ya no la frena; lo único que la frena es
+    // que sigue ABIERTA. Con 1 h el enfriamiento tapaba esta regla y romperla no daba rojo.
+    const abierta = previa({ kind: "sin_responder", dedupeKey: "sin_responder:otro", createdAt: hace(4) });
+    expect(tipos(filtrarCandidatas(tres, [abierta], LUNES_MEDIODIA, z))).toEqual(["creditos"]);
   });
   it("la misma ocurrencia nunca dos veces, en ningún estado", () => {
     for (const status of ["applied", "later", "expired", "informed"] as const) {
