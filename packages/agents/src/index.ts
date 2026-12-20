@@ -30,3 +30,6 @@ export * from "./quality-judge-heuristic.js";
 export * from "./qa-catalogo.js";
 export * from "./montos.js";
 export * from "./atribucion-ref.js";
+// L1 (dic-2026): Convi toma la iniciativa — reglas y textos de sus propuestas, y el diagnóstico de silencios.
+export * from "./diagnostico-conversacion.js";
+export * from "./convi-proactivo.js";

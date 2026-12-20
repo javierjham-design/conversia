@@ -64,6 +64,7 @@ import { contarJobFallido, startOpsMetrics } from "./ops-metrics";
 import { startBotQualityJudge } from "./bot-quality-judge";
 import { startTenantCanaries } from "./tenant-canary";
 import { startSelfHeal } from "./self-heal";
+import { startConviProactivo } from "./convi-proactivo";
 
 async function main() {
   const env = getEnv();
@@ -313,6 +314,7 @@ async function main() {
   const stopBotQualityJudge = startBotQualityJudge(connection); // vigilante V2: juez de calidad, cada hora
   const stopTenantCanaries = startTenantCanaries(connection); // vigilante V3: canario por tenant, cada 30 min
   const stopSelfHeal = startSelfHeal(connection); // vigilante V4: autocorrección con lista blanca, cada minuto
+  const stopConviProactivo = startConviProactivo(connection); // L1: Convi propone sin que le pregunten, cada 15 min
 
   // Latido para monitoreo: el worker escribe su timestamp cada 15 s con TTL 60 s.
   // La API lo lee en /health/status; si envejece, el worker está caído/atascado.
@@ -376,6 +378,7 @@ async function main() {
     stopBotQualityJudge();
     stopTenantCanaries();
     stopSelfHeal();
+    stopConviProactivo();
     stopTemplateSync();
     stopDailyDigests();
     // El scheduler espera su tick en curso (no corta un recordatorio a medias),

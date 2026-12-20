@@ -119,6 +119,17 @@ const ticketSchema = z.object({
   titulo: z.string().trim().min(1).max(120).optional(),
 });
 
+/**
+ * L1 — la propuesta de Convi (Aplicar / Después / No me interesa). Solo el id: la acción está guardada
+ * en el servidor (`convi_nudges`), igual que una confirmación.
+ */
+const propuestaSchema = z.object({
+  type: z.literal("propuesta"),
+  id: z.string().min(8).max(64),
+  etiqueta: z.string().trim().min(1).max(40).optional(),
+  estado: z.enum(["open", "applied", "later", "dismissed", "expired", "informed"]).optional(),
+});
+
 export const assistantActionSchema = z.discriminatedUnion("type", [
   navigateSchema,
   highlightSchema,
@@ -127,6 +138,7 @@ export const assistantActionSchema = z.discriminatedUnion("type", [
   refreshSchema,
   celebrateSchema,
   ticketSchema,
+  propuestaSchema,
 ]);
 
 /** Clave de identidad de una acción (para no repetir la misma dos veces en un turno). */
@@ -144,6 +156,8 @@ function actionKey(a: AssistantAction): string {
       return `celebrate:${a.step}`;
     case "ticket":
       return `ticket:${a.codigo}`;
+    case "propuesta":
+      return `propuesta:${a.id}`;
     default:
       return a.type;
   }
@@ -159,7 +173,8 @@ const ORDER: Record<AssistantAction["type"], number> = {
   // que quedar al pie del mensaje, no entremedio.
   confirm: 4,
   ticket: 5,
-  checklist_refresh: 6,
+  propuesta: 6,
+  checklist_refresh: 7,
 };
 
 /**
@@ -170,7 +185,7 @@ const ORDER: Record<AssistantAction["type"], number> = {
  * acciones antes que ella, el dueño leía «¿confirmas?» en el texto y no tenía con qué
  * confirmar. Igual con el código de un ticket.
  */
-const FUERA_DEL_TOPE = new Set<AssistantAction["type"]>(["confirm", "ticket"]);
+const FUERA_DEL_TOPE = new Set<AssistantAction["type"]>(["confirm", "ticket", "propuesta"]);
 /** Pero tampoco sin techo: tres confirmaciones en un turno ya es pedirle firmas a ciegas. */
 export const MAX_CONFIRMACIONES_POR_TURNO = 3;
 
@@ -213,7 +228,10 @@ export function sanitizeActions(raw: unknown): AssistantAction[] {
   const conTope = ordenadas.filter((a) => !FUERA_DEL_TOPE.has(a.type)).slice(0, MAX_ACTIONS_PER_TURN);
   const confirmaciones = ordenadas.filter((a) => a.type === "confirm").slice(0, MAX_CONFIRMACIONES_POR_TURNO);
   const tickets = ordenadas.filter((a) => a.type === "ticket");
-  return [...conTope, ...confirmaciones, ...tickets].sort((a, b) => ORDER[a.type] - ORDER[b.type]);
+  // L1 — la propuesta de Convi tampoco entra en el tope (es la respuesta, no un movimiento de pantalla),
+  // y tiene que agregarse ACÁ: lo que está en FUERA_DEL_TOPE y no se suma aquí desaparece sin ruido.
+  const propuestas = ordenadas.filter((a) => a.type === "propuesta").slice(0, MAX_CONFIRMACIONES_POR_TURNO);
+  return [...conTope, ...confirmaciones, ...tickets, ...propuestas].sort((a, b) => ORDER[a.type] - ORDER[b.type]);
 }
 
 /** ¿Esta ruta es una pantalla a la que el copiloto puede mandar? */

@@ -12,6 +12,8 @@ import { parseBlocks, type InlineToken } from "./copilot-markdown";
  * página si un elemento a resaltar no está montado.
  */
 
+export type EstadoDePropuesta = "open" | "applied" | "later" | "dismissed" | "expired" | "informed";
+
 export type AssistantAction =
   | { type: "navigate"; to: string }
   | { type: "highlight"; target: string; text: string }
@@ -23,6 +25,9 @@ export type AssistantAction =
   | { type: "confirm"; id: string; texto: string }
   // M2 — la tarjeta de un caso de soporte, con su código. `respondido` = la respuesta del equipo.
   | { type: "ticket"; codigo: string; estado: "abierto" | "respondido"; titulo?: string }
+  // L1 — una propuesta que Convi hizo por iniciativa propia: Aplicar / Después / No me interesa. Solo
+  // viaja el id; la acción está guardada en el servidor. `estado` lo completa el servidor al leer el hilo.
+  | { type: "propuesta"; id: string; etiqueta?: string; estado?: EstadoDePropuesta }
   | { type: "checklist_refresh" }
   | { type: "celebrate"; step: string };
 

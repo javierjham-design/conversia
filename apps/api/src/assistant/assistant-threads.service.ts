@@ -309,9 +309,22 @@ export class AssistantThreadsService {
       const recorte = filas.slice(0, MENSAJES_POR_PAGINA);
       const pagina = haciaAdelante ? recorte : [...recorte].reverse();
       const hayMas = filas.length > MENSAJES_POR_PAGINA;
+      // L1 — una propuesta de Convi se repinta con su estado DE AHORA (aplicada, pospuesta, vencida): el
+      // mensaje guardó el id, no el estado, y un botón «Aplicar» de algo ya aplicado invita a aplicarlo otra vez.
+      const idsDePropuestas = pagina.flatMap((m) => (Array.isArray(m.actions) ? (m.actions as Array<Record<string, unknown>>) : []).filter((a) => a?.type === "propuesta").map((a) => String(a.id)));
+      const estados = idsDePropuestas.length
+        ? new Map((await tx.conviNudge.findMany({ where: { id: { in: idsDePropuestas } }, select: { id: true, status: true } })).map((n) => [n.id, n.status]))
+        : new Map<string, string>();
+      const conEstado = estados.size
+        ? pagina.map((m) =>
+            Array.isArray(m.actions)
+              ? { ...m, actions: (m.actions as Array<Record<string, unknown>>).map((a) => (a?.type === "propuesta" ? { ...a, estado: estados.get(String(a.id)) ?? "expired" } : a)) as never }
+              : m,
+          )
+        : pagina;
       return {
         thread: { id: hilo.id, title: hilo.title, status: hilo.status },
-        messages: pagina,
+        messages: conEstado,
         // Compatibilidad: `siguiente` sigue siendo el cursor hacia adelante del contrato viejo.
         siguiente: haciaAdelante && hayMas ? recorte[recorte.length - 1].createdAt.toISOString() : null,
         // Hacia atrás: con qué pedir los mensajes ANTERIORES a los que vienen acá.
