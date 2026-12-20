@@ -79,6 +79,32 @@ tenants, para en el tope (3 de 89); la batería falla la prueba gratis con la IA
 crítica en la org del vendedor, sin consumo registrado a esa org; la pantalla la muestra en rojo. Ocho
 reglas rotas a propósito dan rojo en sus pruebas.
 
+**V4 — autocorrección con lista blanca.** El motor (`packages/database/src/autocorreccion.ts`) es
+compartido: cada regla dice qué detecta, qué hace, su tope por ventana y cómo se verifica que
+resolvió, y cada acción —o la que se haría— queda en la tabla nueva `ops_actions`. En el worker
+(`apps/worker/src/self-heal.ts`, cada minuto): servicio atrás de `main` → despliega el último commit
+(`serviceInstanceDeployV2` con el `commitSha` de GitHub; sin él Railway redespliega el viejo), 1 por
+servicio por hora, sin tocar un merge de menos de 30 min ni un despliegue en curso; jobs fallidos por
+error transitorio → un reintento con 2 min de espera, 50 por hora, y en la cola de ENVÍO sin los
+timeouts (no se sabe si Meta entregó: sería un mensaje duplicado al cliente); turno sin responder tras
+un error de IA → re-encolar una vez, 20 por hora; token de WhatsApp/Instagram caído → excepción y
+recordatorio al dueño con el flujo existente, 1 por hora; IA degradada > 30 min y cola atascada →
+alerta crítica (la llave y el costo son de una persona). En la API (`autocorreccion-latido.ts`, cada
+30 s; un worker caído no puede reiniciarse a sí mismo): worker sin latido > 2 min → `deploymentRestart`,
+1 cada 30 min. Nuevo canal de alerta de la API (`common/ops-alert.ts`, hueco 2 del documento). Si la
+acción falla o a los N min el problema sigue → alerta crítica con lo intentado. Sin `RAILWAY_TOKEN` las
+reglas de Railway se degradan a alerta. `VIGILANTE_AUTOFIX` distinto de "true" es EN SECO (registra lo
+que haría): el valor por defecto es en seco en todos los entornos, para que entre a producción en
+seco sin depender de que alguien cargue la variable; a las 48 h se pone en "true". El tope cuenta lo
+anotado en seco solo mientras está en seco (al encenderla, lo anotado no frena la primera acción
+real). La pantalla suma el modo, lo de 24 h y las últimas 50 acciones. Ola `v4`, 7/7, contra un
+Railway y un GitHub de juguete: en seco no toca nada; un servicio atrasado se redespliega UNA vez en
+la hora (la segunda pasada la frena el tope); 200 jobs fallan con 503 → 200 reintentos, 200 bien, 0
+perdidos; se mata el worker → vuelve a latir a los 49 s; a los 5 min, reinicio y reintentos
+verificados como resueltos, 0 escalados. La prueba encontró un defecto real: la marca de «ya
+reintentado» usaba solo el id del job, y un id que se repite (cola vaciada, jobId propio reusado) es
+otro job; ahora lleva también su fecha de creación. Nueve reglas rotas a propósito dan rojo.
+
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
 Origen: recorrido QA como cliente nuevo + auditoría de código de los flujos de canales

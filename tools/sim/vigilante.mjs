@@ -16,9 +16,11 @@
  * del suyo (no hace falta tenerlos en el host). El informe queda en
  * `tools/sim/out/vigilante-resultados.json`; el proceso sale con 1 si falló un CRITICO o un ALTO.
  */
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -711,8 +713,209 @@ async function v3() {
   medidas.v3 = { pasada: r, conTope, bateria: [b1.data, b2.data] };
 }
 
+// ═════════════════════════ V4 — autocorrección con lista blanca ═════════════════════════
+const MOCK_RAILWAY = process.env.SIM_MOCK_RAILWAY ?? "http://mock-railway:4040";
+const API_CONTAINER = process.env.SIM_API_CONTAINER ?? "conversia-sim-api";
+const COLA_503 = "vigilante-prueba-503";
+
+/**
+ * Railway y GitHub de juguete: los sirve la propia ola (el runner de `vigilante-en-red.sh` tiene el
+ * alias `mock-railway` en la red del stack). `deploymentRestart` del worker lo reinicia DE VERDAD con
+ * `docker start`, como haría Railway.
+ */
+function levantarMockRailway(estado) {
+  const servicios = [{ id: "s-api", name: "api" }, { id: "s-worker", name: "worker" }, { id: "s-web", name: "web" }];
+  const server = createServer((req, res) => {
+    let cuerpo = "";
+    req.on("data", (c) => (cuerpo += c));
+    req.on("end", () => {
+      const responder = (o) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(o));
+      };
+      if (req.method === "GET" && /\/github\/repos\/.+\/commits\/main$/.test(req.url)) {
+        return responder({ sha: estado.cabeza, commit: { committer: { date: new Date(Date.now() - 2 * HORA_MS).toISOString() } } });
+      }
+      let q = {};
+      try {
+        q = JSON.parse(cuerpo || "{}");
+      } catch {
+        /* cuerpo vacío */
+      }
+      const query = q.query ?? "";
+      const vars = q.variables ?? {};
+      estado.pedidos.push(query.slice(0, 40));
+      if (query.includes("projectToken")) return responder({ data: { projectToken: { projectId: "p-sim", environmentId: "e-sim" } } });
+      if (query.includes("project(id")) return responder({ data: { project: { services: { edges: servicios.map((node) => ({ node })) } } } });
+      if (query.includes("deployments(")) {
+        const nombre = servicios.find((s) => s.id === vars.input?.serviceId)?.name;
+        return responder({ data: { deployments: { edges: [{ node: { id: `d-${nombre}`, status: "SUCCESS", createdAt: new Date().toISOString(), meta: { commitHash: estado.desplegado[nombre] } } }] } } });
+      }
+      if (query.includes("serviceInstanceDeployV2")) {
+        estado.deploys.push(vars);
+        return responder({ data: { serviceInstanceDeployV2: `dep-${estado.deploys.length}` } });
+      }
+      if (query.includes("deploymentRestart")) {
+        estado.reinicios.push(vars.id);
+        if (vars.id === "d-worker") spawn("docker", ["start", WORKER], { stdio: "ignore" });
+        return responder({ data: { deploymentRestart: true } });
+      }
+      return responder({ errors: [{ message: `consulta desconocida: ${query.slice(0, 60)}` }] });
+    });
+  });
+  return new Promise((ok) => server.listen(4040, "0.0.0.0", () => ok(server)));
+}
+
+// ASÍNCRONO a propósito: el Railway de juguete vive en ESTE proceso, y un `execFileSync` bloquea el
+// event loop mientras el worker le pregunta; el pedido se quedaba sin respuesta hasta el timeout.
+const execAsync = promisify(execFile);
+
+/** Una pasada de la autocorrección del worker, con su env de prueba. */
+async function autocorreccionEnElWorker(env) {
+  const e = Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+  for (let intento = 1; intento <= 8; intento++) {
+    const { stdout: out } = await execAsync("docker", ["exec", ...e, WORKER, "node", "apps/worker/dist/self-heal-cli.js"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    const r = JSON.parse(out.split("\n").find((l) => l.startsWith("RESUMEN:")).slice("RESUMEN:".length));
+    if (r) return r;
+    await sleep(8000); // la pasada del worker tenía el cerrojo (dura < 1 min)
+  }
+  throw new Error("la autocorrección no tomó el cerrojo");
+}
+
+/** Una pasada de la regla del latido en la API (asíncrona, por el mismo motivo). */
+async function latidoEnLaApi(env) {
+  const e = Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+  const { stdout: out } = await execAsync("docker", ["exec", ...e, API_CONTAINER, "node", "apps/api/dist/autocorreccion-latido-cli.js"], { encoding: "utf8" });
+  return JSON.parse(out.split("\n").find((l) => l.startsWith("RESUMEN:")).slice("RESUMEN:".length));
+}
+
+/** Corre un script de BullMQ DENTRO del worker (las dependencias están ahí). */
+function scriptEnElWorker(codigo, ...args) {
+  const out = execFileSync("docker", ["exec", "-i", "-w", "/app/apps/worker", WORKER, "node", "-", ...args], { input: codigo, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  return JSON.parse(out.split("\n").find((l) => l.startsWith("RESULTADO:")).slice("RESULTADO:".length));
+}
+
+const SCRIPT_503 = `
+const { Queue, Worker } = require("bullmq");
+const IORedis = require("ioredis");
+const c = new IORedis(process.env.REDIS_URL, { maxRetriesPerRequest: null });
+const q = new Queue("${COLA_503}", { connection: c });
+// El procesador: el PRIMER intento de cada job falla con un 503 «de Meta»; el segundo sale bien.
+const procesar = async (job) => {
+  const n = await c.incr("vig503:" + job.id);
+  if (n === 1) throw new Error("Meta respondió 503 Service Unavailable");
+  return "ok";
+};
+const esperar = async (cond, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const k = await q.getJobCounts("completed", "failed", "waiting", "active", "delayed"); if (cond(k)) return k; await new Promise((r) => setTimeout(r, 1000)); } return q.getJobCounts("completed", "failed", "waiting", "active", "delayed"); };
+(async () => {
+  const fase = process.argv[2];
+  if (fase === "sembrar") {
+    await q.obliterate({ force: true }).catch(() => {});
+    const viejas = await c.keys("vig503:*"); if (viejas.length) await c.del(...viejas);
+    await q.addBulk(Array.from({ length: Number(process.argv[3]) }, (_, i) => ({ name: "prueba", data: { i }, opts: { attempts: 1 } })));
+  }
+  const w = new Worker("${COLA_503}", procesar, { connection: new IORedis(process.env.REDIS_URL, { maxRetriesPerRequest: null }), concurrency: 20 });
+  const total = Number(process.argv[3]);
+  const k = fase === "sembrar" ? await esperar((x) => x.failed >= total, 60000) : await esperar((x) => x.completed >= total, 120000);
+  await w.close();
+  console.log("RESULTADO:" + JSON.stringify(k));
+  process.exit(0);
+})().catch((e) => { console.log("RESULTADO:" + JSON.stringify({ error: e.message })); process.exit(0); });
+`;
+
+/**
+ * La lista blanca en acción, contra Railway y GitHub de juguete:
+ *   1. un servicio corre un commit atrás de main → EN SECO solo se anota; con la autocorrección
+ *      encendida se redespliega UNA vez en la hora (la segunda pasada la frena el tope)
+ *   2. 200 jobs fallan con 503 → 200 reintentos y 0 pérdidas (los 200 terminan bien)
+ *   3. se mata el worker → la API lo ve sin latido, Railway lo reinicia, vuelve a latir en < 3 min
+ *   4. a los 5 min, el reinicio y los reintentos quedan verificados como resueltos
+ */
+async function v4() {
+  console.log("\n== V4 — autocorrección: servicio atrasado, 200 jobs con 503 y worker muerto ==");
+  if (!EN_RED) throw new Error("la ola v4 levanta un Railway de juguete que el worker tiene que alcanzar: córrela con bash tools/sim/vigilante-en-red.sh v4");
+  const N_JOBS = Number(process.env.V4_JOBS ?? 200);
+  // Solo en la simulación: las acciones de una corrida anterior (de menos de una hora) cuentan para el
+  // tope de estas reglas y harían que la ola no se pueda repetir.
+  psql("DELETE FROM ops_actions WHERE rule IN ('servicio_atrasado', 'worker_sin_latido', 'job_transitorio');");
+  const inicio = new Date();
+  const HEAD = "c".repeat(40);
+  const estado = { cabeza: HEAD, desplegado: { api: HEAD, worker: HEAD, web: "a".repeat(40) }, deploys: [], reinicios: [], pedidos: [] };
+  const server = await levantarMockRailway(estado);
+  const base = { RAILWAY_TOKEN: "tok-sim", VIGILANTE_RAILWAY_API: `${MOCK_RAILWAY}/graphql`, VIGILANTE_GITHUB_API: `${MOCK_RAILWAY}/github`, VIGILANTE_SERVICIOS: "api,worker,web", VIGILANTE_COLAS_REINTENTABLES: COLA_503 };
+  const filas = (rule, desde = inicio) => psqlFilas(`SELECT target, result, dry_run, coalesce(resolved::text, ''), coalesce(escalated_at::text, '') FROM ops_actions WHERE rule=${sqlStr(rule)} AND started_at >= ${sqlStr(desde.toISOString())} ORDER BY started_at;`);
+  try {
+    // ── 1. servicio atrasado ──
+    await autocorreccionEnElWorker(base); // sin VIGILANTE_AUTOFIX: en seco
+    const enSeco = filas("servicio_atrasado").filter(([t, res]) => t === "servicio/web" && res === "en_seco").length;
+    CHECK(enSeco === 1 && estado.deploys.length === 0, "CRITICO", "v4-en-seco-no-toca", `web atrasado: ${enSeco} fila en seco, ${estado.deploys.length} despliegues pedidos a Railway`, "1 anotada, 0 hechas");
+    estado.desplegado.api = "b".repeat(40);
+    await autocorreccionEnElWorker({ ...base, VIGILANTE_AUTOFIX: "true" });
+    await autocorreccionEnElWorker({ ...base, VIGILANTE_AUTOFIX: "true" });
+    const deApi = estado.deploys.filter((d) => d.serviceId === "s-api");
+    const filasApi = filas("servicio_atrasado").filter(([t]) => t === "servicio/api").map(([, res]) => res);
+    CHECK(deApi.length === 1 && deApi[0].commitSha === HEAD && JSON.stringify(filasApi) === JSON.stringify(["hecho", "omitido_tope"]), "CRITICO", "v4-un-solo-redeploy-en-la-hora", `api: ${deApi.length} despliegue(s) del commit ${deApi[0]?.commitSha?.slice(0, 8)} · filas ${JSON.stringify(filasApi)}`, "1 despliegue del último commit de main; la segunda pasada la frena el tope");
+
+    // ── 2. 200 jobs con 503 ──
+    const sembrado = scriptEnElWorker(SCRIPT_503, "sembrar", String(N_JOBS));
+    CHECK(sembrado.failed === N_JOBS, "CRITICO", "v4-jobs-fallan-con-503", `${sembrado.failed} jobs fallidos con 503`, N_JOBS);
+    const desde503 = new Date();
+    console.log("  esperando el backoff de 2 min antes de reintentar…");
+    await sleep(125_000);
+    await autocorreccionEnElWorker({ ...base, VIGILANTE_AUTOFIX: "true", VIGILANTE_TOPE_REINTENTOS: String(N_JOBS + 50) });
+    const reintentados = filas("job_transitorio", desde503).filter(([, res]) => res === "hecho").length;
+    const procesado = scriptEnElWorker(SCRIPT_503, "procesar", String(N_JOBS));
+    CHECK(reintentados === N_JOBS && procesado.completed === N_JOBS && procesado.failed === 0, "CRITICO", "v4-200-reintentos-0-perdidas", `${reintentados} reintentados · ${procesado.completed} terminaron bien · ${procesado.failed} fallidos · ${(procesado.waiting ?? 0) + (procesado.active ?? 0)} pendientes`, `${N_JOBS} reintentos, ${N_JOBS} bien, 0 perdidos`);
+
+    // ── 3. worker muerto ──
+    execFileSync("docker", ["stop", WORKER], { encoding: "utf8" });
+    const t0 = Date.now();
+    let vuelta = null;
+    while (Date.now() - t0 < 5 * 60_000) {
+      await latidoEnLaApi({ ...base, VIGILANTE_AUTOFIX: "true" });
+      try {
+        const lat = JSON.parse(redis("GET", "conversia:health:worker"));
+        if (lat?.ts > t0 && estado.reinicios.includes("d-worker")) {
+          vuelta = lat.ts;
+          break;
+        }
+      } catch {
+        /* sin latido todavía */
+      }
+      await sleep(15_000);
+    }
+    const filasLatido = filas("worker_sin_latido", new Date(t0)).filter(([, res]) => res === "hecho");
+    CHECK(vuelta !== null && vuelta - t0 < 3 * 60_000 && filasLatido.length === 1, "CRITICO", "v4-worker-reiniciado-en-menos-de-3-min", vuelta ? `volvió a latir a los ${((vuelta - t0) / 1000).toFixed(0)} s · reinicios pedidos a Railway ${estado.reinicios.length} · filas ${filasLatido.length}` : "no volvió a latir en 5 min", "< 180 s, un reinicio registrado");
+
+    // ── 4. verificación a los 5 min de CADA acción (su verify_at) ──
+    const vence = Number(psql(`SELECT coalesce(extract(epoch FROM max(verify_at)) * 1000, 0)::bigint FROM ops_actions WHERE started_at >= ${sqlStr(inicio.toISOString())} AND rule IN ('worker_sin_latido', 'job_transitorio') AND result = 'hecho';`));
+    const esperar = Math.max(0, vence + 20_000 - Date.now());
+    console.log(`  esperando ${Math.round(esperar / 1000)} s a que venza la verificación de 5 min…`);
+    await sleep(esperar);
+    await latidoEnLaApi({ ...base, VIGILANTE_AUTOFIX: "true" });
+    await autocorreccionEnElWorker({ ...base, VIGILANTE_AUTOFIX: "true" });
+    const latidoOk = filas("worker_sin_latido", new Date(t0)).filter(([, res, , resolved]) => res === "hecho" && resolved === "true").length;
+    const jobsOk = filas("job_transitorio", desde503).filter(([, res, , resolved]) => res === "hecho" && resolved === "true").length;
+    const escaladas = psqlNum(`SELECT count(*) FROM ops_actions WHERE started_at >= ${sqlStr(inicio.toISOString())} AND escalated_at IS NOT NULL AND rule IN ('worker_sin_latido','job_transitorio');`);
+    CHECK(latidoOk === 1 && jobsOk === N_JOBS && escaladas === 0, "ALTO", "v4-verificado-que-resolvio", `reinicio resuelto: ${latidoOk} · reintentos resueltos: ${jobsOk}/${N_JOBS} · escaladas: ${escaladas}`, `1, ${N_JOBS}, 0`);
+
+    const token = await loginSuperAdmin();
+    const vista = await http("GET", "/platform/vigilante", { token });
+    const a = vista.data?.autocorreccion;
+    CHECK(vista.status === 200 && a?.ultimas?.length > 0 && a.resumen.hechas >= N_JOBS + 2, "ALTO", "v4-pantalla", `modo ${a?.modo} · 24 h: ${JSON.stringify(a?.resumen)} · ${a?.ultimas?.length} en la tabla`, "las acciones de la ola en la pantalla");
+    medidas.v4 = { deploys: estado.deploys, reinicios: estado.reinicios, sembrado, procesado, vueltaMs: vuelta ? vuelta - t0 : null };
+  } finally {
+    server.close();
+    try {
+      execFileSync("docker", ["start", WORKER], { encoding: "utf8" });
+    } catch {
+      /* ya estaba arriba */
+    }
+  }
+}
+
 // ═════════════════════════ ejecución ═════════════════════════
-const OLAS = { v1, v2, v3 };
+const OLAS = { v1, v2, v3, v4 };
 const pedido = process.argv[2] ?? "all";
 const aCorrer = pedido === "all" ? Object.keys(OLAS) : pedido.split(",");
 for (const o of aCorrer) if (!OLAS[o]) {
