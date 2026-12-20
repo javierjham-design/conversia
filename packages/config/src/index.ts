@@ -133,6 +133,37 @@ const envSchema = z.object({
   // Correo de esas mismas alertas de operación (fusibles, token de WhatsApp caído, cobro sin
   // credenciales…). Llegan aunque no haya webhook. Vacío = solo el webhook (si hay) y el log.
   OPS_ALERT_EMAIL: z.string().optional().default(""),
+  // VIGILANTE V1 (ADR-26): la pantalla /admin/vigilante muestra el último resultado de los
+  // workflows de GitHub (humo, auditoría de créditos, e2e del dueño). El repositorio es público:
+  // sin token se lee igual (60 pedidos/hora por IP, y la API los guarda 10 min). Con un token
+  // de SOLO LECTURA el tope sube. `VIGILANTE_GITHUB=off` lo apaga (el stack de simulación no
+  // tiene salida a internet y no debe esperar a GitHub).
+  GITHUB_TOKEN: z.string().optional().default(""),
+  VIGILANTE_GITHUB_REPO: z.string().optional().default("javierjham-design/conversia"),
+  // Texto libre a propósito: un valor raro en Railway no puede tumbar el arranque. Solo "off" apaga.
+  VIGILANTE_GITHUB: z.string().optional().default("on"),
+  // VIGILANTE V2 (ADR-26) — el juez de calidad. Todo texto a propósito: un valor raro en Railway no
+  // puede tumbar el arranque del worker; el código cae al valor por defecto.
+  //  - VIGILANTE_IA_TOPE_USD: tope DIARIO de IA del vigilante (juez + canarios + batería), en dólares,
+  //    pagado por la plataforma. Al alcanzarlo, el juez para hasta el día siguiente.
+  //  - VIGILANTE_JUEZ: "off" lo apaga.
+  //  - VIGILANTE_JUEZ_MODO: "registra" (solo guarda juicios) o "excepciones" (además abre
+  //    excepciones). Arranca en "registra": no abre nada hasta pasar la calibración y 48 h de prueba.
+  //  - VIGILANTE_JUEZ_PROVEEDOR: "" = el modelo real (o el determinista si AI_PROVIDER=mock);
+  //    "heuristico" fuerza el determinista.
+  //  - VIGILANTE_VENDEDOR: "<org>/<agente>" del bot vendedor, que se juzga entero (tope 60 por hora).
+  //  - VIGILANTE_JUEZ_INCLUYE_MOCK: "on" juzga también conversaciones de canales MOCK (solo el stack
+  //    de simulación: en producción un canal MOCK es de prueba).
+  //  - VIGILANTE_JUEZ_MOCK_COSTO_USD: costo que se le atribuye a cada juicio del determinista, para
+  //    probar el tope en la simulación (en producción, 0).
+  VIGILANTE_IA_TOPE_USD: z.string().optional().default("3"),
+  VIGILANTE_JUEZ: z.string().optional().default("on"),
+  VIGILANTE_JUEZ_MODO: z.string().optional().default("registra"),
+  VIGILANTE_JUEZ_MODELO: z.string().optional().default("claude-haiku-4-5"),
+  VIGILANTE_JUEZ_PROVEEDOR: z.string().optional().default(""),
+  VIGILANTE_VENDEDOR: z.string().optional().default("tubot/conversia-ventas"),
+  VIGILANTE_JUEZ_INCLUYE_MOCK: z.string().optional().default("off"),
+  VIGILANTE_JUEZ_MOCK_COSTO_USD: z.string().optional().default("0"),
   // Topes puente de mensajería de PLANTILLA (defaults; ajustables en platform_settings).
   MSG_CAP_PER_TENANT_DAY: z.coerce.number().default(500),
   /**

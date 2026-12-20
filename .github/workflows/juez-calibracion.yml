@@ -1,0 +1,42 @@
+name: juez-calibracion
+
+# VIGILANTE V2 (ADR-26) — calibración del juez de calidad con el MODELO REAL (claude-haiku-4-5).
+#
+# Corre SOLO a mano (workflow_dispatch): son 60 llamadas pagadas (~US$ 0,25). En cada PR la misma
+# calibración corre gratis con el juez determinista (packages/agents/src/quality-rubric.test.ts).
+# El vigilante no abre excepciones en producción hasta que ESTA pase: ≥ 90 % de las 40 fallas
+# detectadas y ≤ 10 % de las 20 respuestas buenas marcadas. Si no pasa, se ajusta la rúbrica.
+#
+# Necesita el secreto ANTHROPIC_API_KEY del repositorio. El informe no lleva secretos: los casos son
+# ficticios y solo se publican banderas y conteos.
+on:
+  workflow_dispatch:
+
+jobs:
+  calibrar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @conversia/agents... build
+      - name: Calibrar con el modelo real
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error title=Falta ANTHROPIC_API_KEY::Carga el secreto ANTHROPIC_API_KEY en Settings → Secrets and variables → Actions para calibrar el juez con el modelo real."
+            exit 1
+          fi
+          node tools/sim/juez-calibracion.mjs --real
+      - name: Informe
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: juez-calibracion
+          path: tools/sim/out/juez-calibracion-real.json
+          if-no-files-found: ignore

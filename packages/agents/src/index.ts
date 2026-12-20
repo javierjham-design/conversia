@@ -23,5 +23,10 @@ export * from "./web-fetch.js";
 export * from "./ssrf-guard.js";
 export * from "./sanitize.js";
 export * from "./orchestrator.js";
+// Vigilante V2 (ADR-26): rúbrica del juez de calidad y su juez determinista.
+export * from "./quality-rubric.js";
+export * from "./quality-judge-heuristic.js";
+// Vigilante V3 (ADR-26): la pregunta trampa y la regla 3 del auto-QA, compartidas con el canario por tenant.
+export * from "./qa-catalogo.js";
 export * from "./montos.js";
 export * from "./atribucion-ref.js";

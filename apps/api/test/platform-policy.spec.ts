@@ -48,6 +48,8 @@ describe("F10 — operatorMayAccess: rutas GLOBALES prohibidas al operador", () 
     "/platform/admins/op_1",
     "/platform/metrics",
     "/platform/quality",
+    // Vigilante (ADR-26): salud de la infraestructura y números por tenant, como infra y quality.
+    "/platform/vigilante",
   ];
   for (const path of forbidden) {
     it(`deniega ${path}`, () => expect(operatorMayAccess(path)).toBe(false));

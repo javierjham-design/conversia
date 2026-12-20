@@ -486,6 +486,34 @@ export function aiDegradedRedisKey(provider: string): string {
   return `conversia:ai:degraded:${provider}`;
 }
 
+/**
+ * VIGILANTE V1 (ADR-26) — contadores por HORA que no viven en ninguna tabla: los 5xx que devuelve
+ * la API (los cuenta su filtro de excepciones) y los jobs que fallan del todo (los cuenta el
+ * worker). El worker los vuelca cada 5 min en `ops_metrics_hourly`. La hora va en UTC y truncada
+ * (`2026-12-18T14`); productor y lector usan estas funciones para no escribir dos cadenas.
+ */
+export const OPS_COUNTER_TTL_SECONDS = 3 * 86_400;
+export function opsHourStamp(at: Date): string {
+  return at.toISOString().slice(0, 13);
+}
+export function api5xxRedisKey(at: Date): string {
+  return `conversia:api:5xx:${opsHourStamp(at)}`;
+}
+/** Hash por cola: campo = nombre de la cola, valor = jobs que agotaron sus intentos en esa hora. */
+export function jobsFailedRedisKey(at: Date): string {
+  return `conversia:jobs:failed:${opsHourStamp(at)}`;
+}
+/** Última pasada de la consolidación (`{ ts, horas, orgs, inbound, ms }`): la pantalla avisa si se atrasa. */
+export const OPS_METRICS_LAST_KEY = "conversia:ops-metrics:ultima";
+/**
+ * Gasto de IA del VIGILANTE del día (UTC), en dólares: lo suman el juez (V2), el canario por tenant y
+ * la batería del vendedor (V3), en el worker y en la API. Es de la plataforma, nunca de un tenant, y
+ * tiene tope diario (`VIGILANTE_IA_TOPE_USD`).
+ */
+export function vigilanteGastoKey(at: Date): string {
+  return `conversia:vigilante:ia-usd:${at.toISOString().slice(0, 10)}`;
+}
+
 /** Fila del export de MENSAJES de Respond.io (histórico, ya parseada). */
 export interface MessageImportRow {
   dateTime: string; // "2026-08-18 21:05:56" en America/Santiago

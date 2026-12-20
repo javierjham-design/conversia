@@ -1326,6 +1326,9 @@ model Message {
 
   @@unique([organizationId, externalId])
   @@index([organizationId, conversationId, createdAt])
+  // Vigilante (ADR-26): la consolidación por hora y la muestra del juez leen por fecha ENTRE
+  // organizaciones; el índice de arriba empieza por la org y no sirve para eso.
+  @@index([createdAt])
   @@map("messages")
 }
 
@@ -2552,6 +2555,83 @@ model PlatformException {
   @@index([status, createdAt])
   @@index([organizationId, type, status])
   @@map("platform_exceptions")
+}
+
+// VIGILANTE V1 (ADR-26) — MÉTRICAS POR HORA. El worker consolida cada 5 min la hora en curso y
+// la anterior desde `messages`, `ai_requests` y dos contadores de Redis (5xx de la API y jobs
+// fallidos). Una fila por (hora, organización) con tráfico, más UNA fila de plataforma por hora
+// con `organization_id` NULL: los totales de todas las orgs y lo que no es de nadie (5xx, jobs).
+// La de plataforma la protege un índice único PARCIAL de la migración (un único compuesto no
+// deduplica NULL). Las orgs sin tráfico no tienen fila: cero es ausencia, no una fila de ceros.
+model OpsMetricHourly {
+  id             String   @id @default(cuid())
+  hour           DateTime // inicio de la hora (UTC)
+  organizationId String?  @map("organization_id")
+  inbound        Int      @default(0)
+  botReplied     Int      @default(0) @map("bot_replied")
+  humanReplied   Int      @default(0) @map("human_replied")
+  p50ReplyMs     Int?     @map("p50_reply_ms") // mediana entrada → siguiente respuesta (bot o humano)
+  sendFailed     Int      @default(0) @map("send_failed")
+  api5xx         Int      @default(0) @map("api_5xx") // solo en la fila de plataforma
+  jobsFailed     Int      @default(0) @map("jobs_failed") // solo en la fila de plataforma
+  aiCostUsd      Decimal  @default(0) @map("ai_cost_usd") @db.Decimal(12, 6)
+  // V3: ¿el canario del tenant respondió bien en TODAS sus pasadas de esta hora? NULL = no corrió.
+  canaryOk       Boolean? @map("canary_ok")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@unique([hour, organizationId])
+  @@index([organizationId, hour])
+  @@map("ops_metrics_hourly")
+}
+
+// VIGILANTE V2 (ADR-26) — JUICIOS DE CALIDAD. Cada hora el worker toma una muestra de respuestas
+// reales de los bots y un juez (claude-haiku-4-5) les pone banderas; la nota sale de las banderas
+// (`scoreFromFlags`, packages/agents/src/quality-rubric.ts). Una fila por mensaje juzgado (único:
+// dos réplicas o dos pasadas no juzgan lo mismo dos veces). El costo es de la PLATAFORMA: queda acá
+// y en el contador diario con tope, nunca en el consumo ni en los créditos del tenant. No guarda el
+// texto de la conversación: el transcript se lee de `messages` cuando alguien lo abre.
+model BotQualityReview {
+  id             String   @id @default(cuid())
+  organizationId String   @map("organization_id")
+  conversationId String   @map("conversation_id")
+  messageId      String   @unique @map("message_id")
+  agentId        String?  @map("agent_id")
+  score          Int
+  flags          String[]
+  motivo         String
+  sugerencia     String?
+  judgeModel     String   @map("judge_model")
+  tokens         Int      @default(0)
+  costUsd        Decimal  @default(0) @map("cost_usd") @db.Decimal(12, 6)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, createdAt])
+  @@index([createdAt])
+  @@map("bot_quality_reviews")
+}
+
+// VIGILANTE V4 (ADR-26) — REGISTRO DE LA AUTOCORRECCIÓN. Cada acción automática (o la que se HABRÍA
+// hecho, en seco) queda acá: qué regla, sobre qué, por qué, con qué resultado y si se verificó que
+// resolvió. El tope por regla se cuenta sobre esta tabla. Es de la PLATAFORMA (no lleva
+// organization_id): el objetivo es un servicio, un job o una conversación, escrito en `target`.
+model OpsAction {
+  id          String    @id @default(cuid())
+  rule        String // servicio_atrasado | worker_sin_latido | job_transitorio | turno_sin_responder | token_caido | ia_degradada | cola_atascada
+  target      String
+  reason      String
+  result      String // hecho | en_seco | fallo | omitido_tope | degradado_a_alerta | alerta
+  dryRun      Boolean   @default(false) @map("dry_run")
+  detail      String?
+  startedAt   DateTime  @default(now()) @map("started_at")
+  finishedAt  DateTime? @map("finished_at")
+  verifyAt    DateTime? @map("verify_at") // cuándo mirar si resolvió
+  resolved    Boolean? // null = sin verificar
+  escalatedAt DateTime? @map("escalated_at") // no resolvió: se avisó crítico
+
+  @@index([rule, startedAt])
+  @@index([verifyAt])
+  @@index([startedAt])
+  @@map("ops_actions")
 }
 
 // Cupo de conversaciones por período (plan servicio-octubre-2026, E3). Cada

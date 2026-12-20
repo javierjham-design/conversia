@@ -38,6 +38,9 @@ const GUARDS = [
  * propósito: agregar una ruta acá es una decisión consciente, no un descuido.
  */
 const SIN_MARCA: Record<string, string> = {
+  // Vigilante V3 (ADR-26): corre la batería del bot vendedor de la PLATAFORMA (VIGILANTE_VENDEDOR) con
+  // el probador; no lee ni escribe datos de los tenants de la marca del admin, y su costo es de la plataforma.
+  "POST /platform/vigilante/bateria": "batería del bot vendedor de la plataforma (no toca tenants de la marca)",
   // Autenticación del PROPIO admin: la marca sale del Origin/sesión, no hay fila de tenant.
   "POST /platform/auth/login": "login del propio admin (marca por Origin)",
   "POST /platform/auth/google": "login con Google del propio admin (marca por Origin)",

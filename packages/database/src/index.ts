@@ -348,6 +348,9 @@ export * from "./wallet-refill.js";
 // el worker: dos cálculos distintos del mismo saldo harían que el dueño no le crea a ninguno.
 export * from "./credit-usage.js";
 
+// Vigilante V4 (ADR-26): motor de la autocorrección (lista blanca con tope) y cliente de Railway.
+export * from "./autocorreccion.js";
+
 /**
  * V2-8 — levanta una excepción en la cola de operación (idempotente por dedupeKey abierto).
  * La usan los módulos V2-1…V2-7 (API y worker). `admin` = cliente sin RLS (getAdminPrisma()).
