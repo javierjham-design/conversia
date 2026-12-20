@@ -30,7 +30,7 @@ type MiniSite = {
 function apiBase(): string {
   const env = process.env.NEXT_PUBLIC_API_URL;
   if (env && !/^https?:\/\/(localhost|127\.0\.0\.1)/.test(env)) return env;
-  return env ?? PROD_API_FALLBACK;
+  return env || PROD_API_FALLBACK; // `||`: una variable vacía no puede dejar la URL relativa
 }
 
 async function fetchSite(slug: string): Promise<MiniSite | null> {

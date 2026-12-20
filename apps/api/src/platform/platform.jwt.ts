@@ -18,7 +18,26 @@ export interface PlatformClaims {
   jti: string; // enlaza a la sesión revocable en Redis
 }
 
-/** Secreto propio del Super Admin (separado del de tenant); cae a JWT_SECRET si no se configuró. */
+/**
+ * En PRODUCCIÓN el Super Admin tiene que tener su propio secreto, o la API no arranca (L5,
+ * 19-dic-2026). Antes solo se avisaba, y el secreto quedó vacío en Railway: el token de plataforma
+ * se firmaba con el JWT_SECRET de los tenants, así que quien obtuviera ese secreto firmaba los dos.
+ * Un secreto IGUAL al de los tenants es el mismo problema con otro nombre. Vive en la API y no en
+ * `@conversia/config` porque el worker no firma tokens de plataforma y no tiene por qué caerse.
+ * Devuelve el motivo para no arrancar, o null. PURA.
+ */
+export function motivoParaNoArrancarSinSecretoDePlataforma(env: { NODE_ENV: string; SUPER_ADMIN_SESSION_SECRET: string; JWT_SECRET: string }): string | null {
+  if (env.NODE_ENV !== "production") return null;
+  if (!env.SUPER_ADMIN_SESSION_SECRET.trim()) {
+    return "SUPER_ADMIN_SESSION_SECRET vacío en producción: el token del Super Admin compartiría secreto con los de los tenants. Cárgalo en el servicio api (uno aleatorio, distinto de JWT_SECRET) y vuelve a desplegar.";
+  }
+  if (env.SUPER_ADMIN_SESSION_SECRET === env.JWT_SECRET) {
+    return "SUPER_ADMIN_SESSION_SECRET es igual a JWT_SECRET: el token del Super Admin compartiría secreto con los de los tenants. Pon uno distinto en el servicio api.";
+  }
+  return null;
+}
+
+/** Secreto propio del Super Admin (separado del de tenant); cae a JWT_SECRET si no se configuró (solo fuera de producción). */
 function platformSecret(): string {
   const env = getEnv();
   return env.SUPER_ADMIN_SESSION_SECRET || env.JWT_SECRET;

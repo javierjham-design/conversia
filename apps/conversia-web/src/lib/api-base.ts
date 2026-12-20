@@ -18,5 +18,7 @@ export function apiBase(): string {
     const host = window.location.hostname;
     if (host !== "localhost" && host !== "127.0.0.1") return PROD_API_FALLBACK;
   }
-  return fromEnv ?? "http://localhost:4000";
+  // `||`, no `??`: un build con la variable VACÍA (no nula) devolvía "" y la página llamaba a su
+  // propio dominio en silencio (prueba grande del 14-dic: el registro pegaba a :3002 con 404).
+  return fromEnv || "http://localhost:4000";
 }
