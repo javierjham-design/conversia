@@ -79,6 +79,7 @@ async function http(method, path, { body, headers = {}, token, origin = ORIGIN }
 // ───────────────────────── tenants y mensajes del stack (como en vigilante.mjs) ─────────────────────────
 const REDIS_CONTAINER = process.env.SIM_REDIS_CONTAINER ?? "conversia-sim-redis";
 const WORKER = process.env.SIM_WORKER_CONTAINER ?? "conversia-sim-worker";
+const API_CONTAINER = process.env.SIM_API_CONTAINER ?? "conversia-sim-api";
 const MOCK_TOKEN = process.env.MOCK_INBOUND_TOKEN ?? "dev-mock-inbound-token";
 let ORIGIN = process.env.SIM_ORIGIN_CV ?? null;
 
@@ -408,14 +409,17 @@ async function hasta(fn, ms = 60_000, paso = 1500) {
  *   3. El webhook repetido (Flow reintenta) no manda nada nuevo ni vuelve a etiquetar.
  *   4. Meta caído: los pagos esperan en la cola y salen cuando vuelve.
  *   5. Registrarse con la compra deja el origen y el pago en `organizations.acquisition`.
- * Necesita el worker con FUNNEL_CAPI_ENABLED=true (el cortafuegos de entorno): sin él las fases 2 y 4
- * no pueden mandar nada, y la ola lo dice antes de empezar.
+ * Necesita la api Y el worker con FUNNEL_CAPI_ENABLED=true (el cortafuegos de entorno): la api decide si
+ * encola y el worker si manda; sin él en la api no se encola NADA (ni a la cola pendiente), y la ola lo
+ * dice antes de empezar.
  */
 async function l2() {
   console.log("\n== L2 — atribución: 200 pagos con y sin ref → Purchase por CAPI ==");
   const N = Number(process.env.L2_PAGOS ?? 200);
-  if (execFileSync("docker", ["exec", WORKER, "sh", "-c", "echo ${FUNNEL_CAPI_ENABLED:-}"], { encoding: "utf8" }).trim() !== "true") {
-    throw new Error("el worker del stack no tiene FUNNEL_CAPI_ENABLED=true: recréalo con esa variable (ver tools/sim/README.md, «Lanzamiento») y vuelve a copiar su dist.");
+  for (const c of [API_CONTAINER, WORKER]) {
+    if (execFileSync("docker", ["exec", c, "sh", "-c", "echo ${FUNNEL_CAPI_ENABLED:-}"], { encoding: "utf8" }).trim() !== "true") {
+      throw new Error(`${c} no tiene FUNNEL_CAPI_ENABLED=true: recréalo con esa variable (ver tools/sim/README.md, «Lanzamiento») y vuelve a copiar su dist.`);
+    }
   }
   // El vendedor del stack: org `tubot` con su agente `conversia-ventas` (VIGILANTE_VENDEDOR por defecto).
   const vendedor = psql(`SELECT o.id FROM organizations o JOIN agents a ON a.organization_id = o.id WHERE o.slug = 'tubot' AND a.slug = 'conversia-ventas' AND a.deleted_at IS NULL LIMIT 1;`);

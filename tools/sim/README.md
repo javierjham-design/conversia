@@ -98,6 +98,19 @@ Corre en cualquier modo del stack, mejor dentro de su red para medir la API y no
 El informe queda en `tools/sim/out/vigilante-resultados.json` (acumula las olas). `.env.sim` trae
 `VIGILANTE_GITHUB=off`: la pantalla no consulta GitHub desde la simulación.
 
+## Lanzamiento (L1–L7, dic-2026)
+
+`tools/sim/lanzamiento.mjs` trae una ola por etapa de los ajustes de lanzamiento (`node tools/sim/lanzamiento.mjs
+l3`, o `all` encadenadas). El informe queda en `tools/sim/out/lanzamiento-resultados.json`.
+
+- **l3** — antiabuso de `/crear`: una oficina con una sola IP, scripts sin cookie, huella falsificada.
+- **l4** — tope diario de IA: un aviso al 80 % y uno al 100 %, la frase de cortesía y el scan de sin-responder.
+- **l2** — atribución y conversiones: 100 conversaciones del bot vendedor con `ref`, 200 pagos con y sin él,
+  la cola de Meta sin credenciales, el webhook repetido y Meta caído. **Necesita el worker con
+  `FUNNEL_CAPI_ENABLED=true`**: `docker compose -f tools/sim/docker-compose.sim.yml -f
+  tools/sim/docker-compose.lanzamiento.yml up -d --no-deps worker` (recrear el contenedor borra un dist copiado
+  a mano: copiarlo después).
+
 ## Carga de PUSH (M6.3)
 
 Verifica el despacho de notificaciones push bajo carga con un **mock del servicio push**.
