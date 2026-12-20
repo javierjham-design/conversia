@@ -416,9 +416,10 @@ async function v1() {
   const token = await loginSuperAdmin();
   const lat = [];
   let ultima = null;
+  let tsUltima = 0;
   for (let k = 0; k < 20; k++) {
     const r = await http("GET", "/platform/vigilante", { token });
-    if (r.status === 200) ultima = r.data;
+    if (r.status === 200) [ultima, tsUltima] = [r.data, Date.now()];
     lat.push(r.status === 200 ? r.ms : 99_999);
   }
   for (let k = 0; k < 4; k++) {
@@ -427,14 +428,32 @@ async function v1() {
   }
   const p = p95(lat);
   CHECK(p !== null && p < 1500, "ALTO", "v1-pantalla-responde-rapido", `GET /platform/vigilante p95 ${p} ms (máx ${Math.max(...lat)} ms, ${lat.length} lecturas)`, "< 1.500 ms");
-  const vistos = (ultima?.metricas?.porTenant ?? []).filter((t) => aceptados.has(t.organizationId));
+  // La tabla por tenant son los 25 con más entrantes en 24 h. Cada corrida de v1 deja 20 orgs con los
+  // mismos 100 entrantes, así que con corridas anteriores en el día las de ESTA pueden quedar fuera por
+  // empate: lo que se exige es que cada fila diga lo que dice la tabla horaria, que vaya ordenada, que
+  // las de V1 visibles traigan lo aceptado y que una de V1 falte solo si la tabla está llena con
+  // tenants de igual o más tráfico.
+  const porTenant = ultima?.metricas?.porTenant ?? [];
+  const desdeVista = new Date(inicioDeHora(new Date(tsUltima)).getTime() - 23 * HORA_MS);
+  const deLaTabla = new Map(
+    porTenant.length
+      ? psqlFilas(`SELECT organization_id, sum(inbound) FROM ops_metrics_hourly WHERE organization_id IN ${sqlIn(porTenant.map((t) => t.organizationId))} AND hour >= ${sqlStr(desdeVista.toISOString())} GROUP BY 1;`).map(([o, n]) => [o, Number(n)])
+      : [],
+  );
+  const distintas = porTenant.filter((t) => t.inbound !== deLaTabla.get(t.organizationId));
+  const ordenada = porTenant.every((t, i) => i === 0 || porTenant[i - 1].inbound >= t.inbound);
+  const vistos = porTenant.filter((t) => aceptados.has(t.organizationId));
   const malVistos = vistos.filter((t) => t.inbound !== aceptados.get(t.organizationId));
+  const piso = porTenant.length ? porTenant[porTenant.length - 1].inbound : 0;
+  const faltanSinRazon = [...aceptados].filter(([org, n]) => !vistos.some((t) => t.organizationId === org) && (porTenant.length < 25 || n > piso));
   CHECK(
-    ultima && ultima.salud?.length >= 8 && ultima.consolidacion?.semaforo === "verde" && vistos.length > 0 && malVistos.length === 0,
+    ultima && ultima.salud?.length >= 8 && ultima.consolidacion?.semaforo === "verde" && porTenant.length > 0 && distintas.length === 0 && ordenada && malVistos.length === 0 && faltanSinRazon.length === 0,
     "ALTO",
     "v1-pantalla-muestra-todo",
-    ultima ? `general ${ultima.general} · ${ultima.salud.length} chequeos · consolidación ${ultima.consolidacion.semaforo} · ${vistos.length} orgs de V1 en la tabla por tenant, ${malVistos.length} con otro número` : "sin respuesta",
-    "salud completa, consolidación verde y los entrantes por tenant iguales a los aceptados",
+    ultima
+      ? `general ${ultima.general} · ${ultima.salud.length} chequeos · consolidación ${ultima.consolidacion.semaforo} · tabla por tenant: ${porTenant.length} filas${ordenada ? " ordenadas" : " DESORDENADAS"}, ${distintas.length} distintas de la tabla horaria · ${vistos.length} orgs de V1 a la vista, ${malVistos.length} con otro número, ${faltanSinRazon.length} fuera sin razón (piso ${piso})`
+      : "sin respuesta",
+    "salud completa, consolidación verde y la tabla por tenant igual a la tabla horaria",
   );
   const web = await http("GET", "/admin/vigilante", { origin: null, base: WEB, headers: { accept: "text/html" } });
   CHECK(web.status === 200 && web.ms < 1500, "ALTO", "v1-pagina-web", `${WEB}/admin/vigilante → HTTP ${web.status} en ${web.ms} ms`, "200 en < 1.500 ms");
@@ -485,8 +504,37 @@ function sqlDeConversacion(o, caso, cuando, n, stamp) {
 }
 
 /**
- * 500 respuestas sintéticas de 6 orgs, repartidas en 24 horas del pasado (de hace 25 h a hace 2 h,
- * fuera de la ventana de la pasada horaria real), con fallas conocidas del fixture de calibración:
+ * Las 24 horas de V2: las más recientes que terminan hace ≥ 1 h y en las que no queda ninguna respuesta
+ * del bot SIN JUZGAR de otra org. El tope del juez es global —30 por hora, repartidas por turnos entre
+ * tenants—, y las corridas anteriores dejan horas llenas (v1 deja 2.000 respuestas mock en una hora):
+ * ahí la muestra de V2 compite con ellas y la ola no podría exigir que se juzgue TODO lo sembrado.
+ */
+function ventanaLimpiaDeV2(ahora) {
+  const fin = inicioDeHora(ahora).getTime() - HORA_MS;
+  const desde = fin - 8 * 24 * HORA_MS;
+  const sucias = new Set(
+    psql(`SELECT DISTINCT floor(extract(epoch FROM m.created_at) / 3600)::bigint
+            FROM messages m JOIN organizations o ON o.id = m.organization_id
+           WHERE m.created_at >= ${sqlStr(new Date(desde).toISOString())} AND m.created_at < ${sqlStr(new Date(fin).toISOString())}
+             AND m.direction = 'OUTBOUND' AND m.author_type = 'AGENT' AND m.visibility = 'PUBLIC'
+             AND m.status NOT IN ('SUGGESTED', 'FAILED') AND o.deleted_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM bot_quality_reviews r WHERE r.message_id = m.id);`)
+      .split("\n").filter(Boolean).map(Number),
+  );
+  let e = fin;
+  while (e - 24 * HORA_MS >= desde) {
+    let sucia = null;
+    for (let h = e - HORA_MS; h >= e - 24 * HORA_MS; h -= HORA_MS) if (sucias.has(h / HORA_MS)) { sucia = h; break; }
+    if (sucia === null) return { h0: new Date(e - 24 * HORA_MS), limpia: true, atras: (fin - e) / HORA_MS };
+    e = sucia; // la ventana termina donde empieza la hora sucia
+  }
+  return { h0: new Date(fin - 24 * HORA_MS), limpia: false, atras: 0 };
+}
+
+/**
+ * 500 respuestas sintéticas de 6 orgs, repartidas en 24 horas del pasado (las más recientes sin
+ * tráfico ajeno sin juzgar, fuera de la ventana de la pasada horaria real), con fallas conocidas del
+ * fixture de calibración:
  *   A — casi todo bien y un precio inventado → falla crítica + respuesta deficiente
  *   B — fallas medianas de un solo turno (nota ~62) → calidad baja (crítica), ninguna crítica por bandera
  *   C, E, F — todo bien → ninguna excepción
@@ -523,9 +571,11 @@ async function v2() {
   }
   const ids = orgs.map((o) => o.orgId);
 
-  // 24 horas del pasado: de hace 25 h a hace 2 h.
+  // 24 horas del pasado, sin tráfico ajeno sin juzgar (ver ventanaLimpiaDeV2).
   const ahora = new Date();
-  const h0 = new Date(inicioDeHora(ahora).getTime() - 25 * HORA_MS);
+  const ventana = ventanaLimpiaDeV2(ahora);
+  const h0 = ventana.h0;
+  CHECK(ventana.limpia, "MEDIO", "v2-ventana-limpia", ventana.limpia ? `${h0.toISOString().slice(0, 13)}h → +24 h UTC (${ventana.atras} h antes de la de siempre por tráfico de corridas anteriores)` : "no hay 24 horas seguidas sin respuestas ajenas sin juzgar en 7 días: la muestra de V2 compite con ellas por el tope", "24 horas seguidas sin respuestas ajenas sin juzgar (base limpia: DOWN=v bash tools/sim/up.sh)");
   const usos = new Map(orgs.map((o) => [o.clave, 0]));
   const sql = [];
   for (let i = 0; i < N; i++) {
@@ -616,7 +666,7 @@ async function v2() {
   const det = await http("GET", `/platform/vigilante/revisiones/${peor}`, { token });
   CHECK(det.status === 200 && det.data?.respuesta?.texto === caso.X01.respuesta && det.data?.turnos?.[0]?.texto === caso.X01.turnos[0].texto && det.data?.flags?.includes("precio_inventado"), "ALTO", "v2-detalle-con-transcript", `HTTP ${det.status} · ${det.data?.turnos?.length ?? 0} turno(s) · banderas ${JSON.stringify(det.data?.flags)}`, "la respuesta juzgada, su turno previo y sus banderas");
 
-  medidas.v2 = { orgs: orgs.map(({ token: _t, ...o }) => o), resumenes, gasto, conTope, maxMs };
+  medidas.v2 = { orgs: orgs.map(({ token: _t, ...o }) => o), ventana: { desde: h0.toISOString(), limpia: ventana.limpia, atras: ventana.atras }, resumenes, gasto, conTope, maxMs };
 }
 
 // ═════════════════════════ V3 — canario por tenant y batería del vendedor ═════════════════════════

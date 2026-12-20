@@ -159,6 +159,43 @@ verificados como resueltos, 0 escalados. La prueba encontró un defecto real: la
 reintentado» usaba solo el id del job, y un id que se repite (cola vaciada, jobId propio reusado) es
 otro job; ahora lleva también su fecha de creación. Nueve reglas rotas a propósito dan rojo.
 
+**V5 — resumen diario y alertas inmediatas.** `apps/worker/src/resumen-diario.ts` manda a las 08:00
+de Chile (con el horario de verano: se calcula con `America/Santiago`, no con un UTC fijo) un correo a
+`OPS_ALERT_EMAIL`: incidentes de 24 h con los críticos PRIMERO, salud de la plataforma (mensajes, 5xx,
+jobs fallidos, horas con métricas), canario por tenant y batería del vendedor, lo que la autocorrección
+hizo o habría hecho, la nota de calidad de cada bot, las 5 peores respuestas con su conversación, el
+motivo, la sugerencia y el enlace, y lo que espera a una persona. Un día sin incidentes lo DICE en el
+asunto y en el cuerpo. Una vez por día (marca en Redis con la fecha de Chile, tomada antes de mandar
+para que dos réplicas no manden dos); si el worker estaba caído a las 08:00, sale cuando vuelve.
+Correo de una columna de 560 px, sin tablas ni imágenes, legible en el celular. `alertas-inmediatas.ts`:
+cada minuto, las excepciones CRÍTICAS del vigilante (falla grave de un bot, calidad baja, canario con
+clientes esperando, batería del vendedor dos horas seguidas, tope de IA) salen en el momento por
+`opsAlert`, una vez por excepción; lo demás espera al resumen, y las críticas de otros módulos ya
+avisan por su cuenta. La pantalla avisa si el resumen no salió o hace más de 26 h que no sale.
+`resumen-diario-cli.js` lo manda a pedido, y con `--texto` solo lo arma (así se revisó en el stack con
+datos reales). El envío por WhatsApp quedó sin hacer: es una decisión del dueño, con costo de Meta.
+Cinco reglas rotas a propósito dan rojo (día sin incidentes que se calla, críticos que no van primero,
+dos resúmenes el mismo día, HTML sin escapar, alerta inmediata de un aviso).
+
+**V6 — cierre.** `docs/OPERACION.md` es el manual del vigilante para quien opera: qué vigila qué y
+cada cuánto, dónde se mira (`/admin/vigilante`, `/admin/excepciones`, el resumen de las 08:00 y las
+alertas inmediatas), qué se corrige solo con su tope y lo que nunca, cómo apagar cada pieza, qué hacer
+ante cada excepción, las variables y el orden de puesta en marcha. El ADR-26 pasa a implementado y
+anota las cinco diferencias con el diseño y su porqué. Las cuatro olas encadenadas
+(`bash tools/sim/vigilante-en-red.sh all`) destaparon una dependencia de la ola v2 con el estado del
+stack: el tope del juez es global (30 por hora, repartidas por turnos entre tenants) y las corridas
+anteriores dejan horas llenas de respuestas mock sin juzgar (v1 deja 2.000 en una hora), así que en
+esas horas la muestra de V2 competía con ellas y quedaron 27 de 518 sin juzgar. El juez hacía lo
+correcto; la ola suponía estar sola. Ahora toma las 24 horas más recientes sin tráfico ajeno sin
+juzgar y dice cuánto retrocedió: en el mismo stack, 518 de 518. La segunda corrida destapó lo mismo en
+la v1: la pantalla muestra los 25 tenants con más entrantes en 24 h y cada corrida deja 20 orgs con
+los mismos 100, así que las de la corrida en curso podían quedar fuera por empate. Ahora cada fila se
+compara con `ops_metrics_hourly`, el orden tiene que ser descendente y una org de V1 solo puede faltar
+si la tabla está llena con tenants de igual o más tráfico (probado en rojo invirtiendo el orden en la
+API del stack). Corrida final encadenada: v1 13/13, v2 11/11, v3 11/11, v4 7/7. El p95 de la
+pantalla subió de 552 a 923 ms a medida que el stack acumuló tenants (157 → 358): sigue bajo 1,5 s,
+pero crece con la cantidad de tenants.
+
 ## 2026-12-12 — Correcciones de prelanzamiento (8 etapas, un PR por etapa)
 
 Origen: recorrido QA como cliente nuevo + auditoría de código de los flujos de canales
