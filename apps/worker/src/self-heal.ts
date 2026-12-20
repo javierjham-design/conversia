@@ -53,10 +53,19 @@ export function marcaDeReintento(cola: string, id: string, creado: number | unde
   return `conversia:selfheal:reintentado:${cola}:${id}:${creado ?? 0}`;
 }
 
-/** ¿Este job fallido se reintenta? PURA. Espera 2 min desde el fallo (el backoff) y una sola vez. */
+/**
+ * Hasta cuánto después del fallo se reintenta un job (20-dic-2026, hallado EN SECO en producción).
+ * El conjunto de fallidos de BullMQ guarda fallos de hace meses: un turno del agente de octubre
+ * reintentado hoy le manda al cliente la respuesta a un mensaje de hace dos meses. Pasada esta
+ * ventana, el fallo es para una persona.
+ */
+export const VENTANA_DE_REINTENTO_MS = 30 * 60_000;
+
+/** ¿Este job fallido se reintenta? PURA. Espera 2 min desde el fallo (el backoff), no más de 30 min, y una sola vez. */
 export function esReintentable(cola: string, job: { failedReason?: string | null; finishedOn?: number | null }, ahora: number): boolean {
   if (!job.failedReason || !job.finishedOn) return false;
   if (ahora - job.finishedOn < 2 * 60_000) return false;
+  if (ahora - job.finishedOn > VENTANA_DE_REINTENTO_MS) return false;
   return (cola === QUEUE_NAMES.outbound ? TRANSITORIO_SIN_TIMEOUT : TRANSITORIO).test(job.failedReason);
 }
 
@@ -160,6 +169,11 @@ export function reglasDelWorker(redis: IORedis, cfg: ConfigDeAutocorreccion): Re
     async detectar() {
       const ahora = Date.now();
       const out = [];
+      // Lo ya anotado hoy (también EN SECO, que no pone la marca de Redis): sin esto, en seco el mismo
+      // job se anotaba cada minuto y se comía el tope de la hora con repeticiones.
+      const yaAnotados = new Set(
+        (await admin.opsAction.findMany({ where: { rule: "job_transitorio", startedAt: { gte: new Date(ahora - 24 * HORA_MS) } }, select: { target: true } })).map((f) => f.target),
+      );
       for (const nombre of cfg.colasReintentables) {
         const fallidos = await cola(redis, nombre).getFailed(0, 499);
         for (const j of fallidos) {
@@ -168,7 +182,9 @@ export function reglasDelWorker(redis: IORedis, cfg: ConfigDeAutocorreccion): Re
           // lleva también cuándo se creó el job: un id que se repite (una cola vaciada vuelve a numerar
           // desde 1, o un jobId propio que se reusa otro día) es OTRO job.
           if (await redis.exists(marcaDeReintento(nombre, j.id, j.timestamp))) continue;
-          out.push({ target: `${nombre}/${j.id}/${j.timestamp}`, reason: `falló con «${String(j.failedReason).slice(0, 120)}»` });
+          const target = `${nombre}/${j.id}/${j.timestamp}`;
+          if (yaAnotados.has(target)) continue;
+          out.push({ target, reason: `falló con «${String(j.failedReason).slice(0, 120)}»` });
         }
       }
       return out;
