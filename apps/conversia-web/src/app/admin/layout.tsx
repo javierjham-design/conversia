@@ -2,7 +2,7 @@
 import { useEffect, useState, type ReactNode, type ComponentType } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  Activity, AlertTriangle, BarChart3, Bot, Building2, CreditCard, LifeBuoy, LogOut, MessageSquare,
+  Activity, AlertTriangle, BarChart3, Bot, Building2, CreditCard, Eye, LifeBuoy, LogOut, MessageSquare,
   Megaphone, Package, PackagePlus, Rocket, ScrollText, ShieldCheck, Ticket, UserCog, Users2,
 } from "lucide-react";
 import { clearPlatformToken, getPlatformToken, padmin } from "@/lib/platform-api";
@@ -44,6 +44,7 @@ const GROUPS: NavGroup[] = [
     title: "Sistema",
     superOnly: true,
     items: [
+      { href: "/admin/vigilante", label: "Vigilante", Icon: Eye },
       { href: "/admin/alerts", label: "Alertas", Icon: AlertTriangle },
       { href: "/admin/audit", label: "Auditoría", Icon: ScrollText },
       { href: "/admin/infra", label: "Infraestructura", Icon: Activity },
