@@ -18,6 +18,7 @@ import { consumeRecoveryCode, generateRecoveryCodes, generateTotpSecret, hashRec
 import { AUTO_RECARGA_DEFAULTS, regaloDeBienvenida } from "@conversia/agents";
 import { explicarCompraInvalida, puedeReclamarse } from "../public/compra-previa";
 import { finDelPeriodo } from "../billing/plan-prepago";
+import { adquisicionNueva, origenDelRef, type PagoAtribuido } from "../common/atribucion-origen";
 
 const bcrypt = (bcryptMod as any).default ?? bcryptMod;
 /** Costo bcrypt (ASVS 2.4): 12 es el mínimo recomendado actual. */
@@ -576,6 +577,17 @@ export class AuthService {
       console.error(`✖ No se pudo guardar la atribución de ${result.org.id}:`, (e as Error).message?.slice(0, 160));
       return null;
     });
+    // L2 — el `ref` del bot vendedor (el de la compra previa manda; si no, el del enlace por el que
+    // llegó): la cuenta guarda en `acquisition` de qué conversación y de qué campaña vino. Si ya pagó
+    // antes de registrarse, el pago va con ella (la conversación se etiquetó al pagar).
+    const refDelRegistro = compra?.ref ?? input.attribution?.ref ?? null;
+    if (refDelRegistro) {
+      await this.registrarAdquisicion(
+        result.org.id,
+        refDelRegistro,
+        compra ? { referencia: compra.commerceOrder, montoClp: compra.amountClp, pagadoEn: (compra.paidAt ?? new Date()).toISOString() } : undefined,
+      ).catch((e) => console.error(`✖ No se pudo guardar el origen de ${result.org.id}:`, (e as Error).message?.slice(0, 160)));
+    }
 
     // SEÑAL "cuenta creada" hacia Meta Ads. Idempotente por organización y APAGADA
     // por bandera (`FUNNEL_CAPI_ENABLED` nace en false): mandarle eventos a Meta es
@@ -617,6 +629,18 @@ export class AuthService {
    * se le adjunta al evento de Meta: si no vino armado, se reconstruye del `fbclid` del primer
    * toque, porque un `fbc` mal armado Meta lo descarta en silencio.
    */
+  /** L2 — guarda en `organizations.acquisition` el origen de la cuenta si su `ref` vale. */
+  private async registrarAdquisicion(organizationId: string, ref: string, pago?: PagoAtribuido): Promise<void> {
+    const admin = this.prisma.admin;
+    const origen = await origenDelRef(admin, ref);
+    if (!origen) return;
+    const org = await admin.organization.findUnique({ where: { id: organizationId }, select: { acquisition: true } });
+    await admin.organization.update({
+      where: { id: organizationId },
+      data: { acquisition: adquisicionNueva(org?.acquisition, origen, { registradoEn: new Date().toISOString(), pago }) as object },
+    });
+  }
+
   private async guardarAtribucion(
     organizationId: string,
     userId: string,

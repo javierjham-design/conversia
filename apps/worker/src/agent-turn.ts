@@ -20,6 +20,7 @@ import { acquireConversationLock, newLockToken, releaseConversationLock } from "
 import { requeueAgentTurn } from "./agent-turn-queue";
 import { pauseAiWithFallback } from "./ai-paused-fallback";
 import { avisarTopeDiario, CORTESIA_TOPE_IA, depsDelAvisoDeTope, diaDelTenant, FRASE_ALTA_DEMANDA, nivelDelTopeDiario } from "./tope-diario-ia";
+import { conRefDeAtribucion, esElBotVendedor } from "./atribucion-vendedor";
 import { corteDeServicio, type CorteDeServicio } from "./corte-de-servicio";
 import type { AIChatMessage, ToolContext } from "@conversia/types";
 import { ChannelAuthError, markChannelAuthError, resolveChannelAuth } from "./channel-auth";
@@ -907,6 +908,16 @@ async function runAgentTurnLocked(opts: AgentTurnOpts): Promise<void> {
   // Y con el formato que entiende WhatsApp: el Markdown del modelo (`**x**`, `[t](url)`) se
   // mostraba literal en el teléfono (ver `formato-whatsapp.ts`).
   if (result.reply) result.reply = formatoWhatsapp(result.reply);
+  // L2 — el bot vendedor: sus enlaces a /precios y /crear salen con el `ref` de esta conversación,
+  // que une el pago con el chat (y con el anuncio). Si algo falla, el enlace sale sin ref: la venta
+  // vale más que su medición.
+  if (result.reply && esElBotVendedor(org?.slug, agent.slug)) {
+    const sinRef = result.reply;
+    result.reply = await conRefDeAtribucion(organizationId, conversationId, sinRef).catch((e) => {
+      console.error(`✖ ref de atribución (${conversationId}):`, (e as Error).message);
+      return sinRef;
+    });
+  }
 
   // 4. Persistir trazabilidad + respuesta.
   // Guarda E4 (una respuesta por turno): tope configurable por invocación de turno.

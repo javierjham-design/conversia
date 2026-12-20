@@ -8,6 +8,7 @@ import { fbcDesdeFbclid } from "@conversia/types";
 import { PrismaService } from "../prisma.service";
 import { QueueService } from "../queues";
 import { informarCompraSinCuenta, informarHitoCapiApi } from "../common/funnel-capi";
+import { adquisicionNueva, etiquetarConversacionPagada, origenDelRef, type OrigenDelRef, type PagoAtribuido } from "../common/atribucion-origen";
 import { requireContext } from "../tenancy/context";
 import { requirePermission } from "../tenancy/permissions";
 import { getTemplateUsage } from "../common/plan-limits";
@@ -1054,9 +1055,17 @@ export class BillingController {
     if (r.count !== 1) return; // ya estaba marcada: no se reenvía nada
     const compra = await this.prisma.admin.pendingPurchase.findUnique({
       where: { token },
-      select: { email: true, phone: true, planCode: true, amountClp: true, commerceOrder: true, ctwaClid: true, vertical: true, fbclid: true, fbc: true },
+      select: { email: true, phone: true, planCode: true, amountClp: true, commerceOrder: true, ctwaClid: true, vertical: true, fbclid: true, fbc: true, ref: true },
     });
     if (!compra) return;
+    // L2 — si la compra trae el `ref` del bot vendedor, la venta se cierra en su conversación: queda
+    // «pagado» (dispara el flujo del tenant vendedor). Best-effort: la plata ya está registrada.
+    const origen = await origenDelRef(this.prisma.admin, compra.ref).catch(() => null);
+    if (origen) {
+      await etiquetarConversacionPagada(this.prisma.admin, this.queues, origen, { referencia: compra.commerceOrder, montoClp: compra.amountClp, pagadoEn: ahora.toISOString() }).catch((e) =>
+        console.error(`✖ No se pudo etiquetar la venta ${compra.commerceOrder}:`, (e as Error).message?.slice(0, 160)),
+      );
+    }
     const plan = await this.prisma.admin.plan.findUnique({ where: { code: compra.planCode }, select: { name: true } });
     const web = getEnv().WEB_URL_CONVERSIA ?? getEnv().WEB_URL;
     const enlace = `${web}/registro?purchase=${token}`;
@@ -1111,6 +1120,28 @@ export class BillingController {
     ctwaClid: string | null;
   }): Promise<void> {
     await informarCompraSinCuenta(this.queues, compra);
+  }
+
+  /**
+   * L2 — el primer pago de una cuenta que vino del bot vendedor: etiqueta «pagado» su conversación de
+   * origen y guarda el pago en `acquisition`. Una cuenta que ya tenía el pago guardado (pagó antes de
+   * registrarse, o es una renovación) no vuelve a etiquetar nada.
+   */
+  private async cerrarVentaAtribuida(organizationId: string, pago: PagoAtribuido): Promise<void> {
+    const admin = this.prisma.admin;
+    const org = await admin.organization.findUnique({ where: { id: organizationId }, select: { acquisition: true } });
+    const a = (org?.acquisition ?? null) as (Partial<OrigenDelRef> & { pago?: unknown }) | null;
+    if (!a?.ref || !a.vendedorOrgId || !a.conversationId || a.pago) return;
+    const origen: OrigenDelRef = {
+      ref: a.ref,
+      vendedorOrgId: a.vendedorOrgId,
+      conversationId: a.conversationId,
+      contactId: a.contactId ?? null,
+      campaignId: a.campaignId ?? null,
+      refCreadoEn: a.refCreadoEn ?? "",
+    };
+    await admin.organization.update({ where: { id: organizationId }, data: { acquisition: adquisicionNueva(a, origen, { pago }) as object } });
+    await etiquetarConversacionPagada(admin, this.queues, origen, pago);
   }
 
   /** Valida un cupón y calcula el monto con descuento. No incrementa la redención. */
@@ -2241,6 +2272,12 @@ export class BillingController {
         eventSourceUrl: `${getEnv().WEB_URL_CONVERSIA ?? getEnv().WEB_URL}/cobros`,
       },
     }).catch(() => undefined);
+
+    // L2 — si la cuenta vino del bot vendedor y este es su PRIMER pago, la venta se cierra: la
+    // conversación de origen queda «pagado» y la cuenta guarda el pago en su `acquisition`.
+    await this.cerrarVentaAtribuida(organizationId, { referencia: providerRef ?? `plan:${plan.id}`, montoClp: Number(plan.priceClp) || null, pagadoEn: new Date().toISOString() }).catch((e) =>
+      console.error(`✖ No se pudo cerrar la venta atribuida de ${organizationId}:`, (e as Error).message?.slice(0, 160)),
+    );
 
     const totalDue = lines.reduce((a, l) => a + l.amount, 0);
     if (totalDue > 0) {

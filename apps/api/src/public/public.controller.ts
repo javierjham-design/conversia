@@ -24,7 +24,7 @@ import { recargaDeUnPlan } from "../billing/recarga-del-plan";
 import { PaymentSettingsService } from "../billing/payment-settings.service";
 import { createPaymentProvider } from "../billing/payment-provider";
 import { PLANES_CREDITOS } from "../billing/plan-prepago";
-import { CLAVE_MARKETING_META, parseConfigMarketingMeta } from "@conversia/types";
+import { CLAVE_MARKETING_META, claveMarketingMetaDeMarca, configMarketingMetaDeMarca } from "@conversia/types";
 import {
   enmascararCorreo,
   nuevoTokenDeCompra,
@@ -229,9 +229,13 @@ export class PublicController {
    * dejar de contar.
    */
   @Get("marketing-config")
-  async marketingConfig() {
-    const fila = await this.prisma.admin.platformSetting.findUnique({ where: { key: CLAVE_MARKETING_META } }).catch(() => null);
-    const c = parseConfigMarketingMeta(fila?.value);
+  async marketingConfig(@Req() req: Request) {
+    // L2 — el Pixel de la marca de la web que pregunta (por el Origin), con la clave de antes de respaldo.
+    const marca = brandFromOrigin(typeof req.headers.origin === "string" ? req.headers.origin : undefined);
+    const filas = await this.prisma.admin.platformSetting
+      .findMany({ where: { key: { in: [claveMarketingMetaDeMarca(marca), CLAVE_MARKETING_META] } } })
+      .catch(() => [] as Array<{ key: string; value: unknown }>);
+    const c = configMarketingMetaDeMarca(filas, marca);
     return {
       /** `null` = no hay Pixel configurado: la página no carga nada. */
       pixelId: c.enabled ? c.pixelId : null,

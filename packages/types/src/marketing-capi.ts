@@ -448,3 +448,32 @@ export function parseConfigMarketingMeta(raw: unknown): ConfigMarketingMeta {
 export function puedeEnviarCapi(c: ConfigMarketingMeta): boolean {
   return c.enabled && !!c.datasetId && !!c.tokenCipher;
 }
+
+/**
+ * L2 (19-dic-2026) — las credenciales de medición son POR MARCA, como las de Flow:
+ * `marketing:meta:<marca>`. La clave sin marca (`marketing:meta`) es la de antes y queda de respaldo
+ * al leer, para no perder lo que ya estuviera cargado.
+ */
+export function claveMarketingMetaDeMarca(brand: string): string {
+  return `${CLAVE_MARKETING_META}:${(brand || "conversia").trim().toLowerCase()}`;
+}
+
+/** De las filas guardadas, la de la marca; si no está, la de antes (sin marca). PURA. */
+export function configMarketingMetaDeMarca(filas: ReadonlyArray<{ key: string; value: unknown }>, brand: string): ConfigMarketingMeta {
+  const propia = filas.find((f) => f.key === claveMarketingMetaDeMarca(brand));
+  const vieja = filas.find((f) => f.key === CLAVE_MARKETING_META);
+  return parseConfigMarketingMeta((propia ?? vieja)?.value);
+}
+
+/** ¿Faltan las credenciales (conjunto de datos o token)? Entonces el evento espera en la cola. PURA. */
+export function faltanCredencialesCapi(c: ConfigMarketingMeta): boolean {
+  return !c.datasetId || !c.tokenCipher;
+}
+
+/** Meta deja de aceptar eventos de más de 7 días: lo que espera más que eso en la cola, vence. */
+export const DIAS_MAXIMOS_EN_LA_COLA_CAPI = 7;
+
+/** La llave de un evento en la cola: el mismo pago nunca se encola ni se manda dos veces. PURA. */
+export function llaveDeLaColaCapi(hito: string, referencia: string | null | undefined, organizationId: string | null | undefined): string {
+  return `${hito}:${referencia || organizationId || "sin-referencia"}`;
+}

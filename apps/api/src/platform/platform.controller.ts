@@ -33,7 +33,8 @@ import {
 import { PREFIJO_ORDEN_RECARGA } from "@conversia/agents";
 import {
   CLAVE_MARKETING_META,
-  parseConfigMarketingMeta,
+  claveMarketingMetaDeMarca,
+  configMarketingMetaDeMarca,
   puedeEnviarCapi,
 } from "@conversia/types";
 import { decryptSecret, encryptSecret, maskSecret } from "../common/crypto";
@@ -2787,10 +2788,16 @@ export class PlatformController {
    * de configuración que devuelve el secreto que acaba de guardar es la forma más fácil de que un
    * token de Meta termine en el registro de un proxy o en la consola del navegador.
    */
+  /** L2 — la configuración de medición de una marca, con la clave sin marca (de antes de L2) de respaldo. */
+  private async configMarketingMeta(marca: string) {
+    const filas = await this.prisma.admin.platformSetting.findMany({ where: { key: { in: [claveMarketingMetaDeMarca(marca), CLAVE_MARKETING_META] } } });
+    return configMarketingMetaDeMarca(filas, marca);
+  }
+
   @Get("marketing/meta")
-  async leerMarketingMeta() {
-    const fila = await this.prisma.admin.platformSetting.findUnique({ where: { key: CLAVE_MARKETING_META } });
-    const c = parseConfigMarketingMeta(fila?.value);
+  async leerMarketingMeta(@Req() req: PlatformRequest) {
+    // L2 — por MARCA, como Flow: cada super admin ve y edita la medición de la suya.
+    const c = await this.configMarketingMeta(this.reqBrand(req));
     const ultimo = await this.prisma.admin.platformSetting.findUnique({ where: { key: "marketing:meta:ultimo" } });
     return {
       pixelId: c.pixelId,
@@ -2827,8 +2834,10 @@ export class PlatformController {
       .safeParse(body);
     if (!parsed.success) throw new BadRequestException("Datos de medición inválidos.");
     const d = parsed.data;
-    const fila = await this.prisma.admin.platformSetting.findUnique({ where: { key: CLAVE_MARKETING_META } });
-    const previo = parseConfigMarketingMeta(fila?.value);
+    const marca = this.reqBrand(req);
+    const clave = claveMarketingMetaDeMarca(marca);
+    // Lo de antes (la clave sin marca) entra como punto de partida la primera vez que se guarda por marca.
+    const previo = await this.configMarketingMeta(marca);
 
     // Para ENCENDER hace falta todo lo necesario: sin dataset o sin token, el interruptor en ON
     // sería una promesa falsa (y la pantalla diría «midiendo» sin medir nada).
@@ -2848,20 +2857,21 @@ export class PlatformController {
       dominiosInternos: d.dominiosInternos ?? previo.dominiosInternos,
     };
     await this.prisma.admin.platformSetting.upsert({
-      where: { key: CLAVE_MARKETING_META },
+      where: { key: clave },
       update: { value: JSON.stringify(siguiente) },
-      create: { key: CLAVE_MARKETING_META, value: JSON.stringify(siguiente) },
+      create: { key: clave, value: JSON.stringify(siguiente) },
     });
     // El token NO entra en el asiento de auditoría, ni cifrado: un asiento se lee, se exporta y
     // se copia a un ticket. Solo queda que CAMBIÓ, que es lo que hay que poder rastrear.
-    await this.audit(req, "platform.marketing.meta", "marketing", "meta", {
+    await this.audit(req, "platform.marketing.meta", "marketing", clave, {
+      marca,
       pixelId: siguiente.pixelId,
       datasetId: siguiente.datasetId,
       enabled: siguiente.enabled,
       tokenCambiado: !!d.token,
       dominiosInternos: siguiente.dominiosInternos.length,
     }).catch(() => undefined);
-    return this.leerMarketingMeta();
+    return this.leerMarketingMeta(req);
   }
 
   /**
@@ -2873,9 +2883,8 @@ export class PlatformController {
    * cualquiera adivinando. Va por el token de la plataforma y nunca toca un tenant.
    */
   @Post("marketing/meta/probar")
-  async probarMarketingMeta() {
-    const fila = await this.prisma.admin.platformSetting.findUnique({ where: { key: CLAVE_MARKETING_META } });
-    const c = parseConfigMarketingMeta(fila?.value);
+  async probarMarketingMeta(@Req() req: PlatformRequest) {
+    const c = await this.configMarketingMeta(this.reqBrand(req));
     if (!c.datasetId || !c.tokenCipher) throw new BadRequestException("Carga primero el conjunto de datos y el token.");
     const token = this.safeDescifrarToken(c.tokenCipher);
     if (!token) throw new BadRequestException("El token guardado no se pudo descifrar. Vuelve a cargarlo.");
