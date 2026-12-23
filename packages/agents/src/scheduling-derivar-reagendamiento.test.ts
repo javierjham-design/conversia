@@ -1,11 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolRegistry, buildCoreTools } from "./index.js";
 
 // derivarReagendamiento (opción elegida por el dueño): cuando el bot NO puede reagendar con el
 // MISMO profesional del paciente, LIBERA (cancela con motivo 'patient_reschedule') su hora actual
 // y deriva al equipo → el paciente cae en la lista "Pendientes de reagendar" de Cláriva.
 
+// Futuro respecto de AHORA (reloj fijo): con el reloj real dejó de serlo el 21-dic-2026 y tumbó la CI.
+const AHORA = new Date("2026-12-14T12:00:00-03:00");
 const DAY = "2026-12-21";
+beforeEach(() => vi.useFakeTimers({ now: AHORA, toFake: ["Date"] }));
+afterEach(() => vi.useRealTimers());
 
 function makeScheduling(seed: Array<{ id: string; prof: string; utcHour: number; status?: string }>) {
   const appts = seed.map((s) => ({
