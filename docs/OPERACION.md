@@ -233,3 +233,36 @@ instrucciones queda en borrador; publicar es otra propuesta con su propio botón
 **Qué mirar:** `SELECT kind, status, count(*) FROM convi_nudges GROUP BY 1, 2;` (abiertas, aplicadas,
 pospuestas, descartadas, vencidas). Muchas `dismissed` de un tipo = esa propuesta molesta más de lo que
 ayuda. **Prueba de carga:** `node tools/sim/lanzamiento.mjs l1` (45 tenants, 48 h simuladas).
+
+---
+
+## 10. Ajustes de lanzamiento: qué mirar (L2–L5, dic-2026)
+
+**Atribución y conversiones a Meta (L2).** Cada conversación del bot vendedor tiene un `ref` de 8
+caracteres (`attribution_refs`, vigente 30 días) que viaja en sus enlaces a `/precios` y `/crear`. Al
+pagar, ese `ref` etiqueta la conversación «pagado», y la cuenta nueva guarda su origen en
+`organizations.acquisition`. El Purchase a Meta sale con las credenciales de su marca
+(`marketing:meta:<marca>`); si faltan o Meta falla, espera en `capi_outbox` en vez de perderse: el worker
+lo reintenta cada 10 min de a 100 y lo vence a los 7 días.
+
+| Para… | Variable | Servicio | Valor |
+|---|---|---|---|
+| Mandar y encolar las conversiones | `FUNNEL_CAPI_ENABLED` | api **y** worker | `true` (sin definir = apagado; así está hoy) |
+
+**Qué mirar:** `SELECT status, count(*) FROM capi_outbox GROUP BY 1;`. Un `pending` que crece significa
+que faltan las credenciales o que Meta está caído. Un `expired` es un evento que Meta ya no va a recibir
+(la venta no se pierde, solo la señal). Un `sending` viejo vuelve solo a `pending` a los 10 min.
+
+**Tope diario de IA (L4).** Al 80 % del tope del tenant sale `ai.budget_warning` al dueño y la excepción
+`tope_ia_tenant` en aviso; al 100 %, `ai.budget_reached` y la misma excepción en crítica, una vez por día
+del tenant. Al cortar, el cliente recibe la frase de cortesía y la conversación queda con
+`meta.esperaHumana`: aparece en sin-responder hasta que la atienda una persona. **Qué hacer:** si el
+consumo es legítimo, subir el tope de ese tenant (override); si no, buscar la conversación que lo disparó.
+
+**Antiabuso de `/crear` (L3).** Con la huella del navegador (la emite `GET /public/crear/huella`): 3
+borradores por huella por hora y un techo de 60 por IP. Sin huella: 10 por IP y 6 por IP y navegador. Si
+durante una campaña llegan quejas de «espera N minutos», lo primero es comprobar que la huella responda 200.
+
+**Secreto del Super Admin (L5).** La API no arranca sin `SUPER_ADMIN_SESSION_SECRET` propio, distinto de
+`JWT_SECRET`. Para rotarlo: cargar uno nuevo por `--stdin` (nunca vacío) y redesplegar la api; las
+sesiones de plataforma abiertas se cierran.
