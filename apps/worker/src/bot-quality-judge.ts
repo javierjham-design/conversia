@@ -91,9 +91,9 @@ export function ventanaDelJuez(ultimaHasta: number | null, ahora: Date): { desde
   return { desde: new Date(Math.min(desde, ahora.getTime())), hasta: ahora };
 }
 
-/** Costo que se reserva antes de cada juicio (pedido de ~2.500 tokens, respuesta de ~300). */
+/** Costo que se reserva antes de cada juicio (pedido de ~4.500 tokens con 12.000 caracteres de instrucciones, respuesta de ~300). */
 export function costoEstimado(modelo: string): number {
-  return computeCostUsd(modelo, 2_500, 300) || 0.005;
+  return computeCostUsd(modelo, 4_500, 300) || 0.005;
 }
 
 export interface ExcepcionDelJuez {
@@ -293,6 +293,22 @@ export function herramientasDelPayload(payload: unknown): ContextoDelJuez["herra
   }));
 }
 
+/**
+ * Un turno anterior tal como lo lee el juez: los del asistente llevan las herramientas que llamaron
+ * y si los escribió OTRO agente. Sin esto el juez culpaba al agente que RECIBE una derivación de no
+ * haberla hecho: 21 de 22 «derivación no ejecutada» en producción fueron falsas (23-dic-2026). PURA.
+ */
+export function turnoDelJuez(
+  m: { direction: string; authorType: string; body: string | null; payload?: unknown; agentId?: string | null },
+  agenteJuzgado: string | null,
+): ContextoDelJuez["turnos"][number] {
+  if (m.direction === "INBOUND") return { rol: "cliente", texto: m.body ?? "" };
+  if (m.authorType !== "AGENT") return { rol: "equipo", texto: m.body ?? "" };
+  const herramientas = herramientasDelPayload(m.payload).map((h) => `${h.nombre} ${h.ok ? "ok" : "ERROR"}`);
+  const otroAsistente = !!(m.agentId && agenteJuzgado && m.agentId !== agenteJuzgado);
+  return { rol: "asistente", texto: m.body ?? "", ...(herramientas.length ? { herramientas } : {}), ...(otroAsistente ? { otroAsistente } : {}) };
+}
+
 let vendedorCache: { clave: string; id: string | null; ts: number } | null = null;
 
 export function depsReales(redis: IORedis, cfg: ConfigDelJuez, ahora: Date): DepsDelJuez {
@@ -383,15 +399,12 @@ export function depsReales(redis: IORedis, cfg: ConfigDelJuez, ahora: Date): Dep
           where: { conversationId: c.conversationId, organizationId: c.organizationId, visibility: "PUBLIC", createdAt: { lt: c.createdAt } },
           orderBy: { createdAt: "desc" },
           take: 6,
-          select: { direction: true, authorType: true, body: true },
+          select: { direction: true, authorType: true, body: true, payload: true, agentId: true },
         }),
       ]);
       return {
         negocio: version?.systemPrompt ?? "",
-        turnos: previos.reverse().map((m) => ({
-          rol: m.direction === "INBOUND" ? ("cliente" as const) : m.authorType === "AGENT" ? ("asistente" as const) : ("equipo" as const),
-          texto: m.body ?? "",
-        })),
+        turnos: previos.reverse().map((m) => turnoDelJuez(m, c.agentId)),
         herramientas: herramientasDelPayload(mensaje?.payload),
         respuesta: mensaje?.body ?? "",
       };

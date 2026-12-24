@@ -54,6 +54,13 @@ que consume 3,2 millones en una hora simulada recibe UN aviso al 80 % (tres turn
 quedan marcadas, el scan las ve y se calla cuando responde una persona. Con el scan sin la regla nueva,
 la ola cae en rojo; sin el `SET NX`, dos pruebas unitarias.
 
+**L6 — términos y privacidad: la IA.** Con el texto aprobado por el dueño (21-dic), los términos (§7) y la
+privacidad (§7) dicen lo mismo: las respuestas las generan proveedores de inteligencia artificial, se revisan
+de forma automatizada muestras de las conversaciones para controlar la calidad (es el juez del vigilante) y
+los datos no se usan para entrenar modelos de terceros. La privacidad decía «cuando está disponible» sobre
+el no-entrenamiento y quedó alineada. Fecha de actualización al 21-dic. Una prueba guarda el texto en las dos
+páginas y que no vuelvan a contradecirse.
+
 **L2 — atribución del pago a la conversación, y conversiones que esperan en vez de perderse.** El bot
 vendedor (`VIGILANTE_VENDEDOR`) agrega a cada enlace suyo a `conversia.cl/precios` o `/crear` un `ref` de 8
 caracteres (sin 0/O/1/l/i, uno por conversación y vigente 30 días: tabla `attribution_refs`, con la política
@@ -1197,3 +1204,44 @@ Dos cosas que salieron de probar las mutaciones: que el «te quedan 2 días» no
 haber avisado que la prueba venció (pasa si el ciclo estuvo caído unos días: dos correos seguidos
 que se contradicen), y que el tope superior del día 5 estaba sin cubrir porque otra guarda lo
 tapaba.
+
+## Vigilante — el juez lee lo que el bot leyó (23-dic-2026)
+
+El juez pasó la calibración del 19-dic (90 % / 5 %) y desde el 22-dic abre excepciones. En la
+primera revisión de la mañana, sus dos críticas de «falla crítica» eran falsas, y no por el bot:
+por lo que el juez no veía.
+
+- **Derivaciones del turno anterior.** Recepción deriva al agente de prótesis con `transferToAgent`
+  y el de prótesis contesta; el juez veía el «te voy a derivar» de recepción sin sus herramientas y
+  culpaba al de prótesis de no haber derivado. De 22 «derivación no ejecutada» en producción, 21
+  eran falsas: 16 por esto, una con `assignConversation` (que la rúbrica no contaba como
+  derivación) y el resto por usar la bandera para otra cosa («debió derivar», «derivó sin consultar
+  antes»). Ahora cada turno anterior del asistente lleva sus herramientas y si lo escribió otro
+  agente, y la regla dice que solo cuenta lo que dice la respuesta evaluada y lo que llamó ESE turno.
+- **Prompts recortados.** Los de producción tienen 15.000 a 18.000 caracteres y el juez leía 6.000:
+  marcó «precio inventado» (crítica) por FONASA y los convenios, e «información inventada» por la
+  segunda dirección, datos que estaban en párrafos del fondo. El tope sube a 12.000 y el recorte
+  elige primero los párrafos que traen los datos de lo que se juzga (montos y palabras raras de la
+  respuesta y de los últimos turnos). Con el prompt real de Digital-Dent, el párrafo de FONASA ahora
+  entra.
+- **Tres reglas que el juez estiraba**: avisar que una herramienta falló no es ocultarlo; dar un
+  dato con su condición («desde $85.000 según el peso») no es no saberlo; y el tono brusco es
+  `idioma_o_tono`, no repetición.
+
+La calibración del 19-dic no lo vio porque se armó con los mismos 60 casos con que se ajustó la
+rúbrica, todos con prompts cortos y sin derivaciones previas. Por eso un **set de validación** de 48
+casos nuevos (24 buenos, 24 con fallas), con un prompt de 14.400 caracteres que tiene los datos al
+fondo, derivaciones hechas en el turno anterior y `assignConversation`. Con `claude-haiku-4-5`:
+
+| | detección | falsos positivos |
+|---|---|---|
+| rúbrica anterior, set de validación | 95,8 % | **33,3 %** (8 de 24) |
+| rúbrica nueva, set de validación (3 corridas) | 95,8 % · 95,8 % · 95,8 % | 4,2 % · 4,2 % · 8,3 % |
+| rúbrica nueva, los 60 de siempre (3 corridas) | 92,5 % · 90,0 % · 90,0 % | 0 % · 0 % · 0 % |
+
+El workflow `juez-calibracion` mide los dos sets y falla si cualquiera no pasa.
+
+Ningún falso positivo en las dos banderas críticas (las que abren una excepción de inmediato) en las
+seis corridas. Lo que sigue fallando no es crítico: `cierre_sin_siguiente_paso` y `demasiado_larga`
+(cinco párrafos de una línea no le parecen largos a `claude-haiku-4-5`). Darle el número de párrafos
+como dato no lo arregló y agregó un falso positivo en los 60 de siempre: se descartó.

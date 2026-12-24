@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolRegistry, buildCoreTools, horaExactaDelTexto, resolverServicio } from "./index.js";
 
 /**
@@ -13,7 +13,12 @@ import { ToolRegistry, buildCoreTools, horaExactaDelTexto, resolverServicio } fr
  *  3. No había forma de CANCELAR: "le aviso al equipo" y la hora seguía tomada.
  */
 
+// El reloj queda fijo una semana antes de DAY: con el reloj real, DAY dejó de ser futuro el 21-dic-2026
+// y las horas «futuras» de estas pruebas pasaron a ser pasadas, tumbando la CI de todos los PR.
+const AHORA = new Date("2026-12-14T12:00:00-03:00");
 const DAY = "2026-12-21";
+beforeEach(() => vi.useFakeTimers({ now: AHORA, toFake: ["Date"] }));
+afterEach(() => vi.useRealTimers());
 
 function makeScheduling() {
   const appts: Array<{ id: string; clinicId: string; professionalId: string; patient: any; start: string; end: string; status: string }> = [];

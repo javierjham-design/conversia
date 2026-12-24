@@ -193,7 +193,10 @@ mergear), y re-aplicando `sql/setup.sql` cuando la tabla nueva lleva `organizati
   - **v4:** un solo redespliegue en la hora; 200 jobs con 503 → 200 reintentos y 0 pérdidas; worker reiniciado en < 3 min.
 - **Calibración del juez:**
   - con el juez determinista, en cada PR y gratis (`packages/agents/src/quality-rubric.test.ts`);
-  - con el modelo real, solo a mano (workflow `juez-calibracion`).
+  - con el modelo real, solo a mano (workflow `juez-calibracion`), sobre dos sets: los 60 casos con que se
+    armó la rúbrica y los 48 de validación (`tools/sim/fixtures/juez/casos-validacion.json`), que no
+    sirvieron para ajustarla. Pasar solo el primero no basta: el 19-dic dio 90 % / 5 % y en producción
+    21 de 22 «derivación no ejecutada» fueron falsas. Con los dos, el 23-dic: ver `docs/PROGRESS.md`.
 - **El resumen con datos reales**, sin mandarlo: `node apps/worker/dist/resumen-diario-cli.js --texto` dentro del worker.
 
 ---
