@@ -13,6 +13,9 @@
  *   node tools/sim/juez-calibracion.mjs            # juez determinista (gratis; es el que corre en cada PR)
  *   ANTHROPIC_API_KEY=… node tools/sim/juez-calibracion.mjs --real
  *                                                  # claude-haiku-4-5: 60 llamadas, ~US$ 0,25
+ *   … --casos tools/sim/fixtures/juez/casos-validacion.json
+ *                                                  # el set de VALIDACIÓN (48 casos nuevos, 23-dic): mide
+ *                                                  # el juez con casos que no sirvieron para ajustarlo
  *
  * `--real` cuesta dinero: en GitHub corre SOLO a mano (`.github/workflows/juez-calibracion.yml`,
  * workflow_dispatch). El informe (`tools/sim/out/juez-calibracion-<modo>.json`) no lleva ningún
@@ -20,7 +23,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const AQUI = dirname(fileURLToPath(import.meta.url));
@@ -41,7 +44,10 @@ const MODELO = process.env.VIGILANTE_JUEZ_MODELO || "claude-haiku-4-5";
 const OUT_DIR = process.env.SIM_OUT ?? join(AQUI, "out");
 mkdirSync(OUT_DIR, { recursive: true });
 
-const fixture = JSON.parse(readFileSync(join(AQUI, "fixtures", "juez", "casos.json"), "utf8"));
+const iCasos = process.argv.indexOf("--casos");
+const ARCHIVO = iCasos > 0 && process.argv[iCasos + 1] ? resolve(process.argv[iCasos + 1]) : join(AQUI, "fixtures", "juez", "casos.json");
+const SET = basename(ARCHIVO, ".json");
+const fixture = JSON.parse(readFileSync(ARCHIVO, "utf8"));
 const casos = fixture.casos.map((c) => ({ ...c, negocio: fixture.negocios[c.negocio] }));
 
 let tokensEntrada = 0;
@@ -77,7 +83,7 @@ if (REAL && !process.env.ANTHROPIC_API_KEY) {
   process.exit(2);
 }
 
-console.log(`Calibración del juez — ${REAL ? `modelo real (${MODELO})` : "juez determinista"} · ${casos.length} casos`);
+console.log(`Calibración del juez — ${REAL ? `modelo real (${MODELO})` : "juez determinista"} · ${SET} · ${casos.length} casos`);
 const t0 = Date.now();
 const resultados = new Array(casos.length);
 let i = 0;
@@ -108,5 +114,6 @@ console.log(
 );
 
 const porCaso = resultados.map(({ caso, veredicto }) => ({ id: caso.id, esperado: caso.esperado, obtenido: veredicto?.flags ?? null, score: veredicto?.score ?? null, motivo: veredicto?.motivo ?? null }));
-writeFileSync(join(OUT_DIR, `juez-calibracion-${REAL ? "real" : "determinista"}.json`), JSON.stringify({ corrida: new Date().toISOString(), modelo: REAL ? MODELO : "heuristico", ...medida, costoUsd: costo, porCaso }, null, 1));
+const sufijo = SET === "casos" ? "" : `-${SET}`;
+writeFileSync(join(OUT_DIR, `juez-calibracion-${REAL ? "real" : "determinista"}${sufijo}.json`), JSON.stringify({ corrida: new Date().toISOString(), modelo: REAL ? MODELO : "heuristico", set: SET, ...medida, costoUsd: costo, porCaso }, null, 1));
 process.exitCode = medida.pasa ? 0 : 1;

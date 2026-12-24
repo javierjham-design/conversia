@@ -10,6 +10,7 @@ import {
   excepcionesDelJuicio,
   gastoDelDiaKey,
   herramientasDelPayload,
+  turnoDelJuez,
   ventanaDelJuez,
   type Candidata,
   type ConfigDelJuez,
@@ -208,6 +209,13 @@ describe("reglas puras", () => {
     ]);
     expect(herramientasDelPayload(null)).toEqual([]);
     expect(herramientasDelPayload({ toolEvents: "raro" })).toEqual([]);
+  });
+  it("un turno anterior del asistente lleva sus herramientas y si lo escribió OTRO agente (la derivación de recepción al de prótesis, 23-dic)", () => {
+    const recepcion = { direction: "OUTBOUND", authorType: "AGENT", agentId: "ag-recepcion", body: "Te voy a derivar con nuestro equipo de prótesis.", payload: { toolEvents: [{ name: "transferToAgent", output: '{"ok":true}', isError: false }] } };
+    expect(turnoDelJuez(recepcion, "ag-protesis")).toEqual({ rol: "asistente", texto: "Te voy a derivar con nuestro equipo de prótesis.", herramientas: ["transferToAgent ok"], otroAsistente: true });
+    expect(turnoDelJuez({ ...recepcion, payload: { toolEvents: [] } }, "ag-recepcion")).toEqual({ rol: "asistente", texto: "Te voy a derivar con nuestro equipo de prótesis." });
+    expect(turnoDelJuez({ direction: "INBOUND", authorType: "CONTACT", body: "hola", payload: null }, "ag-recepcion")).toEqual({ rol: "cliente", texto: "hola" });
+    expect(turnoDelJuez({ direction: "OUTBOUND", authorType: "USER", body: "Te ayudo yo" }, "ag-recepcion")).toEqual({ rol: "equipo", texto: "Te ayudo yo" });
   });
   it("el contador diario es UTC y compartido", () => expect(gastoDelDiaKey(AHORA)).toBe("conversia:vigilante:ia-usd:2026-12-18"));
   it("el detalle de la excepción no pasa de 2.000 caracteres", () => {

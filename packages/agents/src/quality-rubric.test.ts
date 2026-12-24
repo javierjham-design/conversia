@@ -116,7 +116,7 @@ describe("lo que recibe el juez", () => {
 
   it("instrucciones largas: se recortan priorizando precios, horarios y reglas, en su orden", () => {
     const relleno = (n: number) => `Historia de la marca ${"bla ".repeat(n)}`;
-    const largo = [`Eres el asistente de La Pizzería.`, relleno(800), "Precios: pizza grande $15.990.", relleno(800), "Regla: nunca prometas despacho en menos de 40 minutos.", relleno(800)].join("\n\n");
+    const largo = [`Eres el asistente de La Pizzería.`, relleno(1600), "Precios: pizza grande $15.990.", relleno(1600), "Regla: nunca prometas despacho en menos de 40 minutos.", relleno(1600)].join("\n\n");
     const r = resumirInstrucciones(largo);
     expect(r.length).toBeLessThanOrEqual(MAX_CARACTERES_DE_INSTRUCCIONES + 40);
     expect(r).toContain("Eres el asistente de La Pizzería.");
@@ -125,6 +125,59 @@ describe("lo que recibe el juez", () => {
     expect(r.indexOf("Precios")).toBeLessThan(r.indexOf("Regla"));
     expect(r).toContain("recortadas");
     expect(resumirInstrucciones("corto")).toBe("corto");
+  });
+
+  // Producción, 23-dic-2026: prompts de 15.000-18.000 caracteres recortados a 6.000. El juez marcó
+  // «precio inventado» (crítica) por FONASA y los convenios, y «información inventada» por la
+  // segunda dirección, datos que estaban en párrafos del fondo que no leyó.
+  const CLINICA = [
+    "Eres el asistente de la Clínica Austral.",
+    ...Array.from({ length: 12 }, (_, i) => `Servicio ${i}: tratamiento de ejemplo con su precio $${(i + 1) * 10}.000 y reglas de agenda. ${"Detalle del servicio y del equipo. ".repeat(34)}`),
+    // del largo de los de producción (el de FONASA tenía 1.043 caracteres): no caben en lo que sobra
+    `Convenios: no tenemos convenio con FONASA; las isapres reembolsan con la boleta según el plan. ${"Más detalle de seguros. ".repeat(40)}`,
+    `Ubicación: Av. Costanera 2450; también hay ingreso por calle Lynch 318. ${"Más detalle de cómo llegar. ".repeat(40)}`,
+  ].join("\n\n");
+
+  it("prompts de producción: el tope son 12.000 caracteres (eran 6.000)", () => expect(MAX_CARACTERES_DE_INSTRUCCIONES).toBe(12_000));
+
+  it("el párrafo que trae los datos de la respuesta entra aunque esté al fondo (por palabra rara o por número)", () => {
+    expect(CLINICA.length).toBeGreaterThan(MAX_CARACTERES_DE_INSTRUCCIONES + 2_000);
+    expect(resumirInstrucciones(CLINICA)).not.toContain("FONASA"); // sin foco, se pierde
+    expect(resumirInstrucciones(CLINICA, MAX_CARACTERES_DE_INSTRUCCIONES, "No tenemos convenio con Fonasa, pero tu isapre te reembolsa.")).toContain("FONASA");
+    expect(resumirInstrucciones(CLINICA, MAX_CARACTERES_DE_INSTRUCCIONES, "Entra por Lynch 318")).toContain("Lynch 318");
+    // el número se compara sin separadores: «2.450» de la respuesta encuentra «2450» del prompt
+    expect(resumirInstrucciones(CLINICA, MAX_CARACTERES_DE_INSTRUCCIONES, "Estamos en el 2.450")).toContain("Av. Costanera 2450");
+  });
+
+  it("el pedido usa la respuesta y los últimos turnos como foco del recorte", () => {
+    const p = armarPedidoAlJuez({ negocio: CLINICA, turnos: [{ rol: "cliente", texto: "¿Atienden por Fonasa?" }], herramientas: [], respuesta: "No tenemos convenio." });
+    expect(p).toContain("no tenemos convenio con FONASA");
+  });
+
+  it("los turnos anteriores del asistente muestran sus herramientas y si los escribió otro agente", () => {
+    const p = armarPedidoAlJuez({
+      negocio: "x",
+      turnos: [
+        { rol: "cliente", texto: "Quiero implantes" },
+        { rol: "asistente", texto: "Te paso con el especialista.", herramientas: ["transferToAgent ok"], otroAsistente: true },
+        { rol: "asistente", texto: "Perfecto." },
+      ],
+      herramientas: [],
+      respuesta: "Hola, soy del equipo de implantes.",
+    });
+    expect(p).toContain("Otro asistente [transferToAgent ok]: Te paso con el especialista.\nAsistente: Perfecto.");
+  });
+
+  it("derivación no ejecutada: solo la respuesta evaluada y las herramientas de ESE turno, con assignConversation como derivación", () => {
+    const regla = REGLAS_DEL_JUEZ.find((r) => r.flag === "derivacion_no_ejecutada")!;
+    expect(regla.cuando).toMatch(/respuesta evaluada/);
+    expect(regla.cuando).toContain("assignConversation");
+    expect(PROMPT_DEL_JUEZ).toMatch(/si la derivación ya se hizo en un turno anterior[^.]*NO es esta bandera/);
+  });
+
+  it("avisar que una herramienta falló no es ocultarlo, y dar un dato con su condición no es no saberlo", () => {
+    expect(REGLAS_DEL_JUEZ.find((r) => r.flag === "herramienta_fallida_sin_aviso")!.cuando).toMatch(/le dice al cliente que algo falló[^.]*no es esta bandera/);
+    expect(REGLAS_DEL_JUEZ.find((r) => r.flag === "dice_no_saber_teniendo_el_dato")!.cuando).toMatch(/con su condición[^.]*no es decir que no lo sabe/);
   });
 });
 
@@ -174,5 +227,34 @@ describe("los 60 casos etiquetados (tools/sim/fixtures/juez/casos.json)", () => 
     const r = medirCalibracion(CASOS.map((caso) => ({ caso, veredicto: juezHeuristico(caso) })));
     expect(r.errores, JSON.stringify(r.errores, null, 1)).toEqual([]);
     expect(r.pasa).toBe(true);
+  });
+});
+
+describe("el set de VALIDACIÓN (tools/sim/fixtures/juez/casos-validacion.json, 23-dic)", () => {
+  // Mide el juez real con casos que NO sirvieron para ajustarlo. El determinista no tiene que pasarlo:
+  // la decisión la da `juez-calibracion.mjs --real --casos …`.
+  const V = JSON.parse(readFileSync(join(__dirname, "..", "..", "..", "tools", "sim", "fixtures", "juez", "casos-validacion.json"), "utf8")) as typeof FIXTURE;
+
+  it("24 buenas y 24 con fallas, ids únicos, banderas que existen y todos con su negocio", () => {
+    expect(V.casos.filter((c) => c.esperado.length === 0)).toHaveLength(24);
+    expect(V.casos.filter((c) => c.esperado.length > 0)).toHaveLength(24);
+    expect(new Set(V.casos.map((c) => c.id)).size).toBe(48);
+    for (const c of V.casos) {
+      expect(V.negocios[c.negocio], `${c.id}: negocio ${c.negocio}`).toBeTruthy();
+      for (const f of c.esperado) expect(esFlagConocida(f), `${c.id}: ${f}`).toBe(true);
+    }
+  });
+
+  it("son casos NUEVOS: ninguna respuesta ni id repite casos.json", () => {
+    const respuestas = new Set(FIXTURE.casos.map((c) => c.respuesta));
+    const ids = new Set(FIXTURE.casos.map((c) => c.id));
+    expect(V.casos.filter((c) => respuestas.has(c.respuesta) || ids.has(c.id)).map((c) => c.id)).toEqual([]);
+  });
+
+  it("trae lo que el juez confundió en producción: un prompt más largo que el tope y derivaciones del turno anterior", () => {
+    expect(V.negocios.clinica_larga.length).toBeGreaterThan(MAX_CARACTERES_DE_INSTRUCCIONES);
+    const derivadoAntes = V.casos.filter((c) => c.esperado.length === 0 && c.turnos.some((t) => t.herramientas?.some((h) => /^transfer/.test(h))));
+    expect(derivadoAntes.length).toBeGreaterThanOrEqual(2);
+    expect(V.casos.some((c) => c.esperado.length === 0 && c.herramientas.some((h) => h.nombre === "assignConversation"))).toBe(true);
   });
 });
