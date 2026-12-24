@@ -1261,3 +1261,19 @@ Ningún falso positivo en las dos banderas críticas (las que abren una excepci�
 seis corridas. Lo que sigue fallando no es crítico: `cierre_sin_siguiente_paso` y `demasiado_larga`
 (cinco párrafos de una línea no le parecen largos a `claude-haiku-4-5`). Darle el número de párrafos
 como dato no lo arregló y agregó un falso positivo en los 60 de siempre: se descartó.
+
+## Convi proactivo — la plataforma no es un tenant, y cuánto lleva conectado (24-dic-2026)
+
+La primera pasada real de L1 (08:08 de Chile) dejó 6 propuestas, ninguna aplicada sin el «sí» y sin avisos
+repetidos, y mostró dos cosas:
+
+- **La org de la plataforma entraba en la pasada.** El worker dijo «6 propuestas en 8 tenants» y uno de
+  los 8 era la org `conversia` (bot vendedor y soporte): lo que se excluía era
+  `ASSISTED_SETUP_PROVIDER_ORG_ID`, que por defecto es el proveedor del montaje asistido (TuBot) y del
+  que cuelgan los permisos ya otorgados, así que no puede apuntar a otra org. No recibió nada solo
+  porque su único miembro está inactivo. Ahora `recibePropuestasDeConvi` la saca por slug, también
+  cuando se pide por `soloOrgs`. La prueba corre la pasada real con la base doblada: dos orgs con los
+  mismos hechos, el tenant recibe «conectar WhatsApp» y la plataforma nada.
+- **«Conectado desde hace un día» era una frase fija.** A un tenant con el canal conectado hace 43 días
+  le llegó así. La regla guarda los días reales y `haceCuanto` los dice en días, semanas, meses o años
+  («6 semanas», «más de un año»); sin el dato, la frase no inventa una duración.
