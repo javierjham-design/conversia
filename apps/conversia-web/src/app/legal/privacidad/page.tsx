@@ -93,9 +93,9 @@ export default function Privacidad() {
 
       <h2>7. Inteligencia artificial</h2>
       <p>
-        El contenido de las conversaciones puede enviarse a proveedores de IA para generar respuestas. Seleccionamos proveedores
-        con compromisos de confidencialidad y, cuando está disponible, de no uso de los datos para entrenar sus modelos. No
-        vendemos datos personales.
+        El contenido de las conversaciones se envía a proveedores de inteligencia artificial para generar las respuestas, y
+        revisamos de forma automatizada muestras de esas conversaciones para controlar la calidad del servicio. Los datos no se
+        usan para entrenar modelos de inteligencia artificial de terceros. No vendemos datos personales.
       </p>
 
       <h2>8. Transferencias internacionales</h2>

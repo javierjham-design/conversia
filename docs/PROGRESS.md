@@ -54,6 +54,13 @@ que consume 3,2 millones en una hora simulada recibe UN aviso al 80 % (tres turn
 quedan marcadas, el scan las ve y se calla cuando responde una persona. Con el scan sin la regla nueva,
 la ola cae en rojo; sin el `SET NX`, dos pruebas unitarias.
 
+**L6 — términos y privacidad: la IA.** Con el texto aprobado por el dueño (21-dic), los términos (§7) y la
+privacidad (§7) dicen lo mismo: las respuestas las generan proveedores de inteligencia artificial, se revisan
+de forma automatizada muestras de las conversaciones para controlar la calidad (es el juez del vigilante) y
+los datos no se usan para entrenar modelos de terceros. La privacidad decía «cuando está disponible» sobre
+el no-entrenamiento y quedó alineada. Fecha de actualización al 21-dic. Una prueba guarda el texto en las dos
+páginas y que no vuelvan a contradecirse.
+
 ## 2026-12-18 — Vigilante (ADR-26): plataforma, calidad del bot y autocorrección (V0–V6)
 
 Origen: el dueño pidió «un vigilante» que revise constantemente cómo responde el bot y la salud de
