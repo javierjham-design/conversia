@@ -19,7 +19,7 @@ import {
   type WorkflowRetryJob,
 } from "@conversia/types";
 import { processCapiJob } from "./capi";
-import { esJobDelEmbudo, processFunnelCapiJob } from "./capi-funnel";
+import { esJobDelEmbudo, processFunnelCapiJob, startCapiPendientes } from "./capi-funnel";
 import { MetaRateLimitError } from "./channel-auth";
 import { processClarivaWebhook, type ClarivaWebhookData } from "./clariva-webhook";
 import { processContactImport } from "./contact-import";
@@ -302,6 +302,7 @@ async function main() {
   const stopCambioPrecioAviso = startCambioPrecioAviso(); // v3: avisa la subida que agendó planes-v3-migrar
   const stopComprasSinCuenta = startComprasSinCuenta(); // v3: pagó y no creó la cuenta (recuerda y vence)
   const stopCorreosDelCiclo = startCorreosDelCiclo(); // M5: los correos que acompañan el alta
+  const stopCapiPendientes = startCapiPendientes(); // L2: la cola de conversiones que esperaban credenciales o a Meta
   const stopMediaRetention = startMediaRetention(); // D4: borra del bucket los medios vencidos
   const stopRetentionPurge = startRetentionPurge(); // purga por política de retención
   const stopCatalogSync = startCatalogSync(); // sync incremental del catálogo cada 6 h
@@ -366,6 +367,7 @@ async function main() {
     stopCambioPrecioAviso();
     stopComprasSinCuenta();
     stopCorreosDelCiclo();
+    stopCapiPendientes();
     stopMediaRetention();
     stopRetentionPurge();
     stopCatalogSync();

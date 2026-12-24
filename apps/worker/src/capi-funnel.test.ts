@@ -88,7 +88,8 @@ describe("los hitos SIN cuenta no van a buscar un dueño que no existe", () => {
     // que NINGÚN lead se mediría.
     expect(funnel).toMatch(/const org = sinCuenta[\s\S]{0,12}\? null/);
     expect(funnel).toMatch(/const miembro = sinCuenta[\s\S]{0,12}\? null/);
-    expect(funnel).toMatch(/brand: sinCuenta \? "conversia"/);
+    // L2: la marca se resuelve ANTES de leer las credenciales (que ahora son por marca).
+    expect(funnel).toMatch(/const brand = sinCuenta \? "conversia"/);
   });
 
   it("y el `external_id` no se inventa con el correo", () => {
@@ -117,8 +118,10 @@ describe("REGRESIÓN: el camino del embudo está aislado del de los tenants", ()
   });
 
   it("el dataset y el token salen de la configuración de PLATAFORMA", () => {
+    // L2: por MARCA (`marketing:meta:<marca>`), con la clave de plataforma de antes de respaldo.
     expect(funnel).toContain("CLAVE_MARKETING_META");
-    expect(funnel).toContain("parseConfigMarketingMeta");
+    expect(funnel).toContain("claveMarketingMetaDeMarca(brand)");
+    expect(funnel).toContain("configMarketingMetaDeMarca(filas, brand)");
     expect(funnel).toContain("config.datasetId");
   });
 

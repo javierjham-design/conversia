@@ -61,6 +61,24 @@ los datos no se usan para entrenar modelos de terceros. La privacidad decía «c
 el no-entrenamiento y quedó alineada. Fecha de actualización al 21-dic. Una prueba guarda el texto en las dos
 páginas y que no vuelvan a contradecirse.
 
+**L2 — atribución del pago a la conversación, y conversiones que esperan en vez de perderse.** El bot
+vendedor (`VIGILANTE_VENDEDOR`) agrega a cada enlace suyo a `conversia.cl/precios` o `/crear` un `ref` de 8
+caracteres (sin 0/O/1/l/i, uno por conversación y vigente 30 días: tabla `attribution_refs`, con la política
+de tenant del vendedor). Al pagar en `/precios`, ese `ref` ubica la conversación de origen, la etiqueta
+«pagado» (idempotente) y emite `tag.added` para los flujos del vendedor; al registrarse con la compra,
+`organizations.acquisition` guarda el origen (ref, conversación, campaña) y el pago, y el primero gana. El
+Purchase a Meta (M1) toma ahora las credenciales POR MARCA (`marketing:meta:<marca>`, con la clave vieja de
+respaldo) y, si faltan o Meta está caído, el evento espera en `capi_outbox` en vez de perderse: el worker lo
+reintenta cada 10 min de a 100, lo vence a los 7 días y TOMA cada fila antes de mandarla (dos réplicas a la
+vez no mandan la misma; una tomada hace más de 10 min vuelve a la cola). Ola `l2`, 10/10: 200 pagos (100 con
+`ref`) → 200 pendientes sin credenciales y 0 a Meta, sin fallar ningún pago; 100/100 conversaciones «pagado»
+y 100 `tag.added`; al cargar las credenciales, con dos pasadas a la vez en cada vuelta, 200 Purchase y 200
+`event_id` distintos (el `commerceOrder` de cada pago) por 21.000 CLP sin IVA; el webhook repetido no duplica
+nada; con Meta caído, 10 pagos esperan y salen al volver; 10/10 cuentas con su origen. La ola encontró dos
+cosas: la cola tomaba las 100 más viejas sin marcarlas (dos pasadas simultáneas podían mandar la misma; el
+arreglo tiene su prueba, que cae en rojo sin él), y la API también exige `FUNNEL_CAPI_ENABLED` para ENCOLAR:
+sin esa variable en la api y en el worker no se manda ni se guarda nada.
+
 ## 2026-12-18 — Vigilante (ADR-26): plataforma, calidad del bot y autocorrección (V0–V6)
 
 Origen: el dueño pidió «un vigilante» que revise constantemente cómo responde el bot y la salud de

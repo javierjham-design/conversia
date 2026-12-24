@@ -1,0 +1,14 @@
+# Ajustes de lanzamiento (L1–L7, dic-2026) — lo que `tools/sim/lanzamiento.mjs` necesita además del stack normal.
+#
+#   docker compose -f tools/sim/docker-compose.sim.yml -f tools/sim/docker-compose.lanzamiento.yml up -d --no-deps api worker
+#
+# FUNNEL_CAPI_ENABLED es el cortafuegos de ENTORNO de las conversiones a Meta (en el stack, apagado para que
+# ninguna otra carga mande eventos al mock). Va en LOS DOS: la api decide si encola (sin él no encola nada,
+# ni a la cola pendiente) y el worker si manda. La ola l2 lo exige en ambos y aborta sin él.
+services:
+  api:
+    environment:
+      FUNNEL_CAPI_ENABLED: "true"
+  worker:
+    environment:
+      FUNNEL_CAPI_ENABLED: "true"

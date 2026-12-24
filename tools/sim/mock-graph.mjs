@@ -29,6 +29,7 @@ import { createServer } from "node:http";
 
 const PUERTO = Number(process.env.PORT ?? 4022);
 let llamadas = [];
+let capi = []; // L2 — eventos recibidos por la API de Conversiones
 let config = { tokens190: [], fallaCanjeLargo: false, expiresIn: 5184000 };
 const suscritas = new Set();
 
@@ -50,8 +51,11 @@ createServer(async (req, res) => {
   const token = url.searchParams.get("access_token") ?? (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
 
   if (url.pathname === "/__llamadas") return json(res, 200, llamadas);
+  // L2 — lo que recibió la API de Conversiones, entero (la ola cuenta Purchase, valor y duplicados).
+  if (url.pathname === "/__capi") return json(res, 200, capi);
   if (url.pathname === "/__reiniciar") {
     llamadas = [];
+    capi = [];
     config = { tokens190: [], fallaCanjeLargo: false, expiresIn: 5184000 };
     suscritas.clear();
     return json(res, 200, { ok: true });
@@ -68,6 +72,19 @@ createServer(async (req, res) => {
   }
 
   const [, id, edge] = partes;
+  // L2 — API de Conversiones: POST /{v}/{dataset}/events. Con `__config {"capiFalla": true}` simula a
+  // Meta caído, para probar que el evento queda en la cola pendiente y sale después.
+  if (edge === "events" && req.method === "POST") {
+    if (config.capiFalla) return json(res, 503, { error: { message: "mock-graph: Meta caído (simulado)", code: 2 } });
+    let datos = [];
+    try {
+      datos = JSON.parse(cuerpo || "{}").data ?? [];
+    } catch {
+      return json(res, 400, { error: { message: "mock-graph: cuerpo inválido", code: 100 } });
+    }
+    for (const e of datos) capi.push({ dataset: id, ...e, recibidoEn: Date.now() });
+    return json(res, 200, { events_received: datos.length, fbtrace_id: `mock_${Date.now()}` });
+  }
   // Canje del código (OAuth) y del token de corta a larga duración.
   if (id === "oauth" && edge === "access_token") {
     if (url.searchParams.get("grant_type") === "fb_exchange_token") {

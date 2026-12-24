@@ -473,6 +473,8 @@ model Organization {
   // Branding/white-label: logo, colores, dominio, mensajes institucionales…
   settings  Json      @default("{}")
   planId    String?   @map("plan_id")
+  /// L2 — de qué conversación del bot vendedor (y de qué campaña) vino la cuenta, y su pago.
+  acquisition Json?
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
   deletedAt DateTime? @map("deleted_at")
@@ -2492,6 +2494,45 @@ model SignupAttribution {
   @@index([organizationId])
   @@index([ref])
   @@map("signup_attributions")
+}
+
+// L2 (19-dic-2026) — EL `ref` CORTO DE UNA CONVERSACIÓN DEL BOT VENDEDOR. Viaja en sus enlaces a
+// `/precios` y `/crear`; el pago lo resuelve acá para saber de qué conversación (y de qué campaña del
+// anuncio) vino la venta. `organizationId` es el tenant VENDEDOR (TuBot), no el cliente que paga: por
+// eso lleva RLS de tenant y solo el worker de ese tenant lo escribe; el registro y el pago lo leen con
+// el cliente admin. Vigente 30 días.
+model AttributionRef {
+  ref            String   @id
+  organizationId String   @map("organization_id")
+  conversationId String   @map("conversation_id")
+  contactId      String?  @map("contact_id")
+  campaignId     String?  @map("campaign_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, conversationId])
+  @@map("attribution_refs")
+}
+
+// L2 — CONVERSIONES A META QUE TODAVÍA NO SE MANDARON. Sin credenciales por marca (o con Meta caído)
+// el evento queda acá en `pending` en vez de perderse, y no frena el pago; un job del worker lo manda
+// cuando se puede. `eventKey` es la llave del evento (hito + referencia del pago): el mismo pago nunca
+// se encola ni se manda dos veces. Sin `organization_id` a propósito: es una cola de la PLATAFORMA (una
+// compra sin cuenta no tiene tenant) y con esa columna el RLS automático la volvería invisible.
+model CapiOutbox {
+  id        String    @id @default(cuid())
+  eventKey  String    @unique @map("event_key")
+  brand     String
+  job       Json
+  status    String    @default("pending") // pending | sending | sent | expired
+  attempts  Int       @default(0)
+  lastError String?   @map("last_error")
+  createdAt DateTime  @default(now()) @map("created_at")
+  sentAt    DateTime? @map("sent_at")
+  /// Cuándo la tomó la pasada que la está mandando: una tomada hace más de 10 min vuelve a la cola.
+  claimedAt DateTime? @map("claimed_at")
+
+  @@index([status, createdAt])
+  @@map("capi_outbox")
 }
 
 // V2-8 — COLA DE EXCEPCIONES: la consola opera por EXCEPCIÓN (nadie revisa fichas sanas).
