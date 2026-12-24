@@ -998,6 +998,12 @@ export type AssistantAction =
    * marca la respuesta del equipo que llega a su conversación con Convi.
    */
   | { type: "ticket"; codigo: string; estado: "abierto" | "respondido"; titulo?: string }
+  /**
+   * L1 — una PROPUESTA que Convi hizo por iniciativa propia. Solo viaja el id: la acción vive en
+   * `convi_nudges.payload`, en el servidor. La UI pinta «Aplicar» (con `etiqueta`), «Después» y «No me
+   * interesa»; `estado` lo completa el servidor al leer el hilo (sin él, se asume abierta).
+   */
+  | { type: "propuesta"; id: string; etiqueta?: string; estado?: "open" | "applied" | "later" | "dismissed" | "expired" | "informed" }
   /** La UI recarga el avance del montaje (tras un cambio que lo mueve). */
   | { type: "checklist_refresh" }
   /** Celebración corta al completar un paso del montaje. */

@@ -581,6 +581,32 @@ model AssistantMessage {
   @@map("assistant_messages")
 }
 
+/// L1 (dic-2026) — UNA PROPUESTA DE CONVI POR INICIATIVA PROPIA (el paso que falta, la lectura de las
+/// primeras conversaciones, la corrección de una respuesta mala, el resumen del lunes…). La escribe el
+/// worker cada 15 min; la acción vive en `payload.accion` y corre en la API solo cuando el dueño pulsa
+/// «Aplicar» o dice que sí en el chat. `dedupeKey` es única por tenant: la misma ocurrencia nunca dos veces.
+model ConviNudge {
+  id             String    @id @default(cuid())
+  organizationId String    @map("organization_id")
+  /// A quién se le propuso (el dueño). Su hilo de Convi es donde quedó el mensaje.
+  userId         String    @map("user_id")
+  kind           String // montaje_incompleto | sin_prueba_real | primeras_conversaciones | respuesta_deficiente | sin_responder | creditos | tope_ia | resumen_semanal
+  dedupeKey      String    @map("dedupe_key")
+  /// { titulo, texto, etiqueta, accion, datos }: lo que leyó el dueño y lo que hace «Aplicar».
+  payload        Json
+  status         String    @default("open") // open | applied | later | dismissed | expired | informed
+  /// El mensaje de Convi en el hilo (assistant_messages.id).
+  messageId      String?   @map("message_id")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  actedAt        DateTime? @map("acted_at")
+  actedById      String?   @map("acted_by_id")
+
+  @@unique([organizationId, dedupeKey])
+  @@index([organizationId, status])
+  @@index([status, createdAt])
+  @@map("convi_nudges")
+}
+
 model SupportTicket {
   id                   String    @id @default(cuid())
   organizationId       String    @map("organization_id") // tenant de origen

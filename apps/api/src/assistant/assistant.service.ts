@@ -1,7 +1,7 @@
 import { Injectable, Optional } from "@nestjs/common";
 import type { AIChatMessage, AIToolCall, AIToolResult, AIToolSpec, AssistantAction } from "@conversia/types";
 import { brandOf, getEnv } from "@conversia/config";
-import { ResilientAIProvider, computeCostUsd, createAIProvider, estimarAlcance, frasePorSaldo } from "@conversia/agents";
+import { HERRAMIENTAS_DE_PROPUESTA, ResilientAIProvider, computeCostUsd, createAIProvider, estimarAlcance, frasePorSaldo, instruccionesConAjuste, type AccionPropuesta } from "@conversia/agents";
 import { leerMuestraConsumoCreditos, leerPromedioDelRubro } from "@conversia/database";
 import { PrismaService } from "../prisma.service";
 import {
@@ -38,6 +38,7 @@ import { ChannelStatusService } from "../channels/channel-status.service";
 import { packUnitForOrg } from "../billing/pack-unit";
 import { configEfectiva, modeloIgnorado, readAssistantConfig } from "./assistant-config";
 import { limpiarConviCaido, marcarConviCaido } from "./convi-salud";
+import { respuestaDeHerramienta, type EstadoDelResultado } from "./propuestas";
 
 /**
  * BLOQUE B — "Asistente Conversia": un chat in-app que LIDERA la implementación y da
@@ -279,6 +280,149 @@ export class AssistantService {
     }
   }
 
+  // ─────────────────────── L1 — las propuestas que Convi hace por iniciativa propia ───────────────────────
+
+  /** Las propuestas abiertas (o pospuestas) de este usuario: para el prompt y para decir «sí» en el chat. */
+  async propuestasAbiertas(organizationId: string, userId: string | null | undefined): Promise<Array<{ id: string; kind: string; titulo: string; texto: string }>> {
+    if (!userId) return [];
+    const filas = await this.prisma
+      .withTenant(organizationId, (tx) =>
+        tx.conviNudge.findMany({ where: { userId, status: { in: ["open", "later"] } }, orderBy: { createdAt: "desc" }, take: 5, select: { id: true, kind: true, payload: true } }),
+      )
+      .catch(() => []);
+    return filas.map((f) => {
+      const p = (f.payload ?? {}) as Record<string, unknown>;
+      return { id: f.id, kind: f.kind, titulo: String(p.titulo ?? ""), texto: String(p.texto ?? "").slice(0, 400) };
+    });
+  }
+
+  /**
+   * L1 — APLICA una propuesta de Convi: el dueño pulsó «Aplicar» o dijo que sí en el chat.
+   *
+   * Lo que se ejecuta es la acción GUARDADA en `convi_nudges.payload` cuando se escribió la propuesta, no
+   * algo que mande el navegador (el mismo principio que las confirmaciones). Se TOMA antes de ejecutar:
+   * dos clics, o el botón y un «sí» a la vez, no la aplican dos veces. Si falla, vuelve a quedar abierta.
+   */
+  async aplicarPropuesta(ctx: AssistantCtx, id: string): Promise<{ ok: boolean; reply: string; actions: AssistantAction[]; titulo?: string; kind?: string }> {
+    if (!isWebOwner(ctx.role)) return { ok: false, reply: "Las propuestas de Convi las aplica el dueño o un administrador.", actions: [] };
+    const n = await this.prisma.withTenant(ctx.organizationId, (tx) => tx.conviNudge.findUnique({ where: { id } })).catch(() => null);
+    if (!n) return { ok: false, reply: "No encontré esa propuesta.", actions: [] };
+    const p = (n.payload ?? {}) as { titulo?: string; texto?: string; accion?: AccionPropuesta | null; asistenteId?: string | null };
+    if (n.status !== "open" && n.status !== "later") {
+      return { ok: false, reply: n.status === "applied" ? "Esa propuesta ya está aplicada." : "Esa propuesta ya no está disponible (se descartó o venció).", actions: [], titulo: p.titulo, kind: n.kind };
+    }
+    if (!p.accion) return { ok: false, reply: "Esa propuesta era solo para contarte algo: no hay nada que aplicar.", actions: [] };
+    const tomada = await this.prisma.withTenant(ctx.organizationId, (tx) =>
+      tx.conviNudge.updateMany({ where: { id, status: n.status }, data: { status: "applied", actedAt: new Date(), actedById: ctx.userId ?? null } }),
+    );
+    if (!tomada.count) return { ok: false, reply: "Esa propuesta ya se está aplicando.", actions: [] };
+
+    let out: { estado: EstadoDelResultado; reply: string; actions: AssistantAction[] };
+    try {
+      out = await this.ejecutarAccionDePropuesta(ctx, { id: n.id, kind: n.kind, dedupeKey: n.dedupeKey, userId: n.userId }, p.accion, p.texto ?? "", p.asistenteId ?? null);
+    } catch (e) {
+      console.error(`✖ Convi: la propuesta ${n.kind} falló al aplicarse — org=${ctx.organizationId} (${(e as Error)?.message?.slice(0, 200)})`);
+      out = { estado: "fallo", reply: mensajeDeErrorParaElDueno(e), actions: [] };
+    }
+    if (out.estado !== "hecho") {
+      // No quedó hecha: vuelve a estar disponible para cuando se pueda (otro clic, o el «sí» en el chat).
+      await this.prisma.withTenant(ctx.organizationId, (tx) => tx.conviNudge.updateMany({ where: { id, status: "applied" }, data: { status: n.status, actedAt: null, actedById: null } })).catch(() => undefined);
+    } else {
+      await this.prisma
+        .withTenant(ctx.organizationId, (tx) =>
+          tx.auditLog.create({
+            data: {
+              organizationId: ctx.organizationId,
+              actorType: "user",
+              actorId: ctx.userId ?? null,
+              action: `convi.propuesta.aplicada.${n.kind}`,
+              entityType: "convi_nudge",
+              entityId: n.id,
+              // Lo que leyó el dueño al decir que sí: es su consentimiento, como en las confirmaciones.
+              after: { accion: p.accion, consentText: p.texto ?? "", consentAt: new Date().toISOString() } as object,
+            },
+          }),
+        )
+        .catch(() => undefined);
+    }
+    return { ok: out.estado === "hecho", reply: out.reply, actions: out.actions, titulo: p.titulo, kind: n.kind };
+  }
+
+  private async ejecutarAccionDePropuesta(
+    ctx: AssistantCtx,
+    n: { id: string; kind: string; dedupeKey: string; userId: string },
+    accion: AccionPropuesta,
+    textoLeido: string,
+    asistenteId: string | null,
+  ): Promise<{ estado: EstadoDelResultado; reply: string; actions: AssistantAction[] }> {
+    if (accion.accion === "boton") {
+      return { estado: "hecho", reply: "Toca el botón para seguir:", actions: [{ type: "button", label: accion.label, kind: accion.kind, ...(accion.payload ? { payload: accion.payload } : {}) }] };
+    }
+
+    if (accion.accion === "agregar_a_instrucciones") {
+      const agente =
+        (asistenteId && (await this.prisma.withTenant(ctx.organizationId, (tx) => tx.agent.findFirst({ where: { id: asistenteId, deletedAt: null }, select: { id: true } })))) ||
+        (await this.prisma.withTenant(ctx.organizationId, (tx) => tx.agent.findFirst({ where: { deletedAt: null }, orderBy: { createdAt: "asc" }, select: { id: true } })));
+      if (!agente) return { estado: "fallo", reply: "No encontré tu asistente para agregarle el ajuste.", actions: [] };
+      const ultima = await this.prisma.withTenant(ctx.organizationId, (tx) => tx.agentVersion.findFirst({ where: { agentId: agente.id }, orderBy: { version: "desc" }, select: { systemPrompt: true } }));
+      const actuales = ultima?.systemPrompt ?? "";
+      const nuevas = instruccionesConAjuste(actuales, accion.texto, new Date().toISOString().slice(0, 10));
+      if (nuevas === actuales) return { estado: "hecho", reply: "Eso ya estaba en las instrucciones de tu asistente: no hacía falta agregarlo.", actions: [] };
+      // El MISMO camino que una edición confirmada en el chat: versión NUEVA en borrador con el config y
+      // las herramientas de la anterior. La publicada sigue atendiendo hasta que el dueño publique.
+      const r = await this.ejecutarConfirmada(ctx, "editarAsistente", { agentId: agente.id, instrucciones: nuevas }, textoLeido);
+      if (!r.ok) return { estado: "fallo", reply: r.reply, actions: [] };
+      // El paso siguiente queda listo con un botón: probarlo y publicarlo (otra propuesta, mismo tipo).
+      const seguimiento = await this.prisma
+        .withTenant(ctx.organizationId, (tx) =>
+          tx.conviNudge.create({
+            data: {
+              organizationId: ctx.organizationId,
+              userId: n.userId,
+              kind: n.kind,
+              dedupeKey: `${n.dedupeKey}:publicar`,
+              status: "open",
+              payload: { titulo: "Publicar el ajuste", texto: "El ajuste quedó en borrador. ¿Lo pruebo y lo publico?", etiqueta: "Probar y publicar", accion: { accion: "publicar" }, asistenteId: agente.id } as object,
+            },
+            select: { id: true },
+          }),
+        )
+        .catch(() => null);
+      return {
+        estado: "hecho",
+        reply: "Listo: lo agregué a las instrucciones de tu asistente, en borrador. La versión publicada sigue atendiendo hasta que lo publiques. ¿Lo pruebo y lo publico?",
+        actions: seguimiento ? [{ type: "propuesta", id: seguimiento.id, etiqueta: "Probar y publicar" }] : [],
+      };
+    }
+
+    const tool = accion.accion === "publicar" ? "publicarAsistente" : accion.tool;
+    const input = accion.accion === "publicar" ? {} : accion.input;
+    if (accion.accion === "herramienta" && !(HERRAMIENTAS_DE_PROPUESTA as readonly string[]).includes(accion.tool)) {
+      return { estado: "fallo", reply: "Esa propuesta pide algo que no puedo hacer desde acá.", actions: [] };
+    }
+    const out = await this.executeTool(ctx, tool, input);
+    const r = respuestaDeHerramienta(tool, out);
+    return { estado: r.estado, reply: r.reply, actions: out.actions ?? [] };
+  }
+
+  /** «Después»: deja de ocupar cupo; el mismo tipo vuelve recién pasado su enfriamiento. */
+  async posponerPropuesta(ctx: AssistantCtx, id: string): Promise<{ ok: boolean; reply: string }> {
+    return this.cerrarPropuesta(ctx, id, "later", "Dale, te lo vuelvo a proponer más adelante.");
+  }
+
+  /** «No me interesa»: calla ESE tipo de propuesta 30 días. */
+  async descartarPropuesta(ctx: AssistantCtx, id: string): Promise<{ ok: boolean; reply: string }> {
+    return this.cerrarPropuesta(ctx, id, "dismissed", "Entendido: no te vuelvo a proponer esto por 30 días.");
+  }
+
+  private async cerrarPropuesta(ctx: AssistantCtx, id: string, status: "later" | "dismissed", reply: string): Promise<{ ok: boolean; reply: string }> {
+    if (!isWebOwner(ctx.role)) return { ok: false, reply: "Las propuestas de Convi las maneja el dueño o un administrador." };
+    const r = await this.prisma
+      .withTenant(ctx.organizationId, (tx) => tx.conviNudge.updateMany({ where: { id, status: { in: status === "dismissed" ? ["open", "later"] : ["open"] } }, data: { status, actedAt: new Date(), actedById: ctx.userId ?? null } }))
+      .catch(() => ({ count: 0 }));
+    return r.count ? { ok: true, reply } : { ok: false, reply: "Esa propuesta ya no está abierta." };
+  }
+
   /** Deja la confirmacion en la bitacora: quien, que, con que texto y cuando. */
   private async auditarConfirmada(
     ctx: { organizationId: string; userId?: string | null },
@@ -482,6 +626,9 @@ export class AssistantService {
       lastChannelError: lastErr?.message ?? null,
       citasPorConfirmar: citasPorConfirmar,
       mode: assistantMode(checklistPct),
+      // L1 — lo que Convi le propuso por iniciativa propia y sigue abierto: si el dueño dice «sí» en el
+      // chat, Convi sabe a qué y lo aplica con `aplicarPropuesta`.
+      propuestas: await this.propuestasAbiertas(organizationId, userId),
     };
   }
 
@@ -540,6 +687,12 @@ export class AssistantService {
     if (!owner) return [...read, ...setup.read];
     const write: AIToolSpec[] = [
       { name: "crearServicio", description: "Crea un servicio NUEVO del negocio. Úsalo solo si el dueño nombró un servicio que no existe. El precio va SOLO si el dueño lo dijo con un número; si no lo dijo, PREGÚNTASELO (nunca lo supongas). Si el servidor contesta que ya hay uno parecido, pregúntale si es el mismo. CONFIRMA con el usuario antes de llamar.", inputJsonSchema: { type: "object", properties: { nombre: { type: "string" }, precio: { type: "number" }, duracionMin: { type: "number" }, esOtroServicio: { type: "boolean", description: "true SOLO si el dueño confirmó que es distinto del servicio parecido que ya existe" } }, required: ["nombre"] } },
+      {
+        name: "aplicarPropuesta",
+        description:
+          "Aplica una PROPUESTA que tú (Convi) le hiciste al dueño por iniciativa propia y que figura en «Propuestas abiertas». Úsala SOLO cuando el dueño dice que sí a esa propuesta en el chat (\"sí\", \"dale\", \"hazlo\"). Nunca la apliques sin ese sí. Lo que se ejecuta es lo que la propuesta decía, guardado en el servidor.",
+        inputJsonSchema: { type: "object", properties: { propuestaId: { type: "string", description: "El id de la propuesta, tal como aparece en la lista." } }, required: ["propuestaId"] },
+      },
       { name: "configurarPrecioServicio", description: "Fija el PRECIO (y opcionalmente la duración en minutos) de un servicio EXISTENTE, buscándolo por nombre. El precio tiene que ser el que el dueño dijo. Si no existe, usa crearServicio. CONFIRMA antes de llamar.", inputJsonSchema: { type: "object", properties: { servicio: { type: "string" }, precio: { type: "number" }, duracionMin: { type: "number" } }, required: ["servicio", "precio"] } },
     ];
     return [...read, ...setup.read, ...write, ...setup.write];
@@ -727,6 +880,12 @@ export class AssistantService {
       }
       return { content: `Listo: le dejé tu mensaje al equipo en el caso ${caso.code}. La respuesta te llega acá mismo.` };
     }
+    if (name === "aplicarPropuesta") {
+      const id = String(input?.propuestaId ?? "").trim();
+      if (!id) return { content: "Dime qué propuesta aplicar (su id de la lista).", isError: true };
+      const r = await this.aplicarPropuesta(ctx, id);
+      return { content: r.reply, isError: !r.ok, didWrite: r.ok, actions: r.actions };
+    }
     // ---- COP 1 — herramientas de MONTAJE (módulo aparte, `setup-tools.ts`) ----
     // El gate de dueño se vuelve a comprobar ACÁ: el caller ya no ofrece las de escritura a
     // un viewer, pero una herramienta que escribe la configuración del negocio no puede
@@ -855,6 +1014,11 @@ CONTEXTO ACTUAL (ya lo sabes, no lo preguntes):
 - Saldo: ${ctx.saldo ?? "no aplica"}
 - Pantalla donde está: ${route ?? "panel"}
 ${ctx.lastChannelError ? `- Último error de canal: ${ctx.lastChannelError}` : ""}
+${
+  ctx.propuestas?.length
+    ? `- Propuestas abiertas que TÚ le hiciste (si dice que sí a una, aplícala con aplicarPropuesta y su id; si dice que no, no insistas):\n${ctx.propuestas.map((p) => `  · [${p.id}] ${p.titulo}: ${p.texto}`).join("\n")}`
+    : ""
+}
 
 REGLAS:
 - Nunca inventes precios de planes/packs: usa la herramienta ofrecerRecarga o verEstado.
@@ -964,6 +1128,7 @@ ${resumenDelHilo.trim()}`
       lastChannelError: null,
       citasPorConfirmar: 0,
       mode: assistantMode(0),
+      propuestas: [] as Array<{ id: string; kind: string; titulo: string; texto: string }>,
     };
   }
 

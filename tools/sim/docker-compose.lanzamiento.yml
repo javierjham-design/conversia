@@ -2,6 +2,8 @@
 #
 #   docker compose -f tools/sim/docker-compose.sim.yml -f tools/sim/docker-compose.lanzamiento.yml up -d --no-deps api worker
 #
+# (recrear el contenedor borra un dist copiado a mano: copiarlo después)
+#
 # FUNNEL_CAPI_ENABLED es el cortafuegos de ENTORNO de las conversiones a Meta (en el stack, apagado para que
 # ninguna otra carga mande eventos al mock). Va en LOS DOS: la api decide si encola (sin él no encola nada,
 # ni a la cola pendiente) y el worker si manda. La ola l2 lo exige en ambos y aborta sin él.
@@ -12,3 +14,6 @@ services:
   worker:
     environment:
       FUNNEL_CAPI_ENABLED: "true"
+      # L1: el intervalo propio de Convi proactivo usaría el reloj REAL y pisaría las 48 h simuladas de la
+      # ola l1, que lo enciende solo para su CLI (`docker exec -e CONVI_PROACTIVO=on …`).
+      CONVI_PROACTIVO: "off"

@@ -1,4 +1,7 @@
-import type { AssistantAction } from "./copilot-actions";
+import type { AssistantAction, EstadoDePropuesta } from "./copilot-actions";
+
+/** L1 — una propuesta de Convi en el chat: lo que muestra sus botones (o cómo terminó). */
+export type PropuestaEnElChat = { id: string; etiqueta: string; estado: EstadoDePropuesta };
 
 /** La tarjeta de un caso de soporte en el chat. */
 export type CasoDeSoporte = { codigo: string; estado: "abierto" | "respondido"; titulo?: string };
@@ -17,6 +20,8 @@ export function separarAcciones(actions: unknown): {
   botones: Extract<AssistantAction, { type: "button" }>[];
   confirmaciones: { id: string; texto: string }[];
   casos: CasoDeSoporte[];
+  /** L1 — las propuestas de Convi. A diferencia de las confirmaciones, SÍ vuelven al recargar. */
+  propuestas: PropuestaEnElChat[];
 } {
   const lista = Array.isArray(actions) ? (actions as AssistantAction[]).filter((a) => a && typeof a === "object" && typeof a.type === "string") : [];
   const casos: CasoDeSoporte[] = [];
@@ -32,5 +37,9 @@ export function separarAcciones(actions: unknown): {
       .filter((a): a is Extract<AssistantAction, { type: "confirm" }> => a.type === "confirm" && !!a.id)
       .map((a) => ({ id: a.id, texto: a.texto })),
     casos,
+    propuestas: lista
+      .filter((a): a is Extract<AssistantAction, { type: "propuesta" }> => a.type === "propuesta" && !!a.id)
+      .filter((a, i, arr) => arr.findIndex((b) => b.id === a.id) === i)
+      .map((a) => ({ id: a.id, etiqueta: a.etiqueta?.trim() || "Aplicar", estado: a.estado ?? "open" })),
   };
 }

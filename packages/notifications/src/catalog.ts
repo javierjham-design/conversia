@@ -395,6 +395,20 @@ export const NOTIF_EVENTS: NotifEventDef[] = [
     link: "/inicio?convi=1",
   },
   {
+    // L1 — Convi toma la iniciativa: el paso que falta, la lectura de las primeras conversaciones, la
+    // corrección de una respuesta mala, el resumen del lunes. El mensaje completo (con sus botones) queda
+    // en el hilo de Convi; esto es el aviso que lleva hasta ahí. Correo siempre (lo pidió el dueño).
+    key: "convi.propuesta",
+    title: "Convi: {titulo}",
+    body: "{texto}",
+    audience: ["owner"],
+    urgency: "info",
+    channels: ["in_app", "web_push", "email"],
+    defaultChannels: ["in_app", "web_push", "email"],
+    lockedChannels: ["in_app"],
+    link: "/inicio?convi=1",
+  },
+  {
     key: "subscription.renewal_soon",
     title: "Tu plan se renueva pronto",
     body:

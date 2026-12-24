@@ -15,7 +15,7 @@ import { prepararAdjunto, puedeGrabar } from "@/lib/adjuntos-navegador";
 import { abrirSoporteHumano, contactoDeSoporte } from "@/lib/assistant";
 import { respuestaDeConviCaido } from "@/lib/soporte-humano";
 import { COPILOT_ACTION_CSS, celebrar, renderMarkdown, resaltar, type AssistantAction } from "@/lib/copilot-actions";
-import { separarAcciones, type CasoDeSoporte } from "@/lib/convi-acciones";
+import { separarAcciones, type CasoDeSoporte, type PropuestaEnElChat } from "@/lib/convi-acciones";
 import { ConviAvatar } from "@/components/ConviAvatar";
 import {
   CONVI_NAME,
@@ -45,6 +45,8 @@ type Msg = {
   confirmaciones?: { id: string; texto: string }[];
   /** M2 — los casos de soporte de este mensaje: el código, a la vista aunque el texto no lo diga. */
   casos?: CasoDeSoporte[];
+  /** L1 — propuestas que Convi hizo por iniciativa propia (Aplicar / Después / No me interesa). */
+  propuestas?: PropuestaEnElChat[];
   /** Lo que el dueño le mostró en ese turno (para que su mensaje no se vea vacío). */
   adjuntos?: { tipo: TipoAdjunto; nombre: string }[];
   /** B3 — se está enviando (aparece al instante, antes de que el servidor conteste). */
@@ -118,6 +120,9 @@ function mensajeDelHistorial(m: { role: string; content: string; actions?: unkno
     content: m.content,
     actions: partes.botones.length ? partes.botones : undefined,
     casos: partes.casos.length ? partes.casos : undefined,
+    // L1 — las propuestas SÍ vuelven: Convi las escribió sin que el dueño estuviera mirando, y el
+    // servidor las trae con su estado de ahora (aplicada, pospuesta, vencida).
+    propuestas: partes.propuestas.length ? partes.propuestas : undefined,
   };
 }
 
@@ -381,7 +386,7 @@ export function SupportWidget() {
       setFallaHistorial(r.guardado === false ? "guardar" : null);
       setMsgs((m) => [
         ...m.map((x) => (x.id === idLocal ? { ...x, pendiente: false } : x)),
-        { role: "assistant", content: reply, actions: partes.botones, confirmaciones: partes.confirmaciones, casos: partes.casos },
+        { role: "assistant", content: reply, actions: partes.botones, confirmaciones: partes.confirmaciones, casos: partes.casos, propuestas: partes.propuestas },
       ]);
       ejecutarAcciones(partes.ejecutar);
     } catch (e) {
@@ -528,6 +533,39 @@ export function SupportWidget() {
         ejecutarAcciones(partes.ejecutar);
       } catch {
         setMsgs((m) => [...m, { role: "assistant", content: "No pude completarlo. Puedes intentarlo desde Cobros o pedirmelo de nuevo." }]);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [ejecutarAcciones],
+  );
+
+  /**
+   * L1 — el dueño responde una PROPUESTA de Convi. Viaja solo el id (la acción está guardada en el
+   * servidor). «Aplicar» puede no quedar hecho (p. ej. la prueba todavía no respondió): entonces la
+   * propuesta vuelve a quedar abierta y el dueño puede intentarlo de nuevo.
+   */
+  const responderPropuesta = useCallback(
+    async (id: string, que: "aplicar" | "despues" | "descartar") => {
+      const marcar = (estado: PropuestaEnElChat["estado"]) =>
+        setMsgs((m) => m.map((x) => (x.propuestas?.some((p) => p.id === id) ? { ...x, propuestas: x.propuestas.map((p) => (p.id === id ? { ...p, estado } : p)) } : x)));
+      setBusy(true);
+      try {
+        if (que === "aplicar") {
+          marcar("applied");
+          const r = await api<{ ok: boolean; reply: string; actions?: AssistantAction[] }>(`/assistant/propuestas/${encodeURIComponent(id)}/aplicar`, { method: "POST" });
+          if (!r.ok) marcar("open");
+          const partes = separarAcciones(r.actions);
+          setMsgs((m) => [...m, { role: "assistant", content: r.reply, actions: partes.botones, casos: partes.casos, confirmaciones: partes.confirmaciones, propuestas: partes.propuestas }]);
+          ejecutarAcciones(partes.ejecutar);
+        } else {
+          const r = await api<{ ok: boolean; reply: string }>(`/assistant/propuestas/${encodeURIComponent(id)}/${que}`, { method: "POST" });
+          if (r.ok) marcar(que === "despues" ? "later" : "dismissed");
+          setMsgs((m) => [...m, { role: "assistant", content: r.reply }]);
+        }
+      } catch {
+        marcar("open");
+        setMsgs((m) => [...m, { role: "assistant", content: "No pude hacerlo ahora mismo. Inténtalo de nuevo en un momento." }]);
       } finally {
         setBusy(false);
       }
@@ -1084,6 +1122,30 @@ export function SupportWidget() {
                           Cancelar
                         </button>
                       </div>
+                    </div>
+                  ))}
+                  {/* L1 — PROPUESTA de Convi: se aplica con el «sí» del dueño, nunca sola. */}
+                  {(m.propuestas ?? []).map((p) => (
+                    <div key={p.id} data-testid="convi-propuesta" data-estado={p.estado} style={{ marginTop: 7, display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                      {p.estado === "open" || p.estado === "later" ? (
+                        <>
+                          <button onClick={() => void responderPropuesta(p.id, "aplicar")} disabled={busy} className="btn-accent" data-testid="convi-propuesta-aplicar" style={{ border: "none", cursor: "pointer", fontSize: 12.5, padding: "6px 13px" }}>
+                            {p.etiqueta}
+                          </button>
+                          {p.estado === "open" ? (
+                            <button onClick={() => void responderPropuesta(p.id, "despues")} disabled={busy} data-testid="convi-propuesta-despues" style={{ border: "1px solid var(--line)", background: "transparent", color: "var(--ink-dim)", borderRadius: 999, cursor: "pointer", fontSize: 12, padding: "5px 11px" }}>
+                              Después
+                            </button>
+                          ) : null}
+                          <button onClick={() => void responderPropuesta(p.id, "descartar")} disabled={busy} data-testid="convi-propuesta-descartar" style={{ border: "none", background: "transparent", color: "var(--ink-dim)", cursor: "pointer", fontSize: 12, padding: "5px 6px", textDecoration: "underline" }}>
+                            No me interesa
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-dim" style={{ fontSize: 11.5 }}>
+                          {p.estado === "applied" ? "✓ Aplicada" : p.estado === "dismissed" ? "No te lo vuelvo a proponer por 30 días." : "Esta propuesta ya venció."}
+                        </span>
+                      )}
                     </div>
                   ))}
                   {/* M2 — la TARJETA del caso: el código a la vista aunque el texto no lo diga, y

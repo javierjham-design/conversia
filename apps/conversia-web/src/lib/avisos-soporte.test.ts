@@ -81,8 +81,8 @@ describe("M2/M6 — lo que trae un mensaje de Convi no se pierde", () => {
   });
 
   it("basura no revienta", () => {
-    expect(separarAcciones(undefined)).toEqual({ ejecutar: [], botones: [], confirmaciones: [], casos: [] });
-    expect(separarAcciones([null, 3, "x"])).toEqual({ ejecutar: [], botones: [], confirmaciones: [], casos: [] });
+    expect(separarAcciones(undefined)).toEqual({ ejecutar: [], botones: [], confirmaciones: [], casos: [], propuestas: [] });
+    expect(separarAcciones([null, 3, "x"])).toEqual({ ejecutar: [], botones: [], confirmaciones: [], casos: [], propuestas: [] });
   });
 });
 

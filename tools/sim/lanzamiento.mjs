@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * PRUEBAS DE CARGA DE LOS AJUSTES DE LANZAMIENTO (dic-2026, `docs/CHECKLIST_LANZAMIENTO_2026-12.md`):
+ * PRUEBAS DE CARGA DE LOS AJUSTES DE LANZAMIENTO (dic-2026, L1–L7):
  * una «ola» por etapa con carga (L1 Convi proactivo, L2 atribución, L3 antiabuso del generador, L4
  * tope diario de IA). Mismo estilo que `vigilante.mjs`: `CHECK(cond, severidad, id, detalle, esperado)`.
  *
@@ -565,7 +565,240 @@ async function l2() {
 const DATASET_L2 = "DS-L2-SIM";
 
 // ═════════════════════════ ejecución ═════════════════════════
-const OLAS = { l3, l4, l2 };
+// ───────────────────────── L1 — Convi toma la iniciativa ─────────────────────────
+
+/**
+ * L1 — 45 tenants en 9 estados de montaje durante 48 h SIMULADAS (domingo 12:00 → martes 12:00, hora de
+ * Chile), con el reloj de la pasada inyectado (`convi-proactivo-cli.js --ahora … --hasta …`, una pasada
+ * cada 15 min). El quinto de cada grupo vive en Bogotá (UTC-5): su silencio de 22 a 08 cae a otra hora.
+ * Entre los dos tramos, el dueño actúa por la API: aplica la lectura de sus conversaciones, pospone una
+ * corrección y descarta otra.
+ *
+ * Cada tenant tiene que recibir EXACTAMENTE las propuestas que su estado dicta, ninguna de noche (en SU
+ * hora), ninguna duplicada, nunca más de 2 abiertas en ningún momento, y aplicar una deja el asistente en
+ * BORRADOR con el paso siguiente (publicar) listo. Necesita el worker con `CONVI_PROACTIVO=off` (el
+ * intervalo propio del worker usaría el reloj real; ver tools/sim/docker-compose.lanzamiento.yml): la ola
+ * lo enciende solo para su CLI.
+ */
+async function l1() {
+  console.log("\n== L1 — Convi proactivo: 45 tenants, 48 h simuladas ==");
+  if (!psqlNum(`SELECT count(*) FROM information_schema.tables WHERE table_name = 'convi_nudges';`)) {
+    throw new Error("falta la tabla convi_nudges: aplica la migración 20261221090000_convi_proactivo y sql/setup.sql en el stack");
+  }
+  try {
+    execFileSync("docker", ["exec", WORKER, "test", "-f", "/app/apps/worker/dist/convi-proactivo-cli.js"]);
+  } catch {
+    throw new Error("el worker del stack no tiene convi-proactivo-cli.js: copia su dist");
+  }
+  if (execFileSync("docker", ["exec", WORKER, "sh", "-c", "echo ${CONVI_PROACTIVO:-}"], { encoding: "utf8" }).trim() !== "off") {
+    throw new Error("el worker del stack tiene encendido Convi proactivo con el reloj real: recréalo con docker-compose.lanzamiento.yml (CONVI_PROACTIVO=off) y vuelve a copiar su dist");
+  }
+  await detectarOrigen();
+
+  const H = 3_600_000;
+  const T0 = new Date(process.env.L1_T0 ?? "2026-12-20T15:00:00Z"); // domingo 12:00 en Santiago
+  const t = (horas) => new Date(T0.getTime() + horas * H).toISOString();
+  // `todo_junto`: tres avisos a la vez (cliente esperando, tope de IA y créditos) → salen las DOS de más
+  // prioridad y la tercera no: es el caso que pone a prueba el tope de 2 abiertas.
+  const GRUPOS = ["sin_canal", "sin_publicar", "sin_prueba", "lectura", "respuesta", "sin_responder", "creditos", "tope", "todo_junto"];
+  const stamp = Date.now().toString(36);
+  const nid = (p) => `${p}l1${randomBytes(8).toString("hex")}`;
+
+  // 1) Los tenants, por la API (dueño, roles y asistente como los de verdad).
+  const tenants = [];
+  for (const grupo of GRUPOS) {
+    for (let i = 1; i <= 5; i++) {
+      limpiarRateLimits();
+      const et = `l1-${grupo.replace(/_/g, "")}-${i}-${stamp}`;
+      const r = await http("POST", "/auth/register", { body: datosDeRegistro(et) });
+      if (r.status >= 300 || !r.data?.organizationId) throw new Error(`registro ${et}: HTTP ${r.status} ${JSON.stringify(r.data).slice(0, 160)}`);
+      const orgId = r.data.organizationId;
+      tenants.push({
+        grupo,
+        i,
+        orgId,
+        token: r.data.token,
+        agentId: psql(`SELECT id FROM agents WHERE organization_id=${sqlStr(orgId)} AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 1;`),
+        ownerId: psql(`SELECT user_id FROM organization_users WHERE organization_id=${sqlStr(orgId)} ORDER BY created_at ASC LIMIT 1;`),
+        tz: i === 5 ? "America/Bogota" : "America/Santiago",
+      });
+    }
+  }
+  const ids = tenants.map((x) => x.orgId);
+
+  // 2) Su estado, con fechas relativas al reloj simulado.
+  const sql = [];
+  const msg = (orgId, conv, direction, body, at, agentId) =>
+    `INSERT INTO messages (id, organization_id, conversation_id, direction, author_type, body, status, created_at${agentId ? ", agent_id" : ""}) VALUES (${sqlStr(nid("ms"))}, ${sqlStr(orgId)}, ${sqlStr(conv)}, '${direction}', '${direction === "INBOUND" ? "CONTACT" : "AGENT"}', ${sqlStr(body)}, '${direction === "INBOUND" ? "DELIVERED" : "SENT"}', ${sqlStr(at)}${agentId ? `, ${sqlStr(agentId)}` : ""});`;
+  const conversacion = (x, nombre, apellido, mensajes, { ia = true } = {}) => {
+    const c = nid("cv");
+    const k = nid("ct");
+    const ultimo = mensajes[mensajes.length - 1][2];
+    sql.push(`INSERT INTO contacts (id, organization_id, first_name, last_name, phone, created_at, updated_at) VALUES (${sqlStr(k)}, ${sqlStr(x.orgId)}, ${sqlStr(nombre)}, ${sqlStr(apellido)}, ${sqlStr(`+5699${randomBytes(3).readUIntBE(0, 3) % 10_000_000}`)}, ${sqlStr(t(-48))}, now());`);
+    sql.push(`INSERT INTO conversations (id, organization_id, contact_id, channel_connection_id, ai_enabled, active_agent_id, last_message_at, created_at, updated_at) VALUES (${sqlStr(c)}, ${sqlStr(x.orgId)}, ${sqlStr(k)}, ${sqlStr(x.canalId)}, ${ia}, ${sqlStr(x.agentId)}, ${sqlStr(ultimo)}, ${sqlStr(mensajes[0][2])}, now());`);
+    for (const [dir, body, at] of mensajes) sql.push(msg(x.orgId, c, dir, body, at, dir === "OUTBOUND" ? x.agentId : null));
+    return c;
+  };
+  const aviso = (x, type, title, at, meta = {}) =>
+    sql.push(`INSERT INTO notifications (id, organization_id, user_id, type, title, meta, created_at) VALUES (${sqlStr(nid("nt"))}, ${sqlStr(x.orgId)}, ${sqlStr(x.ownerId)}, ${sqlStr(type)}, ${sqlStr(title)}, ${sqlStr(JSON.stringify(meta))}::jsonb, ${sqlStr(at)});`);
+  const juicio = (x, conv, texto, at, score, sugerencia) => {
+    const m = nid("ms");
+    sql.push(`INSERT INTO messages (id, organization_id, conversation_id, direction, author_type, body, status, created_at, agent_id) VALUES (${sqlStr(m)}, ${sqlStr(x.orgId)}, ${sqlStr(conv)}, 'OUTBOUND', 'AGENT', ${sqlStr(texto)}, 'SENT', ${sqlStr(at)}, ${sqlStr(x.agentId)});`);
+    sql.push(`INSERT INTO bot_quality_reviews (id, organization_id, conversation_id, message_id, agent_id, score, flags, motivo, sugerencia, judge_model, created_at) VALUES (${sqlStr(nid("bq"))}, ${sqlStr(x.orgId)}, ${sqlStr(conv)}, ${sqlStr(m)}, ${sqlStr(x.agentId)}, ${score}, ARRAY['precio_inventado'], 'Dio un precio que no está en la lista de servicios.', ${sqlStr(sugerencia)}, 'sim', ${sqlStr(at)});`);
+  };
+  const charlaNormal = (x) => conversacion(x, "Pedro", "Soto", [["INBOUND", "¿Atienden el sábado?", t(-24)], ["OUTBOUND", "Sí, el sábado atendemos de 10 a 14.", t(-23.9)]]);
+
+  for (const x of tenants) {
+    sql.push(`UPDATE organizations SET timezone=${sqlStr(x.tz)}, settings = jsonb_set(coalesce(settings, '{}'::jsonb), '{validUntil}', '"2027-12-31T00:00:00.000Z"'::jsonb) WHERE id=${sqlStr(x.orgId)};`);
+    sql.push(`DELETE FROM conversation_credit_lots WHERE organization_id=${sqlStr(x.orgId)};`);
+    sql.push(`UPDATE agents SET created_at=${sqlStr(t(x.grupo === "sin_canal" ? -1 : x.grupo === "sin_publicar" ? -48 : -72))} WHERE organization_id=${sqlStr(x.orgId)};`);
+    if (x.grupo === "sin_canal") continue;
+    x.canalId = nid("ch");
+    sql.push(`INSERT INTO channel_connections (id, organization_id, type, name, status, default_agent_id, created_at, updated_at) VALUES (${sqlStr(x.canalId)}, ${sqlStr(x.orgId)}, 'WHATSAPP_CLOUD', 'WhatsApp L1', 'active', ${sqlStr(x.agentId)}, ${sqlStr(t(x.grupo === "sin_publicar" ? -20 : -30))}, now());`);
+    if (x.grupo === "sin_publicar") continue;
+    sql.push(`UPDATE agent_versions SET status='PUBLISHED', published_at=${sqlStr(t(-26))} WHERE id=(SELECT id FROM agent_versions WHERE agent_id=${sqlStr(x.agentId)} ORDER BY version ASC LIMIT 1);`);
+    sql.push(`UPDATE agents SET active=true, current_version_id=(SELECT id FROM agent_versions WHERE agent_id=${sqlStr(x.agentId)} AND status='PUBLISHED' LIMIT 1) WHERE id=${sqlStr(x.agentId)};`);
+    if (x.grupo === "lectura") {
+      conversacion(x, "Ana", "Rojas", [["INBOUND", "¿Tienen estacionamiento?", t(-30)], ["OUTBOUND", "No tengo esa información, lo consulto con el equipo.", t(-29.9)]]);
+      conversacion(x, "Luis", "Mena", [["INBOUND", "hola, hay estacionamiento cerca?", t(-28)], ["OUTBOUND", "No sé, te comunico con alguien del equipo.", t(-27.9)]]);
+      conversacion(x, "Rosa", "Vidal", [["INBOUND", "¿El estacionamiento es gratis?", t(-26)], ["OUTBOUND", "No cuento con ese dato, lo consulto.", t(-25.9)]]);
+    }
+    if (x.grupo === "respuesta") {
+      const c = charlaNormal(x);
+      charlaNormal(x);
+      // 22:00 en Santiago (silencio: espera a las 08:00); 20:00 en Bogotá (sale al tiro).
+      juicio(x, c, "La limpieza sale $50.000.", t(10), 30, "Da solo los precios de la lista de servicios; si uno no está, dilo y ofrece consultarlo.");
+      // La segunda, el lunes 21:00 en Santiago: solo la recibe el que dijo «Después».
+      juicio(x, c, "El blanqueamiento sale $90.000.", t(33), 25, "No des precios que no estén en tu lista de servicios.");
+    }
+    if (x.grupo === "sin_responder") {
+      x.convEsperando = conversacion(x, "Ana", "Pérez", [["INBOUND", "Hola, ¿tienen hora para mañana?", t(3)]], { ia: false });
+      aviso(x, "conversation.unanswered", "Un cliente espera respuesta", t(3 + 5 / 60), { conversationId: x.convEsperando, link: null });
+    }
+    if (x.grupo === "creditos") {
+      charlaNormal(x);
+      sql.push(`INSERT INTO conversation_credit_lots (id, organization_id, source, amount, remaining, created_at) VALUES (${sqlStr(nid("lt"))}, ${sqlStr(x.orgId)}, 'bonus', 120, 120, ${sqlStr(t(-48))});`);
+      // En Bogotá, a la medianoche (silencio): Convi lo acompaña a las 08:00.
+      aviso(x, "credits.low", "Te quedan pocos créditos", t(x.tz === "America/Bogota" ? 14 : 5));
+    }
+    if (x.grupo === "tope") {
+      charlaNormal(x);
+      aviso(x, "ai.budget_warning", "Tu asistente va en el 80 % de su tope diario de IA", t(6));
+      aviso(x, "ai.budget_reached", "Tu asistente llegó a su tope diario de IA", t(8));
+    }
+    if (x.grupo === "todo_junto") {
+      const c = conversacion(x, "Marta", "Lagos", [["INBOUND", "¿Me pueden responder, por favor?", t(3)]], { ia: false });
+      sql.push(`INSERT INTO conversation_credit_lots (id, organization_id, source, amount, remaining, created_at) VALUES (${sqlStr(nid("lt"))}, ${sqlStr(x.orgId)}, 'bonus', 80, 80, ${sqlStr(t(-48))});`);
+      aviso(x, "conversation.unanswered", "Un cliente espera respuesta", t(3 + 5 / 60), { conversationId: c, link: null });
+      aviso(x, "ai.budget_warning", "Tu asistente va en el 85 % de su tope diario de IA", t(3 + 5 / 60));
+      aviso(x, "credits.low", "Te quedan pocos créditos", t(3 + 5 / 60));
+    }
+  }
+  psql(sql.join("\n"));
+
+  // 3) Las 48 h, en dos tramos, con el dueño actuando en medio.
+  const correr = (desde, hasta) =>
+    new Promise((ok, mal) =>
+      execFile(
+        "docker",
+        ["exec", "-e", "CONVI_PROACTIVO=on", "-e", "CONVI_PROACTIVO_IA=heuristico", WORKER, "node", "/app/apps/worker/dist/convi-proactivo-cli.js", `--ahora=${desde}`, `--hasta=${hasta}`, "--paso-min=15", `--orgs=${ids.join(",")}`],
+        { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 30 * 60_000 },
+        (e, out, err) => (e ? mal(new Error(`${e.message} ${String(err).slice(0, 300)}`)) : ok(JSON.parse(String(out).split("\n").find((l) => l.startsWith("CONVI:"))?.slice(6) ?? "null"))),
+      ),
+    );
+  const tramo1 = await correr(t(0), t(21));
+  const propuestaDe = (x, kind) => psql(`SELECT id FROM convi_nudges WHERE organization_id=${sqlStr(x.orgId)} AND kind=${sqlStr(kind)} ORDER BY created_at ASC LIMIT 1;`);
+  const aplicadas = [];
+  for (const x of tenants.filter((y) => y.grupo === "lectura")) {
+    const id = propuestaDe(x, "primeras_conversaciones");
+    aplicadas.push({ x, r: id ? await http("POST", `/assistant/propuestas/${id}/aplicar`, { token: x.token }) : { status: 0, data: "sin propuesta" } });
+  }
+  const resp = tenants.filter((y) => y.grupo === "respuesta");
+  const despues = await http("POST", `/assistant/propuestas/${propuestaDe(resp[0], "respuesta_deficiente")}/despues`, { token: resp[0].token });
+  const descarta = await http("POST", `/assistant/propuestas/${propuestaDe(resp[1], "respuesta_deficiente")}/descartar`, { token: resp[1].token });
+  const tramo2 = await correr(t(21.25), t(48));
+  medidas.l1 = { tramo1, tramo2 };
+
+  // 4) Lo que tenía que pasar.
+  const filas = psqlFilas(
+    `SELECT organization_id, kind, status, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), coalesce(message_id, ''), payload::text FROM convi_nudges WHERE organization_id IN ${sqlIn(ids)} ORDER BY created_at;`,
+  ).map(([org, kind, status, creada, messageId, payload]) => ({ org, kind, status, creada, messageId, payload: JSON.parse(payload) }));
+  const esperado = (x) =>
+    ({
+      sin_canal: { montaje_incompleto: 1 },
+      sin_publicar: { montaje_incompleto: 1 },
+      sin_prueba: { sin_prueba_real: 1 },
+      lectura: { primeras_conversaciones: 2, resumen_semanal: 1 }, // la lectura + «publicar el ajuste» tras aplicarla
+      respuesta: { respuesta_deficiente: x.i === 1 ? 2 : 1, resumen_semanal: 1 },
+      sin_responder: { sin_responder: 1, resumen_semanal: 1 },
+      creditos: { creditos: 1, resumen_semanal: 1 },
+      tope: { tope_ia: 1, resumen_semanal: 1 },
+      // Créditos (prioridad 4) no sale: las dos abiertas ocupan el cupo mientras dura su aviso (12 h).
+      todo_junto: { sin_responder: 1, tope_ia: 1, resumen_semanal: 1 },
+    })[x.grupo];
+  const mal = [];
+  for (const x of tenants) {
+    const tiene = {};
+    for (const f of filas.filter((f) => f.org === x.orgId)) tiene[f.kind] = (tiene[f.kind] ?? 0) + 1;
+    const quiere = esperado(x);
+    if (JSON.stringify(Object.entries(tiene).sort()) !== JSON.stringify(Object.entries(quiere).sort())) mal.push(`${x.grupo}#${x.i}: ${JSON.stringify(tiene)} ≠ ${JSON.stringify(quiere)}`);
+  }
+  CHECK(mal.length === 0, "CRITICO", "l1-cada-uno-lo-suyo", mal.length ? mal.slice(0, 6).join(" · ") : `${tenants.length}/${tenants.length} tenants con exactamente sus propuestas (${filas.length} en total)`, "cada tenant, las propuestas que su estado dicta");
+
+  const tzDe = new Map(tenants.map((x) => [x.orgId, x.tz]));
+  const horaLocal = (iso, tz) => Number(new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "2-digit", hourCycle: "h23" }).format(new Date(iso)));
+  const deNoche = filas.filter((f) => {
+    const h = horaLocal(f.creada, tzDe.get(f.org));
+    return h >= 22 || h < 8;
+  });
+  CHECK(deNoche.length === 0, "CRITICO", "l1-ninguna-de-noche", deNoche.length ? deNoche.slice(0, 3).map((f) => `${f.kind} ${f.creada} (${tzDe.get(f.org)})`).join(" · ") : `0 de ${filas.length} entre las 22:00 y las 08:00 de su tenant`, "0");
+  const maxAbiertas = Math.max(tramo1?.maxAbiertasPorTenant ?? 99, tramo2?.maxAbiertasPorTenant ?? 99);
+  // Exactamente 2: con `todo_junto` el cupo se llena; si el máximo fuera 1, el tope no se habría probado.
+  CHECK(maxAbiertas === 2, "CRITICO", "l1-nunca-mas-de-2-abiertas", `máximo ${maxAbiertas} abiertas en un tenant, medido tras cada una de las ${(tramo1?.pasadas ?? 0) + (tramo2?.pasadas ?? 0)} pasadas`, "2 (se llena, nunca 3)");
+  CHECK(!tramo1?.errores && !tramo2?.errores, "ALTO", "l1-sin-errores", `${(tramo1?.errores ?? "?")} + ${(tramo2?.errores ?? "?")} errores · pasada más lenta ${Math.max(tramo1?.msMax ?? 0, tramo2?.msMax ?? 0)} ms con ${tenants.length} tenants`, "0");
+
+  // Cada propuesta del worker está en el hilo del dueño, como mensaje de Convi con su botón.
+  const delWorker = filas.filter((f) => !f.payload?.texto?.startsWith("El ajuste quedó en borrador"));
+  const enElHilo = psqlNum(
+    `SELECT count(*) FROM convi_nudges n JOIN assistant_messages m ON m.id = n.message_id JOIN assistant_threads h ON h.id = m.thread_id WHERE n.organization_id IN ${sqlIn(ids)} AND m.role = 'assistant' AND h.user_id = n.user_id AND (n.status = 'informed' OR m.actions::text LIKE '%"propuesta"%');`,
+  );
+  CHECK(enElHilo === delWorker.length, "ALTO", "l1-en-el-hilo-de-convi", `${enElHilo}/${delWorker.length} propuestas como mensaje de Convi en el hilo del dueño (las abiertas, con su botón)`, `${delWorker.length}`);
+
+  // Aplicar la lectura: borrador con el ajuste, la publicada intacta, y «publicar» listo con un botón.
+  const okAplicar = aplicadas.filter(({ x, r }) => {
+    if (r.status >= 300 || r.data?.ok !== true) return false;
+    const borrador = psql(`SELECT system_prompt FROM agent_versions WHERE agent_id=${sqlStr(x.agentId)} AND status='DRAFT' ORDER BY version DESC LIMIT 1;`);
+    const publicada = psql(`SELECT system_prompt FROM agent_versions WHERE agent_id=${sqlStr(x.agentId)} AND status='PUBLISHED' LIMIT 1;`);
+    const seguimiento = psql(`SELECT payload->'accion'->>'accion' FROM convi_nudges WHERE organization_id=${sqlStr(x.orgId)} AND dedupe_key LIKE 'primeras_conversaciones:%:publicar' AND status='open';`);
+    return borrador.includes("estacionamiento") && !publicada.includes("estacionamiento") && seguimiento === "publicar";
+  }).length;
+  CHECK(okAplicar === aplicadas.length && aplicadas.length === 5, "CRITICO", "l1-aplicar-deja-borrador-listo", `${okAplicar}/${aplicadas.length}: «Aplicar» dejó el ajuste en BORRADOR, la publicada intacta y «Probar y publicar» listo${aplicadas.find((a) => a.r.status >= 300) ? ` · ${JSON.stringify(aplicadas.find((a) => a.r.status >= 300).r.data).slice(0, 120)}` : ""}`, "5/5");
+
+  // La respuesta mala de las 22:00 espera a las 08:00 (Santiago); en Bogotá eran las 20:00 y salió al tiro.
+  const primera = (x, kind) => filas.find((f) => f.org === x.orgId && f.kind === kind);
+  const santiagoResp = resp.filter((x) => x.tz === "America/Santiago");
+  const alAlba = santiagoResp.filter((x) => primera(x, "respuesta_deficiente")?.creada === t(20).replace(".000", "")).length;
+  const bogotaResp = resp.find((x) => x.tz === "America/Bogota");
+  CHECK(alAlba === santiagoResp.length && primera(bogotaResp, "respuesta_deficiente")?.creada === t(10).replace(".000", ""), "ALTO", "l1-de-noche-espera-la-manana", `${alAlba}/${santiagoResp.length} en Santiago a las 08:00 del lunes; Bogotá: ${primera(bogotaResp, "respuesta_deficiente")?.creada}`, `${santiagoResp.length} a las ${t(20)} y Bogotá a las ${t(10)}`);
+  CHECK(despues.data?.ok === true && descarta.data?.ok === true, "ALTO", "l1-despues-vuelve-no-me-interesa-calla", `«Después» → ${(filas.filter((f) => f.org === resp[0].orgId && f.kind === "respuesta_deficiente")).length} correcciones (vuelve con la nueva) · «No me interesa» → ${(filas.filter((f) => f.org === resp[1].orgId && f.kind === "respuesta_deficiente")).length} (calla 30 días)`, "2 y 1");
+
+  // El cliente esperando: el diagnóstico decide la acción (IA pausada → retomarla), con su nombre.
+  const esperando = tenants.filter((x) => x.grupo === "sin_responder").map((x) => primera(x, "sin_responder"));
+  CHECK(esperando.every((f) => f?.payload?.accion?.tool === "retomarBotEnConversacion" && f.payload.texto.includes("Ana Pérez")), "ALTO", "l1-sin-responder-con-diagnostico", esperando.map((f) => f?.payload?.accion?.tool ?? f?.payload?.accion?.accion ?? "—").join(", "), "retomarBotEnConversacion ×5, con el nombre de la clienta");
+
+  // Créditos: el saldo, sin «≈ N respuestas»; Bogotá (aviso a medianoche) a las 08:00 de Bogotá.
+  const creditos = tenants.filter((x) => x.grupo === "creditos").map((x) => ({ x, f: primera(x, "creditos") }));
+  const bogotaCred = creditos.find(({ x }) => x.tz === "America/Bogota")?.f;
+  CHECK(creditos.every(({ f }) => f?.payload?.texto?.includes("Te quedan 120 créditos") && !/≈|respuestas/.test(f.payload.texto)) && bogotaCred && horaLocal(bogotaCred.creada, "America/Bogota") === 8, "ALTO", "l1-creditos-con-saldo-y-de-dia", `${creditos.filter(({ f }) => f?.payload?.texto?.includes("Te quedan 120 créditos")).length}/5 con el saldo · Bogotá a las ${bogotaCred ? horaLocal(bogotaCred.creada, "America/Bogota") : "—"}:00`, "5/5 y Bogotá a las 8:00");
+
+  // El aviso sale por la cola de siempre (la campana del panel al menos).
+  const avisos = async () => psqlNum(`SELECT count(*) FROM notifications WHERE organization_id IN ${sqlIn(ids)} AND type = 'convi.propuesta';`);
+  const t0 = Date.now();
+  while ((await avisos()) < delWorker.length && Date.now() - t0 < 60_000) await sleep(2000);
+  CHECK((await avisos()) >= delWorker.length, "ALTO", "l1-aviso-por-la-cola", `${await avisos()} avisos «convi.propuesta» para ${delWorker.length} propuestas`, `≥ ${delWorker.length}`);
+}
+
+const OLAS = { l3, l4, l2, l1 };
 const pedido = process.argv[2] ?? "all";
 const aCorrer = pedido === "all" ? Object.keys(OLAS) : pedido.split(",");
 for (const o of aCorrer) if (!OLAS[o]) {

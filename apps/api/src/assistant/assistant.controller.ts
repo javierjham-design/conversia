@@ -157,6 +157,54 @@ export class AssistantController {
     return { ok: out.ok, reply: out.reply, actions: out.actions, threadId: hilo.id };
   }
 
+  // ─────────────────────────── L1 — propuestas de Convi ───────────────────────────
+
+  /**
+   * «Aplicar» en una propuesta que Convi hizo por iniciativa propia. Recibe SOLO el id: la acción está
+   * guardada en el servidor desde que se escribió la propuesta (lo que se ejecuta es lo que el dueño leyó).
+   * Lo aplicado queda en el hilo, como una confirmación.
+   */
+  @Post("propuestas/:id/aplicar")
+  async aplicarPropuesta(@Param("id") id: string) {
+    const ctx = requireContext();
+    await this.assertConversia(ctx.organizationId);
+    const p = z.string().min(8).max(64).safeParse(id);
+    if (!p.success) throw new BadRequestException("Propuesta inválida");
+    const rl = await this.rateLimit.custom(`rl:assistant:propuesta:${ctx.userId ?? "anon"}`, 30, 300);
+    if (!rl.allowed) throw new HttpException("Vas muy rápido. Espera unos segundos.", HttpStatus.TOO_MANY_REQUESTS);
+    const out = await this.assistant.aplicarPropuesta({ organizationId: ctx.organizationId, userId: ctx.userId, role: ctx.roleCode }, p.data);
+    const hilo = await this.hilos.hiloParaEscribir(ctx.organizationId, ctx.userId ?? "");
+    await this.hilos.guardarTurno({
+      organizationId: ctx.organizationId,
+      threadId: hilo.id,
+      userMessage: `(Aplicar) ${out.titulo ?? "propuesta de Convi"}`,
+      reply: out.reply,
+      actions: out.actions,
+      toolDigest: `propuesta ${out.kind ?? ""} ${out.ok ? "aplicada" : "no aplicada"}`.trim(),
+    });
+    return { ok: out.ok, reply: out.reply, actions: out.actions, threadId: hilo.id };
+  }
+
+  /** «Después»: deja de ocupar cupo; el mismo tipo puede volver pasado su enfriamiento. */
+  @Post("propuestas/:id/despues")
+  async posponerPropuesta(@Param("id") id: string) {
+    const ctx = requireContext();
+    await this.assertConversia(ctx.organizationId);
+    const p = z.string().min(8).max(64).safeParse(id);
+    if (!p.success) throw new BadRequestException("Propuesta inválida");
+    return this.assistant.posponerPropuesta({ organizationId: ctx.organizationId, userId: ctx.userId, role: ctx.roleCode }, p.data);
+  }
+
+  /** «No me interesa»: calla ese tipo de propuesta 30 días. */
+  @Post("propuestas/:id/descartar")
+  async descartarPropuesta(@Param("id") id: string) {
+    const ctx = requireContext();
+    await this.assertConversia(ctx.organizationId);
+    const p = z.string().min(8).max(64).safeParse(id);
+    if (!p.success) throw new BadRequestException("Propuesta inválida");
+    return this.assistant.descartarPropuesta({ organizationId: ctx.organizationId, userId: ctx.userId, role: ctx.roleCode }, p.data);
+  }
+
   @Get("threads")
   async threads(@Query("cursor") cursor?: string, @Query("limit") limit?: string, @Query("mine") mine?: string) {
     const ctx = requireContext();
