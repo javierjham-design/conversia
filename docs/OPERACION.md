@@ -203,9 +203,10 @@ mergear), y re-aplicando `sql/setup.sql` cuando la tabla nueva lleva `organizati
 
 ## 9. Convi toma la iniciativa (L1, dic-2026)
 
-Cada 15 min el worker (`apps/worker/src/convi-proactivo.ts`) revisa los tenants de Conversia y le propone
-al dueño lo que su cuenta necesita, como mensaje de Convi en su hilo, con «Aplicar», «Después» y «No me
-interesa». El aviso sale por la cola de siempre (evento `convi.propuesta`: campana, push y correo).
+Cada 15 min el worker (`apps/worker/src/convi-proactivo.ts`) revisa los tenants de Conversia (no la org de la
+plataforma, slug `conversia`, ni el proveedor del montaje asistido) y le propone al dueño lo que su cuenta
+necesita, como mensaje de Convi en su hilo, con «Aplicar», «Después» y «No me interesa». El aviso sale
+por la cola de siempre (evento `convi.propuesta`: campana, push y correo).
 
 | Propuesta | Cuándo | Lo que hace «Aplicar» |
 |---|---|---|

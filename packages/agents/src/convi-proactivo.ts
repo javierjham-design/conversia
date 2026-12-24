@@ -36,6 +36,18 @@ export const DIAS_DE_SILENCIO_POR_NO_ME_INTERESA = 30;
 export const HITOS_DE_LECTURA = [3, 10, 30] as const;
 const HORA_MS = 3_600_000;
 
+/**
+ * La org de la PLATAFORMA Conversia (la del bot vendedor y el soporte) no es un cliente: Convi no le propone
+ * nada. Va por slug y no por `ASSISTED_SETUP_PROVIDER_ORG_ID`: esa variable es el proveedor del montaje
+ * asistido (TuBot) y de ella cuelgan los permisos ya otorgados, así que no puede apuntar a esta org.
+ */
+export const SLUG_DE_LA_PLATAFORMA = "conversia";
+
+/** ¿Convi le hace propuestas a esta org? PURA. */
+export function recibePropuestasDeConvi(org: { slug: string | null | undefined }): boolean {
+  return (org.slug ?? "").trim().toLowerCase() !== SLUG_DE_LA_PLATAFORMA;
+}
+
 /** Horas mínimas entre dos propuestas del mismo tipo (también tras «Después» o si venció sin respuesta). */
 export const ENFRIAMIENTO_HORAS: Record<TipoDePropuesta, number> = {
   sin_responder: 3,
@@ -149,6 +161,18 @@ export function semanaIsoDelTenant(ahora: Date, zona: string): string {
 }
 
 const horasDesde = (ahora: Date, d: Date | null | undefined) => (d ? (ahora.getTime() - d.getTime()) / HORA_MS : -Infinity);
+
+/** Cuánto lleva algo, como lo diría una persona: «un día», «13 días», «6 semanas», «4 meses», «más de un año». PURA. */
+export function haceCuanto(dias: number): string {
+  const d = Math.max(1, Math.floor(dias));
+  if (d < 2) return "un día";
+  if (d < 14) return `${d} días`;
+  if (d < 60) return `${Math.floor(d / 7)} semanas`;
+  if (d < 365) return `${Math.floor(d / 30)} meses`;
+  const anos = Math.floor(d / 365);
+  return anos < 2 ? "más de un año" : `más de ${anos} años`;
+}
+
 const FLAGS_GRAVES = new Set(["precio_inventado", "derivacion_no_ejecutada"]);
 
 /** Una respuesta del juez cuenta como deficiente con nota bajo 50 o una bandera crítica. PURA. */
@@ -178,7 +202,7 @@ export function evaluarReglas(h: HechosDelTenant, ahora: Date, hitosLeidos: read
   if (h.asistenteCreadoEn && !h.canalConectadoEn && horasDesde(ahora, h.asistenteCreadoEn) >= 2) {
     c("montaje_incompleto", `montaje_incompleto:conectar_canal:${fecha}`, { paso: "conectar_canal" });
   } else if (h.canalConectadoEn && !h.publicadoEn && horasDesde(ahora, h.canalConectadoEn) >= 24) {
-    c("montaje_incompleto", `montaje_incompleto:publicar:${fecha}`, { paso: "publicar" });
+    c("montaje_incompleto", `montaje_incompleto:publicar:${fecha}`, { paso: "publicar", diasConectado: Math.floor(horasDesde(ahora, h.canalConectadoEn) / 24) });
   }
 
   // sin_prueba_real: canal conectado hace 24 h, asistente publicado y ninguna conversación real.
@@ -331,7 +355,7 @@ export function redactarPropuesta(
 ): PropuestaRedactada {
   const d = c.datos;
   switch (c.kind) {
-    case "montaje_incompleto":
+    case "montaje_incompleto": {
       if (d.paso === "conectar_canal") {
         return {
           titulo: "Falta conectar tu WhatsApp",
@@ -340,12 +364,17 @@ export function redactarPropuesta(
           etiqueta: "Hazlo por mí",
         };
       }
+      // Lo que lleva conectado sale de la fecha real del canal (antes la frase decía «un día» siempre, y a un
+      // tenant conectado hace 43 días le llegó así). Sin el dato no se inventa una duración.
+      const dias = typeof d.diasConectado === "number" && Number.isFinite(d.diasConectado) ? d.diasConectado : null;
+      const conectado = dias === null ? "ya está conectado" : `está conectado desde hace ${haceCuanto(dias)}`;
       return {
         titulo: "Tu asistente sigue en borrador",
-        texto: "Tu WhatsApp está conectado desde hace un día, pero el asistente sigue en borrador: los mensajes que lleguen no los va a contestar. Si quieres, lo pruebo y lo publico ahora.",
+        texto: `Tu WhatsApp ${conectado}, pero el asistente sigue en borrador: los mensajes que lleguen no los va a contestar. Si quieres, lo pruebo y lo publico ahora.`,
         accion: { accion: "publicar" },
         etiqueta: "Hazlo por mí",
       };
+    }
 
     case "sin_prueba_real":
       return {
