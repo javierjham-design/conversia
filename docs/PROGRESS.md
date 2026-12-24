@@ -109,6 +109,22 @@ de su diagnóstico, y 81 avisos por la cola para 81 propuestas. Con el silencio 
 tres chequeos; romper el tope, el silencio por «No me interesa» o la regla de una abierta por tipo da rojo en
 las pruebas unitarias (la última estaba tapada por el enfriamiento: se arregló la prueba).
 
+**L7 — cierre, y lo que se verificó en producción.** Las olas encadenadas (`node tools/sim/lanzamiento.mjs
+all`: l3, l4, l2 y l1) dieron 37/37 en el stack. En producción entraron en el orden del dueño, cada una con
+los cuatro servicios corriendo su commit (`tools/ops/verificar-servicios.mjs`): L5 `923070c0` (la API
+arrancó con su secreto propio, distinto de `JWT_SECRET`), L3 `9e3988d2` (`/public/crear/huella` responde
+200), L4 `38fa6f14`, L6 `4969a032` (`/legal/terminos` y `/legal/privacidad` muestran el párrafo de IA y
+«cuando está disponible» ya no aparece), L2 `43963023` y L1 `47f060b2`. Las migraciones de L2 y L1 se
+aplicaron antes de cada merge, con un `pg_dump` previo, y se comprobó en la base: `attribution_refs` y
+`convi_nudges` con RLS forzada y su política de tenant, `capi_outbox` con `claimed_at` (sin RLS a
+propósito: es de la plataforma) y `organizations.acquisition`. `FUNNEL_CAPI_ENABLED` sigue sin definir en
+api y worker por decisión del dueño (falta el dataset y el token de Conversia): el Purchase no sale ni se
+encola. Tras el deploy de L1, de noche en Chile, 0 propuestas, 0 avisos y ningún error de Convi en el
+worker: la primera tanda real corresponde a las 08:00 de cada tenant. En el camino aparecieron dos cosas
+que no eran de estas etapas: tres pruebas de agenda con una fecha «futura» que caducó el 21-dic tumbaban
+la CI de todo PR (#725), y el juez del vigilante abría críticas falsas por lo que no veía (#726, «el juez
+lee lo que el bot leyó»).
+
 ## 2026-12-18 — Vigilante (ADR-26): plataforma, calidad del bot y autocorrección (V0–V6)
 
 Origen: el dueño pidió «un vigilante» que revise constantemente cómo responde el bot y la salud de
