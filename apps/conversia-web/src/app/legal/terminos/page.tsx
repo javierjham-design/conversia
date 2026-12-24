@@ -86,6 +86,11 @@ export default function Terminos() {
         ejemplo, no inventar precios y derivar ante urgencias), pero <strong>no garantiza exactitud</strong> de cada respuesta.
         Las decisiones de su negocio basadas en el asistente son de su exclusiva responsabilidad.
       </p>
+      <p>
+        Para generar las respuestas, el Servicio utiliza proveedores de inteligencia artificial. Además, revisamos de forma
+        automatizada muestras de las conversaciones para controlar la calidad de las respuestas y detectar errores. Los datos
+        de las conversaciones no se usan para entrenar modelos de inteligencia artificial de terceros.
+      </p>
 
       <h2>8. Datos y privacidad</h2>
       <p>

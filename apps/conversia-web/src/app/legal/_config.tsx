@@ -20,7 +20,7 @@ export const LEGAL = {
   emailContacto: "contacto@conversia.cl",
   emailPrivacidad: "privacidad@conversia.cl",
   // Fecha de última actualización (YYYY-MM-DD). Súbela cuando edites los textos.
-  actualizado: "2026-10-27",
+  actualizado: "2026-12-21",
 };
 
 function fechaLarga(iso: string): string {

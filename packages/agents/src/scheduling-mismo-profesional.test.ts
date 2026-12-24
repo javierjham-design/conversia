@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolRegistry, buildCoreTools } from "./index.js";
 
 // Bug real Digital-Dent (10-nov-2026): al REAGENDAR, el bot cambiaba de profesional. A los pacientes
@@ -10,7 +10,11 @@ import { ToolRegistry, buildCoreTools } from "./index.js";
 
 const V = "pV"; // Dra. Vargas
 const P = "pP"; // Dr. Pabst
-const DAY = "2026-12-21"; // futuro
+// Futuro respecto de AHORA (reloj fijo): con el reloj real dejó de serlo el 21-dic-2026 y tumbó la CI.
+const AHORA = new Date("2026-12-14T12:00:00-03:00");
+const DAY = "2026-12-21";
+beforeEach(() => vi.useFakeTimers({ now: AHORA, toFake: ["Date"] }));
+afterEach(() => vi.useRealTimers());
 
 function makeScheduling() {
   const appts: Array<{ id: string; clinicId: string; professionalId: string; patient: any; start: string; end: string; status: string }> = [];

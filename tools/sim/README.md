@@ -112,7 +112,9 @@ la pantalla no consulta GitHub desde la simulación.
 
 La calibración del juez es aparte: `node tools/sim/juez-calibracion.mjs` (determinista, gratis) o
 `--real` con `ANTHROPIC_API_KEY` (60 llamadas a `claude-haiku-4-5`; en GitHub, solo a mano con el
-workflow `juez-calibracion`).
+workflow `juez-calibracion`). `--casos tools/sim/fixtures/juez/casos-validacion.json` mide el set de
+validación (48 casos nuevos, con un prompt largo como los de producción y derivaciones hechas en el turno
+anterior); el determinista no tiene que pasarlo, el modelo real sí.
 
 ## Lanzamiento (L1–L7, dic-2026)
 
