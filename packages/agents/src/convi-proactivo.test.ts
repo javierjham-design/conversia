@@ -4,11 +4,13 @@ import {
   esHorarioDeSilencio,
   evaluarReglas,
   filtrarCandidatas,
+  haceCuanto,
   hitoDeLecturaPendiente,
   horaDelTenant,
   instruccionesConAjuste,
   leerConversacionesSinIa,
   propuestaVencida,
+  recibePropuestasDeConvi,
   redactarPropuesta,
   semanaIsoDelTenant,
   sugerenciaDeLaSemana,
@@ -67,6 +69,16 @@ describe("hora del tenant y silencio nocturno", () => {
     const c = evaluarReglas(hechos({ sinResponder: [{ conversationId: "c1", contacto: "Ana", desde: hace(1, noche) }] }), noche);
     expect(c).toHaveLength(1);
     expect(filtrarCandidatas(c, [], noche, "America/Santiago")).toEqual([]);
+  });
+});
+
+describe("a quién le propone", () => {
+  it("nunca a la org de la plataforma Conversia (slug «conversia»); a los tenants sí", () => {
+    expect(recibePropuestasDeConvi({ slug: "conversia" })).toBe(false);
+    expect(recibePropuestasDeConvi({ slug: " Conversia " })).toBe(false);
+    expect(recibePropuestasDeConvi({ slug: "qa-prueba-real-1792332073" })).toBe(true);
+    expect(recibePropuestasDeConvi({ slug: "conversia-demo" })).toBe(true);
+    expect(recibePropuestasDeConvi({ slug: null })).toBe(true);
   });
 });
 
@@ -189,6 +201,39 @@ describe("lo que dice Convi y lo que hace «Aplicar»", () => {
   it("montaje: conectar WhatsApp exige el clic del dueño (botón), publicar lo hace Convi", () => {
     expect(redactarPropuesta(cand("montaje_incompleto", { paso: "conectar_canal" })).accion).toMatchObject({ accion: "boton", kind: "whatsapp" });
     expect(redactarPropuesta(cand("montaje_incompleto", { paso: "publicar" })).accion).toEqual({ accion: "publicar" });
+  });
+  it("montaje: lo que lleva conectado sale de la fecha real del canal, no de una frase fija", () => {
+    // Prod, 24-dic: un tenant con el canal conectado hace 43 días leyó «desde hace un día».
+    const texto = (horas: number) => {
+      const [c] = evaluarReglas(hechos({ asistenteCreadoEn: hace(horas + 48), canalConectadoEn: hace(horas) }), LUNES_MEDIODIA);
+      expect(c).toMatchObject({ kind: "montaje_incompleto", datos: { paso: "publicar" } });
+      return redactarPropuesta(c!).texto;
+    };
+    expect(texto(24)).toContain("conectado desde hace un día,");
+    expect(texto(43 * 24)).toContain("conectado desde hace 6 semanas,");
+    expect(texto(400 * 24)).toContain("conectado desde hace más de un año,");
+    // Sin el dato (una candidata vieja) no se inventa una duración.
+    const sinDato = redactarPropuesta(cand("montaje_incompleto", { paso: "publicar" })).texto;
+    expect(sinDato).toContain("Tu WhatsApp ya está conectado, pero");
+    expect(sinDato).not.toMatch(/desde hace/);
+  });
+  it("haceCuanto: días, semanas, meses y años", () => {
+    const tabla: Array<[number, string]> = [
+      [0.5, "un día"],
+      [1, "un día"],
+      [1.9, "un día"],
+      [2, "2 días"],
+      [13, "13 días"],
+      [14, "2 semanas"],
+      [43, "6 semanas"],
+      [59, "8 semanas"],
+      [60, "2 meses"],
+      [364, "12 meses"],
+      [365, "más de un año"],
+      [400, "más de un año"],
+      [800, "más de 2 años"],
+    ];
+    for (const [dias, esperado] of tabla) expect([dias, haceCuanto(dias)]).toEqual([dias, esperado]);
   });
   it("el ajuste se agrega una vez aunque se aplique dos veces", () => {
     const una = instruccionesConAjuste("Eres el asistente.", "No inventes precios.", "2026-12-21");

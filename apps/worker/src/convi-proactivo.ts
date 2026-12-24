@@ -12,6 +12,7 @@ import {
   filtrarCandidatas,
   leerConversacionesSinIa,
   porQueNoRespondio,
+  recibePropuestasDeConvi,
   redactarPropuesta,
   ResilientAIProvider,
   sugerenciaDeLaSemana,
@@ -393,13 +394,18 @@ export async function correrConviProactivo(opts: { ahora?: Date; soloOrgs?: stri
   const r: ResumenDeLaPasada = { tenants: 0, propuestas: 0, porTipo: {}, vencidas: 0, errores: 0, ms: 0 };
   if (!cfg.encendido) return r;
   r.vencidas = await vencerPropuestas(admin, ahora);
-  const plataforma = getEnv().ASSISTED_SETUP_PROVIDER_ORG_ID;
-  const orgs = await admin.organization.findMany({
-    where: { brand: "conversia", deletedAt: null, ...(opts.soloOrgs ? { id: { in: opts.soloOrgs } } : {}), ...(plataforma ? { NOT: { id: plataforma } } : {}) },
-    select: { id: true, name: true, timezone: true, settings: true },
-    orderBy: { createdAt: "asc" },
-    take: 2000,
-  });
+  // El proveedor del montaje asistido (TuBot por defecto) no es un tenant de Conversia. La org de la
+  // plataforma Conversia SÍ tiene marca conversia: la saca `recibePropuestasDeConvi`, por slug, también
+  // cuando la piden por `soloOrgs`.
+  const proveedorDelMontaje = getEnv().ASSISTED_SETUP_PROVIDER_ORG_ID;
+  const orgs = (
+    await admin.organization.findMany({
+      where: { brand: "conversia", deletedAt: null, ...(opts.soloOrgs ? { id: { in: opts.soloOrgs } } : {}), ...(proveedorDelMontaje ? { NOT: { id: proveedorDelMontaje } } : {}) },
+      select: { id: true, slug: true, name: true, timezone: true, settings: true },
+      orderBy: { createdAt: "asc" },
+      take: 2000,
+    })
+  ).filter(recibePropuestasDeConvi);
   for (const org of orgs) {
     r.tenants++;
     try {
